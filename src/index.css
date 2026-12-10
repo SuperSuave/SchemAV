@@ -1,4 +1,76 @@
 @import "tailwindcss";
+@import "@heroui/styles";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  .dark,
+  [data-theme="dark"] {
+    color-scheme: dark;
+
+    /* SchemAV Dark Engineering Palette aligned with HeroUI v3 semantic tokens */
+    --background: #090d16;
+    --foreground: #f1f5f9;
+
+    --surface: #0f172a;
+    --surface-foreground: #f1f5f9;
+    --surface-secondary: #141e33;
+    --surface-secondary-foreground: #f1f5f9;
+    --surface-tertiary: #1e293b;
+    --surface-tertiary-foreground: #f1f5f9;
+
+    --overlay: #0f172a;
+    --overlay-foreground: #f1f5f9;
+
+    --default: #1e293b;
+    --default-foreground: #e2e8f0;
+    --muted: #94a3b8;
+
+    --accent: #0284c7;
+    --accent-foreground: #f8fafc;
+
+    --success: #10b981;
+    --success-foreground: #022c22;
+    --warning: #f59e0b;
+    --warning-foreground: #1c1917;
+    --danger: #ef4444;
+    --danger-foreground: #ffffff;
+
+    --segment: #1e293b;
+    --segment-foreground: #f8fafc;
+
+    --border: #253349;
+    --separator: #1e293b;
+    --focus: #38bdf8;
+    --link: #38bdf8;
+
+    --field-background: #0b1120;
+    --field-foreground: #f1f5f9;
+    --field-placeholder: #64748b;
+    --field-border-width: 1px;
+    --field-border: #28364d;
+
+    --radius: 0.5rem;
+    --field-radius: 0.5rem;
+
+    --backdrop: rgba(2, 6, 23, 0.72);
+    --surface-shadow: 0 0 0 1px rgba(148, 163, 184, 0.14), 0 4px 16px rgba(2, 6, 23, 0.45);
+    --overlay-shadow: 0 0 0 1px rgba(148, 163, 184, 0.2), 0 16px 40px rgba(2, 6, 23, 0.65);
+    --field-shadow: 0 1px 2px rgba(2, 6, 23, 0.35);
+
+    --scrollbar-thumb: rgba(148, 163, 184, 0.22);
+    --scrollbar-track: transparent;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--background);
+    color: var(--foreground);
+  }
+}
 
 @keyframes signalFlow {
   from {
@@ -11,23 +83,4 @@
 
 .animate-signal-flow {
   animation: signalFlow 0.8s linear infinite;
-}
-
-/* Custom scrollbars for dark engineering theme */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-::-webkit-scrollbar-track {
-  background: #090d16;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #1e293b;
-  border-radius: 3px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #334155;
 }

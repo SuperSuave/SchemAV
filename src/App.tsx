@@ -450,8 +450,14 @@ export default function App() {
   // Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if typing in input or textarea
-      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) {
+      // Ignore if typing in form controls or when a dialog is open
+      const target = e.target as HTMLElement | null;
+      if (
+        !target ||
+        ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
+        target.isContentEditable ||
+        document.querySelector('[role="dialog"]')
+      ) {
         return;
       }
 
@@ -513,7 +519,7 @@ export default function App() {
   );
 
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden bg-slate-950 font-sans text-slate-100 antialiased select-none">
+    <div className="flex flex-col h-screen w-screen overflow-hidden bg-background font-sans text-foreground antialiased select-none">
       {/* 3-Zone Clean Top Bar Contract */}
       <Header
         metadata={metadata}
@@ -558,10 +564,8 @@ export default function App() {
         selectedElementCount={selectedDeviceIds.size > 0 ? selectedDeviceIds.size : selectedCableId ? 1 : 0}
         onDeleteSelected={handleDeleteSelected}
         onClearSheet={() => {
-          if (confirm('Clear all devices and cables from the current sheet?')) {
-            handleUpdateDevices([]);
-            handleUpdateCables([]);
-          }
+          handleUpdateDevices([]);
+          handleUpdateCables([]);
         }}
         onAutoSpaceLayout={handleAutoSpaceCurrentSheet}
       />

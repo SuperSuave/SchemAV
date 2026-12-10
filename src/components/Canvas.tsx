@@ -79,6 +79,19 @@ import {
 } from '../utils/constantVoltage';
 import { CableModelLibraryModal } from './CableModelLibraryModal';
 import {
+  Button,
+  Card,
+  Chip,
+  Input,
+  Label,
+  Separator,
+  Surface,
+  TextArea,
+  ToggleButton,
+  ToggleButtonGroup,
+} from '@heroui/react';
+import { AppModal, AppSelect } from './ui/HeroHelpers';
+import {
   CableModel,
   getAllCableModels,
   METERS_TO_FEET,
@@ -1078,34 +1091,30 @@ export const Canvas: React.FC<CanvasProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
                   {onOpenProjectMetadata && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenProjectMetadata();
-                      }}
-                      className="px-2.5 py-1 bg-slate-800 hover:bg-sky-600 text-slate-200 hover:text-white rounded text-[10px] flex items-center gap-1 transition-colors border border-slate-700 hover:border-sky-500 font-sans font-medium"
-                      title="Set Project Details & Revision History"
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={onOpenProjectMetadata}
+                      aria-label="Set Project Details and Revision History"
+                      className="h-6 px-2 text-[10px] rounded-md border border-border gap-1 font-sans font-medium"
                     >
                       <FolderGit2 className="w-3 h-3 text-sky-400" />
                       <span>Edit Revs</span>
-                    </button>
+                    </Button>
                   )}
                   {onOpenSheetManager && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenSheetManager();
-                      }}
-                      className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded text-[10px] flex items-center gap-1 transition-colors border border-slate-700 font-sans font-medium"
-                      title="Manage Drawing Sheets"
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={onOpenSheetManager}
+                      aria-label="Manage Drawing Sheets"
+                      className="h-6 px-2 text-[10px] rounded-md border border-border gap-1 font-sans font-medium"
                     >
                       <Layers className="w-3 h-3 text-sky-400" />
                       <span>Sheet</span>
-                    </button>
+                    </Button>
                   )}
                 </div>
               </div>
@@ -2285,38 +2294,47 @@ export const Canvas: React.FC<CanvasProps> = ({
             </div>
 
             {/* Hover Tooltip Card */}
-            <div className="hidden group-hover:block absolute left-7 top-0 w-64 bg-slate-900 border border-slate-700 rounded p-2.5 shadow-xl text-xs z-30">
+            <Surface className="hidden group-hover:block absolute left-7 top-0 w-64 bg-surface/95 border border-border rounded-lg p-2.5 shadow-xl text-xs z-30 backdrop-blur-md">
               <div className="flex items-center justify-between mb-1">
-                <span className="font-semibold text-slate-200">{pin.author}</span>
-                <span className="text-[10px] text-slate-400">{pin.createdAt}</span>
+                <span className="font-semibold text-foreground">{pin.author}</span>
+                <span className="text-[10px] text-muted">{pin.createdAt}</span>
               </div>
-              <p className="text-slate-300 text-[11px] mb-2">{pin.comment}</p>
+              <p className="text-muted text-[11px] mb-2">{pin.comment}</p>
               <div className="flex items-center justify-between text-[10px]">
-                <span className="capitalize text-amber-400 font-mono">{pin.status}</span>
-                <button
-                  onClick={() => {
+                <Chip
+                  size="sm"
+                  variant="soft"
+                  color={pin.status === 'approved' ? 'success' : 'warning'}
+                  className="capitalize font-mono text-[10px] h-5"
+                >
+                  {pin.status}
+                </Chip>
+                <Button
+                  size="sm"
+                  variant="danger-soft"
+                  onPress={() => {
                     onUpdateAnnotations(annotations.filter((a) => a.id !== pin.id));
                   }}
-                  className="text-rose-400 hover:text-rose-300"
+                  className="h-6 px-2 text-[10px]"
                 >
                   Delete
-                </button>
+                </Button>
               </div>
-            </div>
+            </Surface>
           </div>
         ))}
       </div>
 
       {/* Floating Real-Time Wire Compatibility HUD during Connection */}
       {wiringStart && hoveredTargetPort && (
-        <div className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-slate-900/95 border border-slate-700 rounded-lg px-4 py-2.5 shadow-2xl z-40 text-xs flex items-center gap-3 select-none backdrop-blur-md">
+        <Surface className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-surface/95 border border-border rounded-xl px-4 py-2.5 shadow-2xl z-40 text-xs flex items-center gap-3 select-none backdrop-blur-md">
           {wirePreviewValidation && wirePreviewValidation.length > 0 ? (
             wirePreviewValidation[0].severity === 'error' ? (
               <div className="flex items-center gap-2 text-rose-400">
                 <XCircle className="w-4 h-4 shrink-0" />
                 <div>
                   <div className="font-semibold">{wirePreviewValidation[0].title}</div>
-                  <div className="text-[11px] text-slate-300">
+                  <div className="text-[11px] text-muted">
                     {wirePreviewValidation[0].recommendation}
                   </div>
                 </div>
@@ -2326,7 +2344,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <div>
                   <div className="font-semibold">{wirePreviewValidation[0].title}</div>
-                  <div className="text-[11px] text-slate-300">
+                  <div className="text-[11px] text-muted">
                     {wirePreviewValidation[0].recommendation}
                   </div>
                 </div>
@@ -2337,7 +2355,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <div>
                 <div className="font-semibold">Signal Flow Compatible</div>
-                <div className="text-[11px] text-slate-300">
+                <div className="text-[11px] text-muted">
                   {wiringStart.port.signalCategory} ({wiringStart.port.connectorType}) →{' '}
                   {hoveredTargetPort.port.connectorType}
                 </div>
@@ -2345,13 +2363,14 @@ export const Canvas: React.FC<CanvasProps> = ({
             </div>
           )}
 
-          <span className="text-[10px] text-slate-400 pl-3 border-l border-slate-800">
+          <Separator orientation="vertical" className="h-5" />
+          <span className="text-[10px] text-muted whitespace-nowrap">
             Click to drop cable
           </span>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
+          <Button
+            size="sm"
+            variant="primary"
+            onPress={() => {
               setCrossSheetModal({
                 isOpen: true,
                 sourceDeviceId: wiringStart.deviceId,
@@ -2360,27 +2379,28 @@ export const Canvas: React.FC<CanvasProps> = ({
               });
               setWiringStart(null);
             }}
-            className="ml-2 px-2 py-0.5 bg-sky-600/80 hover:bg-sky-500 text-white rounded text-[10px] font-medium flex items-center gap-1 shadow-xs cursor-pointer border border-sky-400/40"
+            className="h-7 px-2.5 text-[11px] shrink-0"
           >
             <Link2 className="w-3 h-3" />
             Link to Other Sheet
-          </button>
-        </div>
+          </Button>
+        </Surface>
       )}
 
       {/* Floating Bottom Wire Helper when Dragging in Open Canvas */}
       {wiringStart && !hoveredTargetPort && (
-        <div className="absolute bottom-6 left-1/2 -translate-x-1/2 bg-slate-900/95 border border-sky-500/50 px-4 py-2 rounded-xl shadow-2xl flex items-center gap-3 z-40 backdrop-blur-md text-xs select-none">
+        <Surface className="absolute bottom-6 left-1/2 -translate-x-1/2 bg-surface/95 border border-accent/50 px-4 py-2 rounded-xl shadow-2xl flex items-center gap-3 z-40 backdrop-blur-md text-xs select-none">
           <div className="flex items-center gap-2 text-sky-300">
             <Zap className="w-4 h-4 text-sky-400 animate-pulse" />
             <span>
               Wiring from <strong>{wiringStart.port.name}</strong> ({wiringStart.port.connectorType})
             </span>
           </div>
-          <div className="h-4 w-px bg-slate-800" />
-          <button
-            type="button"
-            onClick={() => {
+          <Separator orientation="vertical" className="h-4" />
+          <Button
+            size="sm"
+            variant="primary"
+            onPress={() => {
               setCrossSheetModal({
                 isOpen: true,
                 sourceDeviceId: wiringStart.deviceId,
@@ -2389,31 +2409,34 @@ export const Canvas: React.FC<CanvasProps> = ({
               });
               setWiringStart(null);
             }}
-            className="flex items-center gap-1.5 px-2.5 py-1 bg-sky-600 hover:bg-sky-500 text-white rounded-lg font-medium shadow-md transition-all cursor-pointer"
+            className="h-7 px-2.5 text-xs"
           >
             <Link2 className="w-3.5 h-3.5" />
             Connect to Another Sheet...
-          </button>
-          <button
-            type="button"
-            onClick={() => setWiringStart(null)}
-            className="text-slate-400 hover:text-slate-200 text-[11px]"
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => setWiringStart(null)}
+            className="h-7 px-2 text-[11px] text-muted"
           >
             Cancel
-          </button>
-        </div>
+          </Button>
+        </Surface>
       )}
 
       {/* Floating Multi-Device Selection Action Bar */}
       {selectedIds.size > 1 && (
-        <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-slate-900/95 border border-slate-700 px-3.5 py-1.5 rounded-lg shadow-2xl flex items-center gap-3 z-40 backdrop-blur-md text-xs select-none">
-          <span className="font-semibold text-sky-400 flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5" />
+        <Surface className="absolute top-4 left-1/2 -translate-x-1/2 bg-surface/95 border border-border px-3 py-1.5 rounded-xl shadow-2xl flex items-center gap-2 z-40 backdrop-blur-md text-xs select-none">
+          <Chip size="sm" variant="soft" color="accent" className="font-semibold text-xs h-6">
+            <Layers className="w-3.5 h-3.5 mr-1" />
             {selectedIds.size} devices selected
-          </span>
-          <div className="h-4 w-px bg-slate-800" />
-          <button
-            onClick={() => {
+          </Chip>
+          <Separator orientation="vertical" className="h-4" />
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => {
               const selectedDevs = devices.filter((d) => selectedIds.has(d.id));
               if (selectedDevs.length === 0) return;
               const minX = Math.min(...selectedDevs.map((d) => d.x));
@@ -2422,13 +2445,14 @@ export const Canvas: React.FC<CanvasProps> = ({
                 devices.map((d) => (selectedIds.has(d.id) ? { ...d, x: snapX } : d))
               );
             }}
-            className="flex items-center gap-1 px-2 py-1 hover:bg-slate-800 rounded text-slate-300 hover:text-white"
-            title="Align Left (Snap to 20px CAD grid)"
+            className="h-7 px-2 text-xs"
           >
             <AlignLeft className="w-3.5 h-3.5" /> Align Left
-          </button>
-          <button
-            onClick={() => {
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => {
               const selectedDevs = devices.filter((d) => selectedIds.has(d.id));
               if (selectedDevs.length === 0) return;
               const minY = Math.min(...selectedDevs.map((d) => d.y));
@@ -2437,14 +2461,15 @@ export const Canvas: React.FC<CanvasProps> = ({
                 devices.map((d) => (selectedIds.has(d.id) ? { ...d, y: snapY } : d))
               );
             }}
-            className="flex items-center gap-1 px-2 py-1 hover:bg-slate-800 rounded text-slate-300 hover:text-white"
-            title="Align Top (Snap to 20px CAD grid)"
+            className="h-7 px-2 text-xs"
           >
             <AlignStartVertical className="w-3.5 h-3.5" /> Align Top
-          </button>
-          <div className="h-4 w-px bg-slate-800" />
-          <button
-            onClick={() => {
+          </Button>
+          <Separator orientation="vertical" className="h-4" />
+          <Button
+            size="sm"
+            variant="danger-soft"
+            onPress={() => {
               onUpdateDevices(devices.filter((d) => !selectedIds.has(d.id)));
               onUpdateCables(
                 cables.filter(
@@ -2453,12 +2478,11 @@ export const Canvas: React.FC<CanvasProps> = ({
               );
               onSelectElement(null, null);
             }}
-            className="flex items-center gap-1 px-2 py-1 hover:bg-rose-950/50 text-rose-400 hover:text-rose-300 rounded"
-            title="Delete Selected Devices"
+            className="h-7 px-2.5 text-xs"
           >
             <Trash2 className="w-3.5 h-3.5" /> Delete
-          </button>
-        </div>
+          </Button>
+        </Surface>
       )}
 
       {/* Floating 70V Smart Tap Quick Inspector Panel when a 70V Speaker or Amp is Selected */}
@@ -2486,54 +2510,53 @@ export const Canvas: React.FC<CanvasProps> = ({
           const availableTaps = getSpeakerAvailableTaps(selDev, zone.voltageMode);
 
           return (
-            <div className="absolute top-4 right-4 bg-slate-900/95 border border-slate-800 rounded-lg p-3 shadow-xl w-76 z-35 text-xs backdrop-blur-md">
-              <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-800">
-                <div className="flex items-center gap-1.5 font-semibold text-slate-100">
+            <Surface className="absolute top-4 right-4 bg-surface/95 border border-border rounded-xl p-3.5 shadow-2xl w-76 z-35 text-xs backdrop-blur-md">
+              <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-separator">
+                <div className="flex items-center gap-1.5 font-semibold text-foreground">
                   <Zap className="w-3.5 h-3.5 text-amber-400" />
                   <span>70V Smart Tap Calculator</span>
                 </div>
-                <span
-                  className={`text-[10px] px-1.5 py-0.5 rounded font-mono font-bold ${
-                    zone.isOverloaded
-                      ? 'bg-amber-950/80 text-amber-300 border border-amber-700/60'
-                      : 'bg-emerald-950/80 text-emerald-300 border border-emerald-700/60'
-                  }`}
+                <Chip
+                  size="sm"
+                  variant="soft"
+                  color={zone.isOverloaded ? 'warning' : 'success'}
+                  className="text-[10px] font-mono font-bold h-5"
                 >
                   {zone.isOverloaded ? '>80% OVERLOAD' : '80% SAFE'}
-                </span>
+                </Chip>
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div>
-                  <div className="text-[10px] text-slate-400 font-mono">FEEDING AMPLIFIER</div>
-                  <div className="text-slate-200 font-medium font-mono text-[11px] truncate">
+                  <div className="text-[10px] text-muted font-mono uppercase">Feeding Amplifier</div>
+                  <div className="text-foreground font-medium font-mono text-[11px] truncate">
                     {zone.ampDeviceName} [{zone.ampPortName}]
                   </div>
-                  <div className="text-[10px] text-slate-400 font-mono">
+                  <div className="text-[10px] text-muted font-mono">
                     Rating: {zone.ampChannelRatedWatts}W • 80% Safe Cap: <strong className="text-emerald-400">{zone.maxSafeCapacityWatts}W</strong>
                   </div>
                 </div>
 
-                <div className="p-2 bg-slate-950/60 rounded border border-slate-800 space-y-1">
+                <Card className="p-2.5 bg-background/80 border border-border space-y-1">
                   <div className="flex items-center justify-between text-[10px] font-mono">
-                    <span className="text-slate-400">Circuit Speakers:</span>
-                    <strong className="text-slate-200">{zone.speakerCount} hooked together</strong>
+                    <span className="text-muted">Circuit Speakers:</span>
+                    <strong className="text-foreground">{zone.speakerCount} hooked together</strong>
                   </div>
                   <div className="flex items-center justify-between text-[10px] font-mono">
-                    <span className="text-slate-400">Total Line Load:</span>
-                    <strong className={zone.isOverloaded ? 'text-amber-400' : 'text-slate-200'}>
+                    <span className="text-muted">Total Line Load:</span>
+                    <strong className={zone.isOverloaded ? 'text-amber-400' : 'text-foreground'}>
                       {zone.totalTapWatts}W ({zone.loadPercentage}%)
                     </strong>
                   </div>
                   <div className="flex items-center justify-between text-[10px] font-mono">
-                    <span className="text-slate-400">Safe Headroom:</span>
+                    <span className="text-muted">Safe Headroom:</span>
                     <strong className={zone.headroomWatts >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                       {zone.headroomWatts}W
                     </strong>
                   </div>
 
                   {/* Load bar with 80% safe threshold */}
-                  <div className="relative h-2 bg-slate-900 rounded-full overflow-hidden mt-1 border border-slate-800">
+                  <div className="relative h-2 bg-surface-secondary rounded-full overflow-hidden mt-1 border border-border">
                     <div
                       className="absolute top-0 bottom-0 w-0.5 bg-amber-400 z-10"
                       style={{ left: '80%' }}
@@ -2543,11 +2566,11 @@ export const Canvas: React.FC<CanvasProps> = ({
                       style={{ width: `${Math.min(100, zone.loadPercentage)}%` }}
                     />
                   </div>
-                </div>
+                </Card>
 
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[10px] text-slate-400 font-mono">TAP SETTING ({selDev.speakerTapWatts || availableTaps[availableTaps.length - 1]}W)</span>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[10px] text-muted font-mono uppercase">Tap Setting ({selDev.speakerTapWatts || availableTaps[availableTaps.length - 1]}W)</span>
                     <span className="text-[10px] text-emerald-400 font-mono">Auto: {zone.recommendedSmartTapWatts}W</span>
                   </div>
                   <div className="flex items-center gap-1 flex-wrap">
@@ -2558,30 +2581,29 @@ export const Canvas: React.FC<CanvasProps> = ({
                       const maxAllowed = getSpeakerMaxTap(selDev, zone.voltageMode);
                       const safeTap = Math.min(tap, maxAllowed);
                       return (
-                        <button
+                        <Button
                           key={tap}
-                          onClick={() => {
+                          size="sm"
+                          variant={isCurrent ? 'primary' : isSafe ? 'secondary' : 'danger-soft'}
+                          onPress={() => {
                             const updated = devices.map((d) => (d.id === selDev.id ? { ...d, speakerTapWatts: safeTap } : d));
                             onUpdateDevices(updated);
                           }}
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors cursor-pointer ${
-                            isCurrent
-                              ? 'bg-amber-500 text-slate-950 font-bold'
-                              : isSafe
-                              ? 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-                              : 'bg-rose-950/40 text-rose-300 border border-rose-800/40'
-                          }`}
+                          className="h-6 min-w-0 px-2 text-[10px] font-mono rounded-md"
                         >
                           {tap}W
-                        </button>
+                        </Button>
                       );
                     })}
                   </div>
                 </div>
 
                 <div className="pt-1 flex flex-col gap-1.5">
-                  <button
-                    onClick={() => {
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    fullWidth
+                    onPress={() => {
                       const optimizations = optimizeZoneTaps(zone);
                       const optMap = new Map(optimizations.map((o) => [o.speakerId, o.newTapWatts]));
                       const updated = devices.map((d) =>
@@ -2589,24 +2611,26 @@ export const Canvas: React.FC<CanvasProps> = ({
                       );
                       onUpdateDevices(updated);
                     }}
-                    className="w-full py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-                    title={`Auto-adjust all ${zone.speakerCount} speakers to ${zone.recommendedSmartTapWatts}W so total load remains strictly under 80% capacity`}
+                    className="h-8 text-xs font-semibold"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>Auto-Calculate All ({zone.recommendedSmartTapWatts}W)</span>
-                  </button>
+                  </Button>
 
                   {onOpenSmartTap && (
-                    <button
-                      onClick={onOpenSmartTap}
-                      className="w-full py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded text-[11px] font-mono flex items-center justify-center gap-1 border border-slate-700 transition-colors cursor-pointer"
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      fullWidth
+                      onPress={onOpenSmartTap}
+                      className="h-7 text-[11px] font-mono"
                     >
-                      <span>Open Smart Tap Calculator</span>
-                    </button>
+                      Open Smart Tap Calculator
+                    </Button>
                   )}
                 </div>
               </div>
-            </div>
+            </Surface>
           );
         }
 
@@ -2615,40 +2639,48 @@ export const Canvas: React.FC<CanvasProps> = ({
           if (ampZones.length === 0) return null;
 
           return (
-            <div className="absolute top-4 right-4 bg-slate-900/95 border border-slate-800 rounded-lg p-3 shadow-xl w-76 z-35 text-xs backdrop-blur-md">
-              <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-800">
-                <div className="flex items-center gap-1.5 font-semibold text-slate-100">
+            <Surface className="absolute top-4 right-4 bg-surface/95 border border-border rounded-xl p-3.5 shadow-2xl w-76 z-35 text-xs backdrop-blur-md">
+              <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-separator">
+                <div className="flex items-center gap-1.5 font-semibold text-foreground">
                   <Zap className="w-3.5 h-3.5 text-amber-400" />
                   <span>70V Amplifier Channels</span>
                 </div>
-                <span className="text-[10px] px-1.5 py-0.5 rounded font-mono bg-slate-800 text-slate-300">
-                  80% Max Cap Rule
-                </span>
+                <Chip size="sm" variant="soft" className="text-[10px] font-mono h-5">
+                  80% Max Cap
+                </Chip>
               </div>
 
               <div className="space-y-2">
                 {ampZones.map((z) => (
-                  <div key={z.id} className="p-2 bg-slate-950/60 rounded border border-slate-800 space-y-1">
+                  <Card key={z.id} className="p-2.5 bg-background/80 border border-border space-y-1.5">
                     <div className="flex items-center justify-between font-mono text-[10px]">
                       <span className="text-sky-400 font-semibold">{z.ampPortName}</span>
-                      <span className={z.isOverloaded ? 'text-amber-400 font-bold' : 'text-emerald-400 font-semibold'}>
-                        {z.isOverloaded ? '⚠️ Over 80%' : '✓ Safe'}
-                      </span>
+                      <Chip
+                        size="sm"
+                        variant="soft"
+                        color={z.isOverloaded ? 'warning' : 'success'}
+                        className="text-[9.5px] font-mono h-5"
+                      >
+                        {z.isOverloaded ? 'Over 80%' : 'Safe'}
+                      </Chip>
                     </div>
-                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                    <div className="flex items-center justify-between text-[10px] font-mono text-muted">
                       <span>{z.speakerCount} speakers connected</span>
                       <span>{z.totalTapWatts}W / {z.maxSafeCapacityWatts}W ({z.loadPercentage}%)</span>
                     </div>
                     {/* Bar */}
-                    <div className="relative h-2 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
+                    <div className="relative h-2 bg-surface-secondary rounded-full overflow-hidden border border-border">
                       <div className="absolute top-0 bottom-0 w-0.5 bg-amber-400 z-10" style={{ left: '80%' }} />
                       <div
                         className={`h-full ${z.isOverloaded ? 'bg-amber-500' : 'bg-emerald-500'}`}
                         style={{ width: `${Math.min(100, z.loadPercentage)}%` }}
                       />
                     </div>
-                    <button
-                      onClick={() => {
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      fullWidth
+                      onPress={() => {
                         const optimizations = optimizeZoneTaps(z);
                         const optMap = new Map(optimizations.map((o) => [o.speakerId, o.newTapWatts]));
                         const updated = devices.map((d) =>
@@ -2656,24 +2688,27 @@ export const Canvas: React.FC<CanvasProps> = ({
                         );
                         onUpdateDevices(updated);
                       }}
-                      className="w-full mt-1 py-1 bg-sky-600/30 hover:bg-sky-600/50 text-sky-200 border border-sky-500/40 rounded text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                      className="h-7 text-[10px] font-semibold mt-0.5"
                     >
-                      <Sparkles className="w-3 h-3" />
+                      <Sparkles className="w-3 h-3 text-sky-400" />
                       <span>Auto-Calculate ({z.recommendedSmartTapWatts}W taps)</span>
-                    </button>
-                  </div>
+                    </Button>
+                  </Card>
                 ))}
 
                 {onOpenSmartTap && (
-                  <button
-                    onClick={onOpenSmartTap}
-                    className="w-full py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded text-[11px] font-mono flex items-center justify-center gap-1 border border-slate-700 transition-colors cursor-pointer"
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    fullWidth
+                    onPress={onOpenSmartTap}
+                    className="h-7 text-[11px] font-mono"
                   >
-                    <span>Open Smart Tap Calculator</span>
-                  </button>
+                    Open Smart Tap Calculator
+                  </Button>
                 )}
               </div>
-            </div>
+            </Surface>
           );
         }
 
@@ -2682,29 +2717,41 @@ export const Canvas: React.FC<CanvasProps> = ({
 
       {/* Floating Selected Cable Inspector Panel */}
       {selectedCable && (
-        <div className="absolute top-4 right-4 bg-slate-900/95 border border-slate-800 rounded-lg p-3 shadow-xl w-72 z-35 text-xs backdrop-blur-md">
-          <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-800">
-            <span className="font-semibold text-slate-100 font-mono">
-              {selectedCable.cableIdTag}
-            </span>
-            <button
-              onClick={() => {
+        <Surface className="absolute top-4 right-4 bg-surface/95 border border-border rounded-xl p-3.5 shadow-2xl w-76 max-h-[calc(100%-2rem)] overflow-y-auto z-35 text-xs backdrop-blur-md">
+          <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-separator">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
+                style={{ backgroundColor: selectedCable.color }}
+              />
+              <span className="font-semibold text-foreground font-mono truncate">
+                {selectedCable.cableIdTag}
+              </span>
+            </div>
+            <Button
+              isIconOnly
+              size="sm"
+              variant="danger-soft"
+              onPress={() => {
                 onUpdateCables(cables.filter((c) => c.id !== selectedCable.id));
                 onSelectElement(null, null);
               }}
-              className="text-rose-400 hover:text-rose-300 p-1"
-              title="Delete Cable"
+              aria-label="Delete Cable"
+              className="h-7 w-7 min-w-7"
             >
               <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            </Button>
           </div>
 
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             {/* Cable ID Tag */}
             <div>
-              <label className="text-[10px] text-slate-400 block mb-1">CABLE ID TAG</label>
-              <input
+              <Label className="text-[10px] text-muted uppercase tracking-wider font-mono block mb-1">
+                Cable ID Tag
+              </Label>
+              <Input
                 type="text"
+                aria-label="Cable ID Tag"
                 value={selectedCable.cableIdTag}
                 onChange={(e) => {
                   const updated = cables.map((c) =>
@@ -2712,124 +2759,100 @@ export const Canvas: React.FC<CanvasProps> = ({
                   );
                   onUpdateCables(updated);
                 }}
-                className="w-full bg-slate-950 text-slate-200 text-xs px-2 py-1 rounded border border-slate-800 font-mono"
+                className="w-full h-8 text-xs px-2.5 font-mono"
               />
             </div>
 
             {/* Quick AV CAD Labeling Tools */}
-            <div className="p-2 bg-slate-950/80 rounded border border-slate-800 space-y-1.5">
+            <Card className="p-2.5 bg-background/80 border border-border space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-[9.5px] font-semibold text-slate-400">AV CAD TOOLS</span>
-                <span className="text-[9px] font-mono text-sky-400">{selectedCable.cableIdTag}</span>
+                <span className="text-[9.5px] font-semibold text-muted uppercase tracking-wider">AV CAD Tools</span>
+                <span className="text-[9.5px] font-mono text-sky-400">{selectedCable.cableIdTag}</span>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => {
                     const newTag = addConverterHopToTag(selectedCable.cableIdTag);
                     onUpdateCables(
                       cables.map((c) => (c.id === selectedCable.id ? { ...c, cableIdTag: newTag } : c))
                     );
                   }}
-                  className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-sky-300 hover:text-sky-200 rounded text-[10px] font-mono flex items-center justify-center gap-1 border border-slate-700/60"
-                  title="Add +100 Converter / Daisy Hop (e.g. V1001 -> V1101, A2001 -> A2101)"
+                  className="h-7 text-[10px] font-mono text-sky-300"
                 >
                   +100 Hop
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => {
                     const newTag = subtractConverterHopFromTag(selectedCable.cableIdTag);
                     onUpdateCables(
                       cables.map((c) => (c.id === selectedCable.id ? { ...c, cableIdTag: newTag } : c))
                     );
                   }}
-                  className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded text-[10px] font-mono flex items-center justify-center gap-1 border border-slate-700/60"
-                  title="Remove -100 Hop (e.g. V1101 -> V1001)"
+                  className="h-7 text-[10px] font-mono"
                 >
                   -100 Hop
-                </button>
+                </Button>
               </div>
 
               {/* Stereo Split Options */}
-              <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">
-                <span className="text-[9.5px] text-slate-400">Stereo:</span>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const newTag = toggleStereoChannel(selectedCable.cableIdTag, 'MONO');
-                      onUpdateCables(
-                        cables.map((c) => (c.id === selectedCable.id ? { ...c, cableIdTag: newTag } : c))
-                      );
-                    }}
-                    className={`px-1.5 py-0.5 rounded text-[9.5px] ${
-                      !selectedCable.cableIdTag.endsWith('-L') && !selectedCable.cableIdTag.endsWith('-R')
-                        ? 'bg-sky-500/30 text-sky-300 font-semibold border border-sky-400/40'
-                        : 'bg-slate-800 text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    Mono
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const newTag = toggleStereoChannel(selectedCable.cableIdTag, 'L');
-                      onUpdateCables(
-                        cables.map((c) => (c.id === selectedCable.id ? { ...c, cableIdTag: newTag } : c))
-                      );
-                    }}
-                    className={`px-1.5 py-0.5 rounded text-[9.5px] ${
+              <div className="flex items-center justify-between pt-1.5 border-t border-separator">
+                <span className="text-[10px] text-muted">Stereo:</span>
+                <ToggleButtonGroup
+                  selectionMode="single"
+                  disallowEmptySelection
+                  size="sm"
+                  selectedKeys={
+                    new Set([
                       selectedCable.cableIdTag.endsWith('-L')
-                        ? 'bg-sky-500/30 text-sky-300 font-semibold border border-sky-400/40'
-                        : 'bg-slate-800 text-slate-400 hover:text-slate-200'
-                    }`}
-                    title="Left Channel (-L)"
-                  >
-                    Left (-L)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const newTag = toggleStereoChannel(selectedCable.cableIdTag, 'R');
-                      onUpdateCables(
-                        cables.map((c) => (c.id === selectedCable.id ? { ...c, cableIdTag: newTag } : c))
-                      );
-                    }}
-                    className={`px-1.5 py-0.5 rounded text-[9.5px] ${
-                      selectedCable.cableIdTag.endsWith('-R')
-                        ? 'bg-sky-500/30 text-sky-300 font-semibold border border-sky-400/40'
-                        : 'bg-slate-800 text-slate-400 hover:text-slate-200'
-                    }`}
-                    title="Right Channel (-R)"
-                  >
-                    Right (-R)
-                  </button>
-                </div>
+                        ? 'L'
+                        : selectedCable.cableIdTag.endsWith('-R')
+                        ? 'R'
+                        : 'MONO',
+                    ])
+                  }
+                  onSelectionChange={(keys) => {
+                    const val = Array.from(keys)[0] as 'MONO' | 'L' | 'R' | undefined;
+                    if (!val) return;
+                    const newTag = toggleStereoChannel(selectedCable.cableIdTag, val);
+                    onUpdateCables(
+                      cables.map((c) => (c.id === selectedCable.id ? { ...c, cableIdTag: newTag } : c))
+                    );
+                  }}
+                >
+                  <ToggleButton id="MONO" className="h-6 px-2 text-[10px]">Mono</ToggleButton>
+                  <ToggleButton id="L" className="h-6 px-2 text-[10px]">-L</ToggleButton>
+                  <ToggleButton id="R" className="h-6 px-2 text-[10px]">-R</ToggleButton>
+                </ToggleButtonGroup>
               </div>
 
               {/* Toggle Input vs Output */}
-              <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">
-                <span className="text-[9.5px] text-slate-400">Direction:</span>
-                <button
-                  type="button"
-                  onClick={() => {
+              <div className="flex items-center justify-between pt-1.5 border-t border-separator">
+                <span className="text-[10px] text-muted">Direction:</span>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => {
                     const newTag = toggleTagTier(selectedCable.cableIdTag);
                     onUpdateCables(
                       cables.map((c) => (c.id === selectedCable.id ? { ...c, cableIdTag: newTag } : c))
                     );
                   }}
-                  className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-[9.5px] font-mono border border-slate-700/60"
-                  title="Toggle Input (1000s) ↔ Output (2000s)"
+                  className="h-6 px-2 text-[10px] font-mono"
                 >
                   In (100X) ↔ Out (200X)
-                </button>
+                </Button>
               </div>
-            </div>
+            </Card>
 
             {/* Cable Color Swatches */}
             <div>
-              <label className="text-[10px] text-slate-400 block mb-1">CABLE COLOR</label>
+              <Label className="text-[10px] text-muted uppercase tracking-wider font-mono block mb-1.5">
+                Cable Color
+              </Label>
               <div className="flex items-center gap-1.5 flex-wrap">
                 {[
                   '#EAB308', // Yellow Video
@@ -2843,6 +2866,8 @@ export const Canvas: React.FC<CanvasProps> = ({
                 ].map((color) => (
                   <button
                     key={color}
+                    type="button"
+                    aria-label={`Set cable color ${color}`}
                     onClick={() => {
                       const updated = cables.map((c) =>
                         c.id === selectedCable.id ? { ...c, color, isCustomColor: true } : c
@@ -2850,7 +2875,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                       onUpdateCables(updated);
                     }}
                     style={{ backgroundColor: color }}
-                    className={`w-5 h-5 rounded-full border transition-transform ${
+                    className={`w-5 h-5 rounded-full border-2 transition-transform cursor-pointer ${
                       selectedCable.color === color
                         ? 'border-white scale-110 shadow-sm'
                         : 'border-transparent hover:scale-105'
@@ -2863,43 +2888,48 @@ export const Canvas: React.FC<CanvasProps> = ({
             {/* Cable Specification & Model Library */}
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-[10px] text-slate-400 font-medium">CABLE MODEL &amp; SPEC</label>
-                <button
-                  type="button"
-                  onClick={() => setIsCableLibraryOpen(true)}
-                  className="text-[10px] text-sky-400 hover:text-sky-300 flex items-center gap-1 font-medium transition-colors"
+                <Label className="text-[10px] text-muted uppercase tracking-wider font-mono">
+                  Cable Model &amp; Spec
+                </Label>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => setIsCableLibraryOpen(true)}
+                  className="h-6 px-1.5 text-[10px] text-sky-400"
                 >
                   <CableIcon className="w-3 h-3" />
                   <span>Choose Model...</span>
-                </button>
+                </Button>
               </div>
 
               {/* Active Model Badge if assigned */}
               {selectedCable.cableModelName ? (
-                <div className="mb-1.5 p-2 bg-sky-950/40 border border-sky-800/40 rounded flex items-start justify-between gap-1.5">
+                <Card className="mb-1.5 p-2 bg-sky-950/35 border border-sky-500/30 flex-row items-start justify-between gap-1.5">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[11px] font-semibold text-slate-100 font-mono">
+                      <span className="text-[11px] font-semibold text-foreground font-mono">
                         {selectedCable.cableModelName}
                       </span>
                       {selectedCable.cableManufacturer && (
-                        <span className="text-[9px] bg-slate-800 text-sky-300 px-1 py-0.2 rounded font-mono">
+                        <Chip size="sm" variant="soft" color="accent" className="text-[9px] font-mono h-4 px-1.5">
                           {selectedCable.cableManufacturer}
-                        </span>
+                        </Chip>
                       )}
                       {selectedCable.cablePartNumber && (
-                        <span className="text-[9px] text-slate-400 font-mono">
+                        <span className="text-[9px] text-muted font-mono">
                           #{selectedCable.cablePartNumber}
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                    <div className="text-[10px] text-muted truncate mt-0.5">
                       {selectedCable.cableType}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="ghost"
+                    onPress={() => {
                       const updated = cables.map((c) =>
                         c.id === selectedCable.id
                           ? {
@@ -2913,17 +2943,18 @@ export const Canvas: React.FC<CanvasProps> = ({
                       );
                       onUpdateCables(updated);
                     }}
-                    className="text-slate-500 hover:text-rose-400 text-[10px] p-0.5"
-                    title="Clear selected model"
+                    aria-label="Clear selected model"
+                    className="h-5 w-5 min-w-5 text-muted hover:text-rose-400"
                   >
                     <X className="w-3 h-3" />
-                  </button>
-                </div>
+                  </Button>
+                </Card>
               ) : null}
 
               {/* Freeform Specification Input */}
-              <input
+              <Input
                 type="text"
+                aria-label="Cable specification"
                 value={selectedCable.cableType || ''}
                 onChange={(e) => {
                   const updated = cables.map((c) =>
@@ -2932,20 +2963,21 @@ export const Canvas: React.FC<CanvasProps> = ({
                   onUpdateCables(updated);
                 }}
                 placeholder="e.g. Belden 2183P Cat6A Shielded"
-                className="w-full bg-slate-950 text-slate-200 text-xs px-2 py-1 rounded border border-slate-800 focus:border-sky-500"
+                className="w-full h-8 text-xs px-2.5"
               />
 
               {/* Quick Pick Models based on cable signal category */}
-              <div className="mt-1 flex items-center gap-1 flex-wrap">
-                <span className="text-[9px] text-slate-500">Quick:</span>
+              <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+                <span className="text-[9.5px] text-muted">Quick:</span>
                 {getAllCableModels()
                   .filter((m) => m.signalCategory === selectedCable.signalCategory)
                   .slice(0, 3)
                   .map((m) => (
-                    <button
+                    <Button
                       key={m.id}
-                      type="button"
-                      onClick={() => {
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => {
                         const updated = cables.map((c) =>
                           c.id === selectedCable.id
                             ? {
@@ -2961,75 +2993,66 @@ export const Canvas: React.FC<CanvasProps> = ({
                         );
                         onUpdateCables(updated);
                       }}
-                      className="px-1.5 py-0.5 bg-slate-800/80 hover:bg-slate-700 text-slate-300 rounded text-[9.5px] font-mono border border-slate-700/50 truncate max-w-[105px]"
-                      title={`${m.manufacturer} ${m.model} - ${m.description}`}
+                      className="h-6 min-w-0 px-1.5 text-[9.5px] font-mono max-w-[105px] truncate"
                     >
                       {m.model}
-                    </button>
+                    </Button>
                   ))}
               </div>
             </div>
 
             {/* Routing Style Override */}
             <div>
-              <label className="text-[10px] text-slate-400 block mb-1">LINE STYLE</label>
-              <div className="flex bg-slate-950 p-0.5 rounded border border-slate-800 text-[11px]">
+              <Label className="text-[10px] text-muted uppercase tracking-wider font-mono block mb-1">
+                Line Style
+              </Label>
+              <ToggleButtonGroup
+                selectionMode="single"
+                disallowEmptySelection
+                size="sm"
+                selectedKeys={new Set([selectedCable.lineStyle || 'orthogonal'])}
+                onSelectionChange={(keys) => {
+                  const style = Array.from(keys)[0] as 'orthogonal' | 'curved' | 'direct' | 'wireless' | undefined;
+                  if (!style) return;
+                  const updated = cables.map((c) =>
+                    c.id === selectedCable.id ? { ...c, lineStyle: style } : c
+                  );
+                  onUpdateCables(updated);
+                }}
+                className="w-full grid grid-cols-4"
+              >
                 {(['orthogonal', 'curved', 'direct', 'wireless'] as const).map((style) => (
-                  <button
-                    key={style}
-                    onClick={() => {
-                      const updated = cables.map((c) =>
-                        c.id === selectedCable.id ? { ...c, lineStyle: style } : c
-                      );
-                      onUpdateCables(updated);
-                    }}
-                    className={`flex-1 py-0.5 rounded capitalize ${
-                      selectedCable.lineStyle === style
-                        ? 'bg-slate-800 text-sky-400 font-medium'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
+                  <ToggleButton key={style} id={style} className="h-7 px-1 text-[10px] capitalize">
                     {style}
-                  </button>
+                  </ToggleButton>
                 ))}
-              </div>
+              </ToggleButtonGroup>
             </div>
 
             {/* Cable Length & Unit Controller (Imperial & Metric) */}
-            <div className="p-2.5 bg-slate-950/90 rounded-lg border border-slate-800/90 shadow-inner space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-slate-300">
+            <Card className="p-2.5 bg-background/80 border border-border space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-foreground">
                   <Ruler className="w-3.5 h-3.5 text-sky-400" />
-                  <span className="text-[10px] font-semibold tracking-wider uppercase text-slate-300">
+                  <span className="text-[10px] font-semibold tracking-wider uppercase font-mono">
                     Run Length
                   </span>
                 </div>
 
                 {/* Imperial vs Metric Toggle */}
-                <div className="flex bg-slate-900 p-0.5 rounded border border-slate-700/80 text-[10px]">
-                  <button
-                    type="button"
-                    onClick={() => setCableLengthUnit('meters')}
-                    className={`px-2 py-0.5 rounded transition-all font-mono font-medium ${
-                      cableLengthUnit === 'meters'
-                        ? 'bg-sky-500/25 text-sky-300 border border-sky-400/40 shadow-xs'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    Metric (m)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCableLengthUnit('feet')}
-                    className={`px-2 py-0.5 rounded transition-all font-mono font-medium ${
-                      cableLengthUnit === 'feet'
-                        ? 'bg-sky-500/25 text-sky-300 border border-sky-400/40 shadow-xs'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    Imperial (ft)
-                  </button>
-                </div>
+                <ToggleButtonGroup
+                  selectionMode="single"
+                  disallowEmptySelection
+                  size="sm"
+                  selectedKeys={new Set([cableLengthUnit])}
+                  onSelectionChange={(keys) => {
+                    const unit = Array.from(keys)[0] as 'meters' | 'feet' | undefined;
+                    if (unit) setCableLengthUnit(unit);
+                  }}
+                >
+                  <ToggleButton id="meters" className="h-6 px-2 text-[10px] font-mono">m</ToggleButton>
+                  <ToggleButton id="feet" className="h-6 px-2 text-[10px] font-mono">ft</ToggleButton>
+                </ToggleButtonGroup>
               </div>
 
               {/* Direct Numeric Input with Fine-Tune Steppers */}
@@ -3057,52 +3080,57 @@ export const Canvas: React.FC<CanvasProps> = ({
                 return (
                   <div>
                     <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
+                      <Button
+                        isIconOnly
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => {
                           const step = cableLengthUnit === 'meters' ? 1 : 5;
                           handleSetLength(displayValue - step);
                         }}
-                        className="w-7 h-7 bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 rounded flex items-center justify-center font-mono font-bold text-xs transition-colors shrink-0"
-                        title={cableLengthUnit === 'meters' ? '-1 meter' : '-5 feet'}
+                        aria-label={cableLengthUnit === 'meters' ? 'Decrease by 1 meter' : 'Decrease by 5 feet'}
+                        className="h-7 w-7 min-w-7 font-mono font-bold text-xs shrink-0"
                       >
                         -
-                      </button>
+                      </Button>
 
                       <div className="relative flex-1">
-                        <input
+                        <Input
                           type="number"
+                          aria-label="Cable length"
                           step={cableLengthUnit === 'meters' ? '0.5' : '1'}
                           min="0.5"
-                          value={displayValue}
+                          value={String(displayValue)}
                           onChange={(e) => {
                             const val = parseFloat(e.target.value);
                             if (!isNaN(val) && val > 0) {
                               handleSetLength(val);
                             }
                           }}
-                          className="w-full bg-slate-900 text-slate-100 font-mono text-xs font-semibold pl-2.5 pr-8 py-1 rounded border border-slate-700/80 focus:border-sky-500 focus:outline-hidden"
+                          className="w-full h-7 font-mono text-xs font-semibold pl-2.5 pr-8"
                         />
-                        <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono text-slate-400 uppercase pointer-events-none">
+                        <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono text-muted uppercase pointer-events-none">
                           {cableLengthUnit === 'meters' ? 'm' : 'ft'}
                         </span>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => {
+                      <Button
+                        isIconOnly
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => {
                           const step = cableLengthUnit === 'meters' ? 1 : 5;
                           handleSetLength(displayValue + step);
                         }}
-                        className="w-7 h-7 bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 rounded flex items-center justify-center font-mono font-bold text-xs transition-colors shrink-0"
-                        title={cableLengthUnit === 'meters' ? '+1 meter' : '+5 feet'}
+                        aria-label={cableLengthUnit === 'meters' ? 'Increase by 1 meter' : 'Increase by 5 feet'}
+                        className="h-7 w-7 min-w-7 font-mono font-bold text-xs shrink-0"
                       >
                         +
-                      </button>
+                      </Button>
                     </div>
 
                     {/* Dual Readout Conversion Subtitle */}
-                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 mt-1 px-0.5">
+                    <div className="flex items-center justify-between text-[10px] font-mono text-muted mt-1 px-0.5">
                       <span>Equiv:</span>
                       <span className="text-sky-400">
                         {cableLengthUnit === 'meters'
@@ -3112,19 +3140,18 @@ export const Canvas: React.FC<CanvasProps> = ({
                     </div>
 
                     {/* Quick Preset Buttons */}
-                    <div className="mt-2 pt-1.5 border-t border-slate-800/80">
+                    <div className="mt-2 pt-1.5 border-t border-separator">
                       <div className="flex items-center justify-between mb-1">
-                        <span className="text-[9px] text-slate-500">Quick Presets:</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            // Calculate measured CAD route distance
+                        <span className="text-[9.5px] text-muted">Quick Presets:</span>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onPress={() => {
                             const p1 = getPortCoordinates(selectedCable.fromDeviceId, selectedCable.fromPortId, true);
                             const p2 = getPortCoordinates(selectedCable.toDeviceId, selectedCable.toPortId, false);
                             if (p1 && p2) {
                               const dx = Math.abs(p2.x - p1.x);
                               const dy = Math.abs(p2.y - p1.y);
-                              // 20px grid block ≈ 0.5 meter (100px = 2.5m) + 2m service loop
                               const measuredMeters = Math.max(2, Math.round(((dx + dy) / 40 + 2) * 10) / 10);
                               onUpdateCables(
                                 cables.map((c) =>
@@ -3135,64 +3162,58 @@ export const Canvas: React.FC<CanvasProps> = ({
                               );
                             }
                           }}
-                          className="text-[9px] text-sky-400 hover:text-sky-300 underline font-mono"
-                          title="Measure physical CAD schematic distance + service loop"
+                          className="h-5 px-1 text-[9.5px] text-sky-400 font-mono"
                         >
                           Auto CAD Measure
-                        </button>
+                        </Button>
                       </div>
 
                       <div className="grid grid-cols-5 gap-1">
                         {cableLengthUnit === 'meters'
                           ? [2, 5, 10, 15, 25].map((val) => (
-                              <button
+                              <Button
                                 key={val}
-                                type="button"
-                                onClick={() => handleSetLength(val)}
-                                className={`py-0.5 rounded text-[9.5px] font-mono text-center border transition-colors ${
-                                  currentMeters === val
-                                    ? 'bg-sky-500/25 border-sky-400/50 text-sky-300 font-bold'
-                                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-                                }`}
+                                size="sm"
+                                variant={currentMeters === val ? 'primary' : 'secondary'}
+                                onPress={() => handleSetLength(val)}
+                                className="h-6 min-w-0 px-0 text-[9.5px] font-mono"
                               >
                                 {val}m
-                              </button>
+                              </Button>
                             ))
                           : [10, 15, 25, 50, 100].map((val) => (
-                              <button
+                              <Button
                                 key={val}
-                                type="button"
-                                onClick={() => handleSetLength(val)}
-                                className={`py-0.5 rounded text-[9.5px] font-mono text-center border transition-colors ${
-                                  currentFeet === val
-                                    ? 'bg-sky-500/25 border-sky-400/50 text-sky-300 font-bold'
-                                    : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800'
-                                }`}
+                                size="sm"
+                                variant={currentFeet === val ? 'primary' : 'secondary'}
+                                onPress={() => handleSetLength(val)}
+                                className="h-6 min-w-0 px-0 text-[9.5px] font-mono"
                               >
                                 {val}ft
-                              </button>
+                              </Button>
                             ))}
                       </div>
                     </div>
                   </div>
                 );
               })()}
-            </div>
+            </Card>
 
-            {/* Manual Cable Routing Bend Nodes (Request 7) */}
-            <div className="pt-2 border-t border-slate-800">
+            {/* Manual Cable Routing Bend Nodes */}
+            <div className="pt-2 border-t border-separator">
               <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[10px] text-slate-400 font-semibold uppercase tracking-wider">
+                <span className="text-[10px] text-muted font-semibold uppercase tracking-wider font-mono">
                   Manual Bend Nodes
                 </span>
-                <span className="text-[10px] font-mono text-sky-400">
+                <Chip size="sm" variant="soft" color="accent" className="text-[10px] font-mono h-5">
                   {(selectedCable.waypoints || []).length} active
-                </span>
+                </Chip>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => {
                     const p1 = getPortCoordinates(selectedCable.fromDeviceId, selectedCable.fromPortId, true);
                     const p2 = getPortCoordinates(selectedCable.toDeviceId, selectedCable.toPortId, false);
                     const midX = p1 && p2 ? Math.round(((p1.x + p2.x) / 2) / 20) * 20 : 300;
@@ -3206,26 +3227,25 @@ export const Canvas: React.FC<CanvasProps> = ({
                       )
                     );
                   }}
-                  className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-sky-300 hover:text-sky-200 rounded text-[10px] font-mono border border-slate-700/60 flex items-center justify-center gap-1"
-                  title="Add a manual bend waypoint node to this cable"
+                  className="h-7 text-[10px] font-mono text-sky-300"
                 >
                   + Add Bend Node
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  isDisabled={!(selectedCable.waypoints && selectedCable.waypoints.length > 0)}
+                  onPress={() => {
                     onUpdateCables(
                       cables.map((c) =>
                         c.id === selectedCable.id ? { ...c, waypoints: [] } : c
                       )
                     );
                   }}
-                  disabled={!(selectedCable.waypoints && selectedCable.waypoints.length > 0)}
-                  className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed rounded text-[10px] font-mono border border-slate-700/60 flex items-center justify-center gap-1"
-                  title="Remove all manual nodes and restore smart CAD auto-routing"
+                  className="h-7 text-[10px] font-mono"
                 >
                   Reset Auto-Route
-                </button>
+                </Button>
               </div>
 
               {/* List of active nodes with delete buttons */}
@@ -3234,12 +3254,14 @@ export const Canvas: React.FC<CanvasProps> = ({
                   {(selectedCable.waypoints || []).map((wp, idx) => (
                     <div
                       key={`node-list-${idx}`}
-                      className="flex items-center justify-between px-1.5 py-0.5 bg-slate-900 rounded text-[9px] font-mono text-slate-300 border border-slate-800"
+                      className="flex items-center justify-between px-2 py-0.5 bg-background rounded-md text-[9.5px] font-mono text-muted border border-border"
                     >
                       <span>Node #{idx + 1}: ({wp.x}, {wp.y})</span>
-                      <button
-                        type="button"
-                        onClick={() => {
+                      <Button
+                        isIconOnly
+                        size="sm"
+                        variant="ghost"
+                        onPress={() => {
                           const cur = selectedCable.waypoints || [];
                           onUpdateCables(
                             cables.map((c) =>
@@ -3249,406 +3271,435 @@ export const Canvas: React.FC<CanvasProps> = ({
                             )
                           );
                         }}
-                        className="text-rose-400 hover:text-rose-300 hover:bg-rose-950/40 px-1 rounded transition-colors"
-                        title="Delete this node"
+                        aria-label={`Delete bend node ${idx + 1}`}
+                        className="h-5 w-5 min-w-5 text-rose-400 hover:text-rose-300"
                       >
-                        ✕
-                      </button>
+                        <X className="w-3 h-3" />
+                      </Button>
                     </div>
                   ))}
                 </div>
               )}
 
-              <p className="text-[9px] text-slate-500 mt-1 leading-normal">
+              <p className="text-[9.5px] text-muted mt-1.5 leading-normal">
                 Drag blue nodes on canvas (Right-click node to delete). Labels remain locked to ports.
               </p>
             </div>
           </div>
-        </div>
+        </Surface>
       )}
 
       {/* Pending Annotation Modal */}
-      {pendingAnnotationPos && (
-        <div className="absolute inset-0 bg-slate-950/60 flex items-center justify-center z-50 p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-lg p-4 w-96 shadow-2xl">
-            <h3 className="text-xs font-semibold text-slate-100 mb-2">
-              Add Engineering Review Pin
-            </h3>
-            <textarea
-              value={annotationText}
-              onChange={(e) => setAnnotationText(e.target.value)}
-              placeholder="e.g. Verify conduit bend radius or confirm EDID emulation mode..."
-              rows={3}
-              className="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800 mb-3 focus:outline-hidden focus:border-sky-500"
-              autoFocus
-            />
-            <div className="flex items-center justify-end gap-2">
-              <button
-                onClick={() => setPendingAnnotationPos(null)}
-                className="px-3 py-1 text-xs text-slate-400 hover:text-slate-200"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  if (annotationText.trim()) {
-                    const newPin: AnnotationPin = {
-                      id: `pin-${Date.now()}`,
-                      x: pendingAnnotationPos.x,
-                      y: pendingAnnotationPos.y,
-                      author: 'AV Engineer',
-                      comment: annotationText.trim(),
-                      status: 'open',
-                      createdAt: new Date().toISOString().split('T')[0],
-                    };
-                    onUpdateAnnotations([...annotations, newPin]);
-                  }
-                  setPendingAnnotationPos(null);
-                  setAnnotationText('');
-                }}
-                className="px-3 py-1 bg-sky-600 hover:bg-sky-500 text-white rounded text-xs font-medium"
-              >
-                Place Pin
-              </button>
-            </div>
-          </div>
+      <AppModal
+        isOpen={Boolean(pendingAnnotationPos)}
+        onClose={() => setPendingAnnotationPos(null)}
+        maxWidthClass="max-w-md"
+        icon={<MessageSquare className="w-4 h-4" />}
+        title="Add Engineering Review Pin"
+        subtitle="Drop an actionable design comment directly on the schematic"
+        footer={
+          <>
+            <Button size="sm" variant="ghost" onPress={() => setPendingAnnotationPos(null)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              onPress={() => {
+                if (pendingAnnotationPos && annotationText.trim()) {
+                  const newPin: AnnotationPin = {
+                    id: `pin-${Date.now()}`,
+                    x: pendingAnnotationPos.x,
+                    y: pendingAnnotationPos.y,
+                    author: 'AV Engineer',
+                    comment: annotationText.trim(),
+                    status: 'open',
+                    createdAt: new Date().toISOString().split('T')[0],
+                  };
+                  onUpdateAnnotations([...annotations, newPin]);
+                }
+                setPendingAnnotationPos(null);
+                setAnnotationText('');
+              }}
+            >
+              Place Pin
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2">
+          <Label className="text-[10px] font-mono uppercase text-muted block">Review Note</Label>
+          <TextArea
+            aria-label="Engineering review comment"
+            value={annotationText}
+            onChange={(e) => setAnnotationText(e.target.value)}
+            placeholder="e.g. Verify conduit bend radius or confirm EDID emulation mode..."
+            rows={3}
+            autoFocus
+            className="w-full text-xs"
+          />
         </div>
-      )}
+      </AppModal>
 
       {/* Edit Device Name / Properties Modal */}
-      {editingDevice && (
-        <div className="absolute inset-0 bg-slate-950/60 flex items-center justify-center z-50 p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-lg p-5 w-full max-w-md shadow-2xl text-slate-200">
-            <h3 className="text-xs font-semibold text-slate-100 mb-3 uppercase tracking-wider">
-              Edit Device Properties &amp; Network
-            </h3>
-            <div className="space-y-3 mb-4">
+      <AppModal
+        isOpen={Boolean(editingDevice)}
+        onClose={() => setEditingDevice(null)}
+        maxWidthClass="max-w-lg"
+        icon={<Edit2 className="w-4 h-4" />}
+        title="Edit Device Properties & Network"
+        subtitle={editingDevice ? `${editingDevice.manufacturer} ${editingDevice.model}` : undefined}
+        footer={
+          <>
+            <Button size="sm" variant="ghost" onPress={() => setEditingDevice(null)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              onPress={() => {
+                if (!editingDevice) return;
+                onUpdateDevices(
+                  devices.map((d) => (d.id === editingDevice.id ? editingDevice : d))
+                );
+                setEditingDevice(null);
+              }}
+            >
+              Save Changes
+            </Button>
+          </>
+        }
+      >
+        {editingDevice && (
+          <div className="space-y-3.5">
+            <div>
+              <Label className="text-[10px] text-muted font-mono uppercase block mb-1">
+                Custom Display Name
+              </Label>
+              <Input
+                type="text"
+                aria-label="Custom Display Name"
+                value={editingDevice.customName || editingDevice.productName || editingDevice.model}
+                onChange={(e) =>
+                  setEditingDevice({ ...editingDevice, customName: e.target.value })
+                }
+                className="w-full h-8 text-xs px-2.5"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="text-[10px] text-slate-400 block mb-1">
-                  CUSTOM DISPLAY NAME
-                </label>
-                <input
+                <Label className="text-[10px] text-muted font-mono uppercase block mb-1">
+                  Product Name
+                </Label>
+                <Input
                   type="text"
-                  value={editingDevice.customName || editingDevice.productName || editingDevice.model}
+                  aria-label="Product Name"
+                  value={editingDevice.productName || ''}
+                  placeholder="e.g. Core 110f DSP"
                   onChange={(e) =>
-                    setEditingDevice({ ...editingDevice, customName: e.target.value })
+                    setEditingDevice({ ...editingDevice, productName: e.target.value })
                   }
-                  className="w-full bg-slate-950 text-slate-200 text-xs px-2.5 py-1.5 rounded border border-slate-800 focus:border-sky-500"
+                  className="w-full h-8 text-xs px-2.5"
                 />
               </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="text-[10px] text-slate-400 block mb-1">
-                    PRODUCT NAME
-                  </label>
-                  <input
-                    type="text"
-                    value={editingDevice.productName || ''}
-                    placeholder="e.g. Core 110f DSP"
-                    onChange={(e) =>
-                      setEditingDevice({ ...editingDevice, productName: e.target.value })
-                    }
-                    className="w-full bg-slate-950 text-slate-200 text-xs px-2.5 py-1.5 rounded border border-slate-800"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-slate-400 block mb-1">
-                    MODEL / SKU NUMBER
-                  </label>
-                  <input
-                    type="text"
-                    value={editingDevice.modelNumber || editingDevice.model || ''}
-                    placeholder="e.g. QSC-CORE-110F"
-                    onChange={(e) =>
-                      setEditingDevice({ ...editingDevice, modelNumber: e.target.value, model: e.target.value })
-                    }
-                    className="w-full bg-slate-950 text-slate-200 text-xs px-2.5 py-1.5 rounded border border-slate-800 font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="text-[10px] text-slate-400 block mb-1">
-                    NETWORK HOSTNAME
-                  </label>
-                  <input
-                    type="text"
-                    value={editingDevice.hostname || ''}
-                    placeholder="e.g. dsp-01.av.local"
-                    onChange={(e) =>
-                      setEditingDevice({ ...editingDevice, hostname: e.target.value })
-                    }
-                    className="w-full bg-slate-950 text-slate-200 text-xs px-2.5 py-1.5 rounded border border-slate-800 font-mono text-[11px]"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-slate-400 block mb-1">
-                    IP ADDRESS
-                  </label>
-                  <input
-                    type="text"
-                    value={editingDevice.ipAddress || ''}
-                    placeholder="e.g. 192.168.10.50"
-                    onChange={(e) =>
-                      setEditingDevice({ ...editingDevice, ipAddress: e.target.value })
-                    }
-                    className="w-full bg-slate-950 text-slate-200 text-xs px-2.5 py-1.5 rounded border border-slate-800 font-mono text-[11px]"
-                  />
-                </div>
-              </div>
-
               <div>
-                <label className="text-[10px] text-slate-400 block mb-1">
-                  LOCATION / MOUNTING POSITION
-                </label>
-                <input
+                <Label className="text-[10px] text-muted font-mono uppercase block mb-1">
+                  Model / SKU Number
+                </Label>
+                <Input
                   type="text"
-                  value={editingDevice.location || ''}
-                  placeholder="e.g. AV Rack 01 / U14, Conference Table, Ceiling Grid, Wall Plate"
+                  aria-label="Model or SKU Number"
+                  value={editingDevice.modelNumber || editingDevice.model || ''}
+                  placeholder="e.g. QSC-CORE-110F"
                   onChange={(e) =>
-                    setEditingDevice({ ...editingDevice, location: e.target.value })
+                    setEditingDevice({ ...editingDevice, modelNumber: e.target.value, model: e.target.value })
                   }
-                  className="w-full bg-slate-950 text-slate-200 text-xs px-2.5 py-1.5 rounded border border-slate-800 focus:border-sky-500 font-mono text-[11px]"
-                />
-              </div>
-
-              {/* 70V / 100V Smart Tap Configuration for Speakers */}
-              {(editingDevice.category === 'speaker' ||
-                editingDevice.inputs.some((p) => p.voltageOrLevel === 'speaker-70v')) && (() => {
-                const speakerZone = constantVoltageZones.find((z) =>
-                  z.speakers.some((s) => s.device.id === editingDevice.id)
-                );
-                const tapList = getSpeakerAvailableTaps(editingDevice, editingDevice.speakerVoltageMode || '70v');
-
-                return (
-                  <div className="p-3 bg-amber-950/30 border border-amber-800/40 rounded-lg space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-semibold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
-                        <Zap className="w-3.5 h-3.5 text-amber-400" /> 70V / 100V Transformer Tap &amp; Load Calculator
-                      </span>
-                      <select
-                        value={editingDevice.speakerVoltageMode || '70v'}
-                        onChange={(e) =>
-                          setEditingDevice({
-                            ...editingDevice,
-                            speakerVoltageMode: e.target.value as '70v' | '100v',
-                          })
-                        }
-                        className="bg-slate-900 text-slate-300 font-mono text-[10px] px-2 py-0.5 rounded border border-slate-700"
-                      >
-                        <option value="70v">70.7V (US)</option>
-                        <option value="100v">100V (EU)</option>
-                      </select>
-                    </div>
-
-                    {speakerZone && (
-                      <div className="p-2 bg-slate-950/70 rounded border border-slate-800 text-[11px] font-mono space-y-1">
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-400">Feeding Amplifier:</span>
-                          <span className="text-slate-200 font-medium">
-                            {speakerZone.ampDeviceName} [{speakerZone.ampPortName}]
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-400">Circuit Speakers:</span>
-                          <span className="text-slate-200">{speakerZone.speakerCount} hooked together</span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-400">Total Hooked Load:</span>
-                          <span className={speakerZone.isOverloaded ? 'text-amber-400 font-bold' : 'text-slate-200'}>
-                            {speakerZone.totalTapWatts}W / {speakerZone.maxSafeCapacityWatts}W 80% Safe Cap ({speakerZone.loadPercentage}%)
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-400">Status:</span>
-                          <span className={speakerZone.isOverloaded ? 'text-amber-400 font-bold' : 'text-emerald-400 font-medium'}>
-                            {speakerZone.isOverloaded ? '⚠️ Over 80% Max Cap Limit' : '✓ Safe 20% Headroom Compliant'}
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-between">
-                      <label className="text-[10px] text-slate-400 font-mono">Current Tap Setting:</label>
-                      {speakerZone && (
-                        <span className="text-[10px] font-mono text-emerald-400">
-                          Smart Target: <strong>{speakerZone.recommendedSmartTapWatts}W</strong>
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {tapList.map((tap) => {
-                        const currentTap = editingDevice.speakerTapWatts !== undefined ? editingDevice.speakerTapWatts : tapList[tapList.length - 1];
-                        const isCurrent = currentTap === tap;
-                        const isSafe = speakerZone ? tap * speakerZone.speakerCount <= speakerZone.maxSafeCapacityWatts : true;
-                        const maxAllowed = getSpeakerMaxTap(editingDevice, editingDevice.speakerVoltageMode || '70v');
-                        const safeTap = Math.min(tap, maxAllowed);
-
-                        return (
-                          <button
-                            key={tap}
-                            type="button"
-                            onClick={() => setEditingDevice({ ...editingDevice, speakerTapWatts: safeTap })}
-                            className={`px-2 py-1 rounded text-[10px] font-mono transition-colors flex items-center gap-1 cursor-pointer ${
-                              isCurrent
-                                ? 'bg-amber-500 text-slate-950 font-bold'
-                                : isSafe
-                                ? 'bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700'
-                                : 'bg-rose-950/40 text-rose-300 border border-rose-800/40 hover:bg-rose-900/40'
-                            }`}
-                          >
-                            <span>{tap}W</span>
-                            {!isSafe && <span className="text-[9px]">⚠️</span>}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {speakerZone && (
-                      <div className="pt-1 flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setEditingDevice({ ...editingDevice, speakerTapWatts: speakerZone.recommendedSmartTapWatts })}
-                          className="flex-1 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
-                        >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Apply Smart Tap ({speakerZone.recommendedSmartTapWatts}W)</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const optimizations = optimizeZoneTaps(speakerZone);
-                            const optMap = new Map(optimizations.map((o) => [o.speakerId, o.newTapWatts]));
-                            const updated = devices.map((d) =>
-                              optMap.has(d.id) ? { ...d, speakerTapWatts: optMap.get(d.id) } : d
-                            );
-                            onUpdateDevices(updated);
-                            setEditingDevice({ ...editingDevice, speakerTapWatts: speakerZone.recommendedSmartTapWatts });
-                          }}
-                          className="flex-1 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <span>Auto-Balance All {speakerZone.speakerCount} Speakers</span>
-                        </button>
-                      </div>
-                    )}
-
-                    <p className="text-[9.5px] text-slate-400">
-                      80% Continuous Capacity Rule: Ensures total tapped load does not exceed 80% of amplifier channel output to preserve 20% dynamic headroom.
-                    </p>
-                  </div>
-                );
-              })()}
-
-              {/* 70V / 100V Amplifier Channel Rating */}
-              {(editingDevice.category === 'amplifier' ||
-                editingDevice.outputs.some((p) => p.voltageOrLevel === 'speaker-70v')) && (() => {
-                const ampZones = constantVoltageZones.filter((z) => z.ampDeviceId === editingDevice.id);
-
-                return (
-                  <div className="p-3 bg-amber-950/30 border border-amber-800/40 rounded-lg space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-semibold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
-                        <Zap className="w-3.5 h-3.5 text-amber-400" /> 70V Output Channel Rating &amp; Load
-                      </span>
-                      <span className="text-[10px] font-mono text-emerald-400 font-semibold">
-                        80% Safe Cap: {Math.round((editingDevice.amplifierChannelWatts || 600) * 0.8)}W
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-3">
-                      <label className="text-[10px] text-slate-400 font-mono">Rated Channel Power:</label>
-                      <input
-                        type="number"
-                        step="50"
-                        min="10"
-                        value={editingDevice.amplifierChannelWatts || 600}
-                        onChange={(e) =>
-                          setEditingDevice({
-                            ...editingDevice,
-                            amplifierChannelWatts: parseFloat(e.target.value) || 600,
-                          })
-                        }
-                        className="w-24 bg-slate-900 text-slate-100 font-mono text-xs px-2.5 py-1 rounded border border-slate-700"
-                      />
-                      <span className="text-[10px] font-mono text-slate-400">Watts Continuous (per channel)</span>
-                    </div>
-
-                    {ampZones.length > 0 && (
-                      <div className="space-y-1.5 pt-1">
-                        <div className="text-[10px] text-slate-400 font-mono">CONNECTED 70V SPEAKER LINES:</div>
-                        {ampZones.map((z) => (
-                          <div key={z.id} className="p-2 bg-slate-950/70 rounded border border-slate-800 font-mono text-[11px] space-y-1">
-                            <div className="flex items-center justify-between">
-                              <span className="text-sky-400 font-semibold">{z.ampPortName}</span>
-                              <span className={z.isOverloaded ? 'text-amber-400 font-bold' : 'text-emerald-400'}>
-                                {z.isOverloaded ? '⚠️ Over 80% Safe Limit' : '✓ Headroom Compliant'}
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between text-slate-400 text-[10px]">
-                              <span>{z.speakerCount} speakers connected</span>
-                              <span>{z.totalTapWatts}W / {z.maxSafeCapacityWatts}W ({z.loadPercentage}%)</span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const optimizations = optimizeZoneTaps(z);
-                                const optMap = new Map(optimizations.map((o) => [o.speakerId, o.newTapWatts]));
-                                const updated = devices.map((d) =>
-                                  optMap.has(d.id) ? { ...d, speakerTapWatts: optMap.get(d.id) } : d
-                                );
-                                onUpdateDevices(updated);
-                              }}
-                              className="w-full mt-1 py-1 bg-sky-600/30 hover:bg-sky-600/50 text-sky-200 border border-sky-500/40 rounded text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
-                            >
-                              <Sparkles className="w-3 h-3" />
-                              <span>Auto-Calculate All Speakers on {z.ampPortName} ({z.recommendedSmartTapWatts}W taps)</span>
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-
-              <div>
-                <label className="text-[10px] text-slate-400 block mb-1">ENGINEERING NOTES</label>
-                <textarea
-                  value={editingDevice.notes || ''}
-                  onChange={(e) =>
-                    setEditingDevice({ ...editingDevice, notes: e.target.value })
-                  }
-                  rows={2}
-                  className="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800"
+                  className="w-full h-8 text-xs px-2.5 font-mono"
                 />
               </div>
             </div>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                onClick={() => setEditingDevice(null)}
-                className="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  onUpdateDevices(
-                    devices.map((d) => (d.id === editingDevice.id ? editingDevice : d))
-                  );
-                  setEditingDevice(null);
-                }}
-                className="px-3.5 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded text-xs font-medium"
-              >
-                Save Changes
-              </button>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <Label className="text-[10px] text-muted font-mono uppercase block mb-1">
+                  Network Hostname
+                </Label>
+                <Input
+                  type="text"
+                  aria-label="Network Hostname"
+                  value={editingDevice.hostname || ''}
+                  placeholder="e.g. dsp-01.av.local"
+                  onChange={(e) =>
+                    setEditingDevice({ ...editingDevice, hostname: e.target.value })
+                  }
+                  className="w-full h-8 text-xs px-2.5 font-mono"
+                />
+              </div>
+              <div>
+                <Label className="text-[10px] text-muted font-mono uppercase block mb-1">
+                  IP Address
+                </Label>
+                <Input
+                  type="text"
+                  aria-label="IP Address"
+                  value={editingDevice.ipAddress || ''}
+                  placeholder="e.g. 192.168.10.50"
+                  onChange={(e) =>
+                    setEditingDevice({ ...editingDevice, ipAddress: e.target.value })
+                  }
+                  className="w-full h-8 text-xs px-2.5 font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <Label className="text-[10px] text-muted font-mono uppercase block mb-1">
+                Location / Mounting Position
+              </Label>
+              <Input
+                type="text"
+                aria-label="Location or Mounting Position"
+                value={editingDevice.location || ''}
+                placeholder="e.g. AV Rack 01 / U14, Conference Table, Ceiling Grid, Wall Plate"
+                onChange={(e) =>
+                  setEditingDevice({ ...editingDevice, location: e.target.value })
+                }
+                className="w-full h-8 text-xs px-2.5 font-mono"
+              />
+            </div>
+
+            {/* 70V / 100V Smart Tap Configuration for Speakers */}
+            {(editingDevice.category === 'speaker' ||
+              editingDevice.inputs.some((p) => p.voltageOrLevel === 'speaker-70v')) && (() => {
+              const speakerZone = constantVoltageZones.find((z) =>
+                z.speakers.some((s) => s.device.id === editingDevice.id)
+              );
+              const tapList = getSpeakerAvailableTaps(editingDevice, editingDevice.speakerVoltageMode || '70v');
+
+              return (
+                <Card className="p-3 bg-amber-950/20 border border-amber-500/30 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-semibold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Zap className="w-3.5 h-3.5 text-amber-400" /> 70V / 100V Transformer Tap
+                    </span>
+                    <AppSelect
+                      ariaLabel="Speaker Voltage Mode"
+                      size="xs"
+                      value={editingDevice.speakerVoltageMode || '70v'}
+                      onChange={(val) =>
+                        setEditingDevice({
+                          ...editingDevice,
+                          speakerVoltageMode: val as '70v' | '100v',
+                        })
+                      }
+                      options={[
+                        { value: '70v', label: '70.7V (US)' },
+                        { value: '100v', label: '100V (EU)' },
+                      ]}
+                      fullWidth={false}
+                      className="w-28"
+                    />
+                  </div>
+
+                  {speakerZone && (
+                    <div className="p-2.5 bg-background/80 rounded-lg border border-border text-[11px] font-mono space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted">Feeding Amplifier:</span>
+                        <span className="text-foreground font-medium">
+                          {speakerZone.ampDeviceName} [{speakerZone.ampPortName}]
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted">Circuit Speakers:</span>
+                        <span className="text-foreground">{speakerZone.speakerCount} hooked together</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted">Total Hooked Load:</span>
+                        <span className={speakerZone.isOverloaded ? 'text-amber-400 font-bold' : 'text-foreground'}>
+                          {speakerZone.totalTapWatts}W / {speakerZone.maxSafeCapacityWatts}W ({speakerZone.loadPercentage}%)
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-muted">Status:</span>
+                        <Chip
+                          size="sm"
+                          variant="soft"
+                          color={speakerZone.isOverloaded ? 'warning' : 'success'}
+                          className="text-[9.5px] font-mono h-5"
+                        >
+                          {speakerZone.isOverloaded ? 'Over 80% Limit' : '20% Headroom Safe'}
+                        </Chip>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] text-muted font-mono">Current Tap Setting:</span>
+                    {speakerZone && (
+                      <span className="text-[10px] font-mono text-emerald-400">
+                        Smart Target: <strong>{speakerZone.recommendedSmartTapWatts}W</strong>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {tapList.map((tap) => {
+                      const currentTap = editingDevice.speakerTapWatts !== undefined ? editingDevice.speakerTapWatts : tapList[tapList.length - 1];
+                      const isCurrent = currentTap === tap;
+                      const isSafe = speakerZone ? tap * speakerZone.speakerCount <= speakerZone.maxSafeCapacityWatts : true;
+                      const maxAllowed = getSpeakerMaxTap(editingDevice, editingDevice.speakerVoltageMode || '70v');
+                      const safeTap = Math.min(tap, maxAllowed);
+
+                      return (
+                        <Button
+                          key={tap}
+                          size="sm"
+                          variant={isCurrent ? 'primary' : isSafe ? 'secondary' : 'danger-soft'}
+                          onPress={() => setEditingDevice({ ...editingDevice, speakerTapWatts: safeTap })}
+                          className="h-7 min-w-0 px-2 text-[10px] font-mono"
+                        >
+                          {tap}W
+                        </Button>
+                      );
+                    })}
+                  </div>
+
+                  {speakerZone && (
+                    <div className="pt-1 flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onPress={() => setEditingDevice({ ...editingDevice, speakerTapWatts: speakerZone.recommendedSmartTapWatts })}
+                        className="flex-1 text-xs"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Apply Smart Tap ({speakerZone.recommendedSmartTapWatts}W)</span>
+                      </Button>
+
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => {
+                          const optimizations = optimizeZoneTaps(speakerZone);
+                          const optMap = new Map(optimizations.map((o) => [o.speakerId, o.newTapWatts]));
+                          const updated = devices.map((d) =>
+                            optMap.has(d.id) ? { ...d, speakerTapWatts: optMap.get(d.id) } : d
+                          );
+                          onUpdateDevices(updated);
+                          setEditingDevice({ ...editingDevice, speakerTapWatts: speakerZone.recommendedSmartTapWatts });
+                        }}
+                        className="flex-1 text-xs"
+                      >
+                        Auto-Balance All {speakerZone.speakerCount}
+                      </Button>
+                    </div>
+                  )}
+
+                  <p className="text-[10px] text-muted">
+                    80% Continuous Capacity Rule: Ensures total tapped load does not exceed 80% of amplifier channel output to preserve 20% dynamic headroom.
+                  </p>
+                </Card>
+              );
+            })()}
+
+            {/* 70V / 100V Amplifier Channel Rating */}
+            {(editingDevice.category === 'amplifier' ||
+              editingDevice.outputs.some((p) => p.voltageOrLevel === 'speaker-70v')) && (() => {
+              const ampZones = constantVoltageZones.filter((z) => z.ampDeviceId === editingDevice.id);
+
+              return (
+                <Card className="p-3 bg-amber-950/20 border border-amber-500/30 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-semibold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Zap className="w-3.5 h-3.5 text-amber-400" /> 70V Output Channel Rating
+                    </span>
+                    <Chip size="sm" variant="soft" color="success" className="text-[10px] font-mono h-5">
+                      80% Safe Cap: {Math.round((editingDevice.amplifierChannelWatts || 600) * 0.8)}W
+                    </Chip>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <Label className="text-[10px] text-muted font-mono shrink-0">Rated Channel Power:</Label>
+                    <Input
+                      type="number"
+                      aria-label="Rated Channel Power in Watts"
+                      step="50"
+                      min="10"
+                      value={String(editingDevice.amplifierChannelWatts || 600)}
+                      onChange={(e) =>
+                        setEditingDevice({
+                          ...editingDevice,
+                          amplifierChannelWatts: parseFloat(e.target.value) || 600,
+                        })
+                      }
+                      className="w-24 h-7 font-mono text-xs px-2"
+                    />
+                    <span className="text-[10px] font-mono text-muted">Watts / ch</span>
+                  </div>
+
+                  {ampZones.length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="text-[10px] text-muted font-mono uppercase">Connected 70V Speaker Lines:</div>
+                      {ampZones.map((z) => (
+                        <div key={z.id} className="p-2 bg-background/80 rounded-lg border border-border font-mono text-[11px] space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-sky-400 font-semibold">{z.ampPortName}</span>
+                            <Chip
+                              size="sm"
+                              variant="soft"
+                              color={z.isOverloaded ? 'warning' : 'success'}
+                              className="text-[9.5px] font-mono h-5"
+                            >
+                              {z.isOverloaded ? 'Over 80% Limit' : 'Headroom Safe'}
+                            </Chip>
+                          </div>
+                          <div className="flex items-center justify-between text-muted text-[10px]">
+                            <span>{z.speakerCount} speakers connected</span>
+                            <span>{z.totalTapWatts}W / {z.maxSafeCapacityWatts}W ({z.loadPercentage}%)</span>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            fullWidth
+                            onPress={() => {
+                              const optimizations = optimizeZoneTaps(z);
+                              const optMap = new Map(optimizations.map((o) => [o.speakerId, o.newTapWatts]));
+                              const updated = devices.map((d) =>
+                                optMap.has(d.id) ? { ...d, speakerTapWatts: optMap.get(d.id) } : d
+                              );
+                              onUpdateDevices(updated);
+                            }}
+                            className="h-7 text-[10px] font-semibold"
+                          >
+                            <Sparkles className="w-3 h-3 text-sky-400" />
+                            <span>Auto-Calculate {z.ampPortName} ({z.recommendedSmartTapWatts}W taps)</span>
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Card>
+              );
+            })()}
+
+            <div>
+              <Label className="text-[10px] text-muted font-mono uppercase block mb-1">
+                Engineering Notes
+              </Label>
+              <TextArea
+                aria-label="Engineering Notes"
+                value={editingDevice.notes || ''}
+                onChange={(e) =>
+                  setEditingDevice({ ...editingDevice, notes: e.target.value })
+                }
+                rows={2}
+                className="w-full text-xs"
+              />
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </AppModal>
 
       {/* Cable Model Library Browser Modal */}
       {isCableLibraryOpen && (

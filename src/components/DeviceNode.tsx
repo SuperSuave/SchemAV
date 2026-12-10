@@ -105,14 +105,14 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
         height: `${layout.totalHeight}px`,
       }}
       onClick={onSelect}
-      className={`absolute select-none rounded bg-slate-900 border transition-shadow cursor-default overflow-visible ${
+      className={`absolute select-none rounded-md bg-surface border transition-shadow cursor-default overflow-visible ${
         isSelected
           ? 'border-sky-400 ring-2 ring-sky-400/40 shadow-xl shadow-sky-500/10 z-20'
           : isTraced
           ? 'border-emerald-400 ring-2 ring-emerald-400/40 shadow-xl shadow-emerald-500/10 z-15'
           : hasErrors
           ? 'border-rose-500 ring-1 ring-rose-500/40 z-10'
-          : 'border-slate-600 hover:border-slate-500 shadow-xl shadow-black/50 z-10'
+          : 'border-border hover:border-slate-500 shadow-xl shadow-black/50 z-10'
       }`}
     >
       {/* 1. EXPANDED DEVICE HEADER BAR - EXACT 40px (2 * 20px grid units: y = 0 to 40) */}
@@ -125,7 +125,7 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
           right: 0,
           height: `${HEADER_HEIGHT}px`,
         }}
-        className="px-2.5 bg-slate-950 rounded-t border-b border-slate-800 flex flex-col justify-center cursor-move group shrink-0 overflow-hidden"
+        className="px-2.5 bg-surface-secondary rounded-t-md border-b border-separator flex flex-col justify-center cursor-move group shrink-0 overflow-hidden"
       >
         {/* Row 1: Status LED + Product Name + Action Buttons */}
         <div className="flex items-center justify-between w-full h-5">

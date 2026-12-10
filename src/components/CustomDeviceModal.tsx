@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   DeviceTemplate,
   EquipmentCategory,
@@ -6,9 +6,29 @@ import {
   SignalCategory,
   ConnectorType,
 } from '../types/cad';
-import { X, Plus, Trash2, Cpu, Check, Layers, Network, Globe, MapPin, Zap, ArrowUp, ArrowDown } from 'lucide-react';
-import { getSignalColor } from './DeviceNode';
+import {
+  Plus,
+  Trash2,
+  Cpu,
+  Check,
+  Network,
+  Globe,
+  MapPin,
+  Zap,
+  ArrowUp,
+  ArrowDown,
+} from 'lucide-react';
+import {
+  Button,
+  Card,
+  Chip,
+  Input,
+  Label,
+  Surface,
+  TextArea,
+} from '@heroui/react';
 import { getDeviceLayout } from '../utils/cadLayout';
+import { AppModal, AppSelect } from './ui/HeroHelpers';
 
 interface CustomDeviceModalProps {
   isOpen: boolean;
@@ -17,7 +37,7 @@ interface CustomDeviceModalProps {
   editingTemplate: DeviceTemplate | null;
 }
 
-const CONNECTOR_TYPES: ConnectorType[] = [
+const CONNECTOR_OPTIONS = [
   'HDMI',
   'SDI',
   'DisplayPort',
@@ -36,24 +56,42 @@ const CONNECTOR_TYPES: ConnectorType[] = [
   'Relay',
   'IEC-AC',
   'DC-Barrel',
+].map((c) => ({ value: c, label: c }));
+
+const SIGNAL_CATEGORY_OPTIONS: { value: SignalCategory; label: string }[] = [
+  { value: 'video', label: 'Video (HDMI/SDI)' },
+  { value: 'dante', label: 'Dante / AES67' },
+  { value: 'audio-line', label: 'Analog Line Audio' },
+  { value: 'audio-mic', label: 'Microphone Level' },
+  { value: 'audio-speaker', label: 'Speaker High-Level' },
+  { value: 'network', label: 'Network / PoE' },
+  { value: 'control', label: 'Control (RS232/Relay)' },
+  { value: 'usb', label: 'USB Data' },
+  { value: 'power', label: 'AC/DC Power' },
 ];
 
-const SIGNAL_CATEGORIES: { id: SignalCategory; label: string }[] = [
-  { id: 'video', label: 'Video (HDMI/SDI)' },
-  { id: 'dante', label: 'Dante / AES67' },
-  { id: 'audio-line', label: 'Analog Line Audio' },
-  { id: 'audio-mic', label: 'Microphone Level' },
-  { id: 'audio-speaker', label: 'Speaker High-Level' },
-  { id: 'network', label: 'Network / PoE' },
-  { id: 'control', label: 'Control (RS232/Relay)' },
-  { id: 'usb', label: 'USB Data' },
-  { id: 'power', label: 'AC/DC Power' },
+const EQUIPMENT_CATEGORY_OPTIONS: { value: EquipmentCategory; label: string }[] = [
+  { value: 'video-switch', label: 'Video Switcher / Matrix' },
+  { value: 'video-source', label: 'Video Source / Camera' },
+  { value: 'dsp', label: 'Audio DSP / Mixer' },
+  { value: 'audio-source', label: 'Microphone / Audio Source' },
+  { value: 'amplifier', label: 'Power Amplifier' },
+  { value: 'speaker', label: 'Loudspeaker' },
+  { value: 'display', label: 'Display / Projector' },
+  { value: 'network', label: 'Network Switch / IT' },
+  { value: 'control', label: 'Control Automation' },
+  { value: 'power', label: 'Power Distribution' },
+  { value: 'conferencing', label: 'Conferencing Codec' },
 ];
 
-/**
- * Automatically calculates the next port name by incrementing trailing numbers.
- * e.g. "HDMI IN 1" -> "HDMI IN 2", "MIC 4" -> "MIC 5", "CH 08" -> "CH 09"
- */
+const RU_OPTIONS = [
+  { value: '0', label: 'Surface / Wall Mounted (0 RU)' },
+  { value: '1', label: '1 RU (1.75")' },
+  { value: '2', label: '2 RU (3.5")' },
+  { value: '3', label: '3 RU (5.25")' },
+  { value: '4', label: '4 RU (7.0")' },
+];
+
 function getNextAutoIncrementPort(
   existingPorts: PortDefinition[],
   direction: 'input' | 'output'
@@ -102,8 +140,6 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
   onSaveTemplate,
   editingTemplate,
 }) => {
-  if (!isOpen) return null;
-
   const [productName, setProductName] = useState('');
   const [modelNumber, setModelNumber] = useState('');
   const [manufacturer, setManufacturer] = useState('');
@@ -114,12 +150,12 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
   const [ipAddress, setIpAddress] = useState('');
   const [location, setLocation] = useState('');
   const [notes, setNotes] = useState('');
-
   const [inputs, setInputs] = useState<PortDefinition[]>([]);
   const [outputs, setOutputs] = useState<PortDefinition[]>([]);
+  const [inputBatchCount, setInputBatchCount] = useState<number>(1);
+  const [outputBatchCount, setOutputBatchCount] = useState<number>(1);
 
-  // Effect to populate form when editing, or set defaults when creating
-  React.useEffect(() => {
+  useEffect(() => {
     if (isOpen) {
       if (editingTemplate) {
         setProductName(editingTemplate.productName || '');
@@ -167,53 +203,24 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
     }
   }, [isOpen, editingTemplate]);
 
-  const [inputBatchCount, setInputBatchCount] = useState<number>(1);
-  const [outputBatchCount, setOutputBatchCount] = useState<number>(1);
-
-  // Move ports up/down to support re-arranging
   const movePort = (direction: 'input' | 'output', idx: number, delta: number) => {
     const list = direction === 'input' ? [...inputs] : [...outputs];
     const targetIdx = idx + delta;
     if (targetIdx < 0 || targetIdx >= list.length) return;
-
-    // Swap elements
     const temp = list[idx];
     list[idx] = list[targetIdx];
     list[targetIdx] = temp;
-
-    if (direction === 'input') {
-      setInputs(list);
-    } else {
-      setOutputs(list);
-    }
+    if (direction === 'input') setInputs(list);
+    else setOutputs(list);
   };
 
-  // Auto-increment single port
-  const handleAddInput = () => {
-    const newPort = getNextAutoIncrementPort(inputs, 'input');
-    setInputs([...inputs, newPort]);
-  };
-
-  const handleAddOutput = () => {
-    const newPort = getNextAutoIncrementPort(outputs, 'output');
-    setOutputs([...outputs, newPort]);
-  };
-
-  // Batch generator helper
   const handleBatchAdd = (direction: 'input' | 'output', count: number) => {
-    const currentList = direction === 'input' ? [...inputs] : [...outputs];
-    let workingList = [...currentList];
-
+    const workingList = direction === 'input' ? [...inputs] : [...outputs];
     for (let i = 0; i < count; i++) {
-      const nextPort = getNextAutoIncrementPort(workingList, direction);
-      workingList.push(nextPort);
+      workingList.push(getNextAutoIncrementPort(workingList, direction));
     }
-
-    if (direction === 'input') {
-      setInputs(workingList);
-    } else {
-      setOutputs(workingList);
-    }
+    if (direction === 'input') setInputs(workingList);
+    else setOutputs(workingList);
   };
 
   const handleSave = () => {
@@ -222,7 +229,6 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
 
     const displayModel = modelNumber.trim() || productName.trim();
     const layout = getDeviceLayout({ inputs, outputs, width: 260 });
-    const totalHeight = layout.totalHeight;
 
     const newTemplate: DeviceTemplate = {
       id: editingTemplate ? editingTemplate.id : `custom-${Date.now()}`,
@@ -233,7 +239,7 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
       category,
       rackUnits,
       width: 260,
-      height: totalHeight,
+      height: layout.totalHeight,
       powerConsumptionWatts: powerWatts,
       hostname: hostname.trim() || undefined,
       ipAddress: ipAddress.trim() || undefined,
@@ -249,460 +255,456 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
     onClose();
   };
 
+  const canSave = Boolean((productName.trim() || modelNumber.trim()) && manufacturer.trim());
+
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center z-50 p-4 select-none">
-      <div className="bg-slate-900 border border-slate-800 rounded-lg max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl text-slate-200">
-        {/* Header */}
-        <div className="px-5 py-3 border-b border-slate-800 flex items-center justify-between">
+    <AppModal
+      isOpen={isOpen}
+      onClose={onClose}
+      title={editingTemplate ? 'Edit Equipment Specification' : 'Custom Equipment Builder'}
+      subtitle="Define hardware specifications, network defaults, and auto-incrementing I/O port matrices"
+      icon={<Cpu className="w-4 h-4" />}
+      maxWidthClass="max-w-4xl"
+      footer={
+        <>
+          <span className="text-xs text-muted font-mono tabular-nums">
+            {inputs.length} Inputs · {outputs.length} Outputs
+          </span>
           <div className="flex items-center gap-2">
-            <Cpu className="w-4 h-4 text-sky-400" />
-            <h3 className="text-sm font-semibold text-slate-100">
-              Custom Equipment Builder
-            </h3>
+            <Button size="sm" variant="ghost" onPress={onClose}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              isDisabled={!canSave}
+              onPress={handleSave}
+              className="gap-1.5"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Save to Library</span>
+            </Button>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1 text-slate-400 hover:text-slate-200 rounded"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        </>
+      }
+    >
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* Left Column: Product Identification & Hardware Specs */}
+        <div className="space-y-3.5">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-muted">
+            Product Identification &amp; Network
+          </h4>
 
-        {/* Form Body */}
-        <div className="flex-1 overflow-y-auto p-5 grid grid-cols-1 md:grid-cols-2 gap-6">
-          {/* Left Column: Product Identification & Hardware Specs */}
-          <div className="space-y-3.5">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Product Identification &amp; Network
-            </h4>
-
-            {/* Product Name & Model Number */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-[10.5px] text-slate-400 block mb-1">
-                  PRODUCT NAME *
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Microflex Ceiling Array"
-                  value={productName}
-                  onChange={(e) => setProductName(e.target.value)}
-                  className="w-full bg-slate-950 text-slate-200 text-xs px-3 py-1.5 rounded border border-slate-800 focus:border-sky-500"
-                />
-              </div>
-
-              <div>
-                <label className="text-[10.5px] text-slate-400 block mb-1">
-                  MODEL / PART NUMBER *
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. MXA920-S, CORE-110F"
-                  value={modelNumber}
-                  onChange={(e) => setModelNumber(e.target.value)}
-                  className="w-full bg-slate-950 text-slate-200 text-xs px-3 py-1.5 rounded border border-slate-800 focus:border-sky-500 font-mono"
-                />
-              </div>
-            </div>
-
-            {/* Manufacturer & Category */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-[10.5px] text-slate-400 block mb-1">
-                  MANUFACTURER / BRAND *
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Shure, Extron, Q-SYS, Sony"
-                  value={manufacturer}
-                  onChange={(e) => setManufacturer(e.target.value)}
-                  className="w-full bg-slate-950 text-slate-200 text-xs px-3 py-1.5 rounded border border-slate-800 focus:border-sky-500"
-                />
-              </div>
-
-              <div>
-                <label className="text-[10.5px] text-slate-400 block mb-1">
-                  EQUIPMENT CATEGORY
-                </label>
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value as EquipmentCategory)}
-                  className="w-full bg-slate-950 text-slate-200 text-xs px-2.5 py-1.5 rounded border border-slate-800"
-                >
-                  <option value="video-switch">Video Switcher / Matrix</option>
-                  <option value="video-source">Video Source / Camera</option>
-                  <option value="dsp">Audio DSP / Mixer</option>
-                  <option value="audio-source">Microphone / Audio Source</option>
-                  <option value="amplifier">Power Amplifier</option>
-                  <option value="speaker">Loudspeaker</option>
-                  <option value="display">Display / Projector</option>
-                  <option value="network">Network Switch / IT</option>
-                  <option value="control">Control Automation</option>
-                  <option value="power">Power Distribution</option>
-                  <option value="conferencing">Conferencing Codec</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Hostname & IP Address */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-950/60 p-2.5 rounded border border-slate-850">
-              <div>
-                <label className="text-[10px] text-slate-400 flex items-center gap-1 mb-1">
-                  <Globe className="w-3 h-3 text-sky-400" />
-                  <span>HOSTNAME (OPTIONAL)</span>
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. dsp-core-01.av.local"
-                  value={hostname}
-                  onChange={(e) => setHostname(e.target.value)}
-                  className="w-full bg-slate-900 text-slate-200 text-xs px-2.5 py-1.5 rounded border border-slate-800 font-mono text-[11px]"
-                />
-              </div>
-
-              <div>
-                <label className="text-[10px] text-slate-400 flex items-center gap-1 mb-1">
-                  <Network className="w-3 h-3 text-emerald-400" />
-                  <span>IP ADDRESS (OPTIONAL)</span>
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. 192.168.10.50"
-                  value={ipAddress}
-                  onChange={(e) => setIpAddress(e.target.value)}
-                  className="w-full bg-slate-900 text-slate-200 text-xs px-2.5 py-1.5 rounded border border-slate-800 font-mono text-[11px]"
-                />
-              </div>
-            </div>
-
-            {/* Device Location / Mounting Position */}
-            <div>
-              <label className="text-[10px] text-slate-400 flex items-center gap-1 mb-1">
-                <MapPin className="w-3 h-3 text-amber-400" />
-                <span>DEVICE LOCATION / MOUNTING POSITION</span>
-              </label>
-              <input
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label className="text-[10px] uppercase tracking-wider text-muted">
+                Product Name *
+              </Label>
+              <Input
                 type="text"
-                placeholder="e.g. AV Rack 01 / U14, Table Box, Ceiling Grid, Wall Plate"
-                value={location}
-                onChange={(e) => setLocation(e.target.value)}
-                className="w-full bg-slate-950 text-slate-200 text-xs px-2.5 py-1.5 rounded border border-slate-800 font-mono text-[11px]"
+                fullWidth
+                placeholder="e.g. Microflex Ceiling Array"
+                value={productName}
+                onChange={(e) => setProductName(e.target.value)}
+                className="h-8 px-2.5 text-xs"
               />
             </div>
 
-            {/* Form Factor & Power */}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-[10.5px] text-slate-400 block mb-1">
-                  FORM FACTOR (RU)
-                </label>
-                <select
-                  value={rackUnits}
-                  onChange={(e) => setRackUnits(Number(e.target.value))}
-                  className="w-full bg-slate-950 text-slate-200 text-xs px-2.5 py-1.5 rounded border border-slate-800"
-                >
-                  <option value={0}>Surface / Wall Mounted (0 RU)</option>
-                  <option value={1}>1 RU (1.75")</option>
-                  <option value={2}>2 RU (3.5")</option>
-                  <option value={3}>3 RU (5.25")</option>
-                  <option value={4}>4 RU (7.0")</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="text-[10.5px] text-slate-400 block mb-1">
-                  POWER DISSIPATION (WATTS)
-                </label>
-                <input
-                  type="number"
-                  value={powerWatts}
-                  onChange={(e) => setPowerWatts(Number(e.target.value))}
-                  className="w-full bg-slate-950 text-slate-200 text-xs px-3 py-1.5 rounded border border-slate-800"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="text-[10.5px] text-slate-400 block mb-1">
-                DESCRIPTION &amp; NOTES
-              </label>
-              <textarea
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Key capabilities, format compatibility, baud rates..."
-                rows={2}
-                className="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800"
+            <div className="space-y-1">
+              <Label className="text-[10px] uppercase tracking-wider text-muted">
+                Model / Part Number *
+              </Label>
+              <Input
+                type="text"
+                fullWidth
+                placeholder="e.g. MXA920-S, CORE-110F"
+                value={modelNumber}
+                onChange={(e) => setModelNumber(e.target.value)}
+                className="h-8 px-2.5 text-xs font-mono"
               />
             </div>
           </div>
 
-          {/* Right Column: Auto-Incrementing Port Configuration */}
-          <div className="space-y-4">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
-              <span>Port Matrix Configuration</span>
-              <span className="text-[11px] font-mono text-slate-500">
-                {inputs.length} In / {outputs.length} Out
-              </span>
-            </h4>
-
-            {/* Inputs List with Auto-Increment Controls */}
-            <div className="bg-slate-950/70 p-3 rounded border border-slate-800/80 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-300">Input Ports</span>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="number"
-                    min="1"
-                    max="32"
-                    value={inputBatchCount}
-                    onChange={(e) => setInputBatchCount(Math.max(1, Math.min(32, Number(e.target.value) || 1)))}
-                    className="w-11 bg-slate-900 text-slate-200 text-xs px-1.5 py-0.5 rounded border border-slate-800 text-center font-mono font-bold"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleBatchAdd('input', inputBatchCount)}
-                    className="px-2 py-0.5 bg-sky-600 hover:bg-sky-500 text-white text-[10.5px] rounded flex items-center gap-1 font-medium shadow-xs"
-                    title={`Add ${inputBatchCount} Auto-Incremented Input Ports`}
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>Add</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const hasPower = inputs.some((p) => p.signalCategory === 'power');
-                      if (!hasPower) {
-                        setInputs([
-                          ...inputs,
-                          {
-                            id: `in-pwr-${Date.now()}`,
-                            name: 'AC PWR IN',
-                            direction: 'input',
-                            signalCategory: 'power',
-                            connectorType: 'IEC-AC',
-                            voltageOrLevel: 'line-ac',
-                          },
-                        ]);
-                      }
-                    }}
-                    className="px-1.5 py-0.5 bg-amber-950/80 hover:bg-amber-900 text-amber-300 border border-amber-800/60 text-[10px] rounded flex items-center gap-0.5 font-mono"
-                    title="Add Lower-Left Corner AC Power Inlet"
-                  >
-                    <Zap className="w-2.5 h-2.5 text-amber-400" />
-                    <span>+AC Pwr</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
-                {inputs.map((port, idx) => (
-                  <div
-                    key={port.id}
-                    className="flex items-center gap-1.5 p-1.5 bg-slate-900 rounded border border-slate-800 text-[11px]"
-                  >
-                    <input
-                      type="text"
-                      value={port.name}
-                      onChange={(e) => {
-                        const updated = [...inputs];
-                        updated[idx].name = e.target.value;
-                        setInputs(updated);
-                      }}
-                      className="w-24 bg-slate-950 text-slate-200 px-1.5 py-0.5 rounded border border-slate-800 font-mono text-[10.5px]"
-                    />
-
-                    <select
-                      value={port.connectorType}
-                      onChange={(e) => {
-                        const updated = [...inputs];
-                        updated[idx].connectorType = e.target.value as ConnectorType;
-                        setInputs(updated);
-                      }}
-                      className="bg-slate-950 text-slate-300 px-1.5 py-0.5 rounded border border-slate-800 text-[10.5px]"
-                    >
-                      {CONNECTOR_TYPES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-
-                    <select
-                      value={port.signalCategory}
-                      onChange={(e) => {
-                        const updated = [...inputs];
-                        updated[idx].signalCategory = e.target.value as SignalCategory;
-                        setInputs(updated);
-                      }}
-                      className="bg-slate-950 text-slate-300 px-1.5 py-0.5 rounded border border-slate-800 flex-1 text-[10.5px]"
-                    >
-                      {SIGNAL_CATEGORIES.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </select>
-
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => movePort('input', idx, -1)}
-                        disabled={idx === 0}
-                        className="p-0.5 text-slate-500 hover:text-sky-400 disabled:opacity-20 transition-opacity"
-                        title="Move Up"
-                      >
-                        <ArrowUp className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => movePort('input', idx, 1)}
-                        disabled={idx === inputs.length - 1}
-                        className="p-0.5 text-slate-500 hover:text-sky-400 disabled:opacity-20 transition-opacity"
-                        title="Move Down"
-                      >
-                        <ArrowDown className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setInputs(inputs.filter((_, i) => i !== idx))}
-                        className="text-slate-500 hover:text-rose-400 p-0.5"
-                        title="Remove Port"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label className="text-[10px] uppercase tracking-wider text-muted">
+                Manufacturer / Brand *
+              </Label>
+              <Input
+                type="text"
+                fullWidth
+                placeholder="e.g. Shure, Extron, Q-SYS, Sony"
+                value={manufacturer}
+                onChange={(e) => setManufacturer(e.target.value)}
+                className="h-8 px-2.5 text-xs"
+              />
             </div>
 
-            {/* Outputs List with Auto-Increment Controls */}
-            <div className="bg-slate-950/70 p-3 rounded border border-slate-800/80 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-300">Output Ports</span>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="number"
-                    min="1"
-                    max="32"
-                    value={outputBatchCount}
-                    onChange={(e) => setOutputBatchCount(Math.max(1, Math.min(32, Number(e.target.value) || 1)))}
-                    className="w-11 bg-slate-900 text-slate-200 text-xs px-1.5 py-0.5 rounded border border-slate-800 text-center font-mono font-bold"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleBatchAdd('output', outputBatchCount)}
-                    className="px-2 py-0.5 bg-sky-600 hover:bg-sky-500 text-white text-[10.5px] rounded flex items-center gap-1 font-medium shadow-xs"
-                    title={`Add ${outputBatchCount} Auto-Incremented Output Ports`}
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>Add</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
-                {outputs.map((port, idx) => (
-                  <div
-                    key={port.id}
-                    className="flex items-center gap-1.5 p-1.5 bg-slate-900 rounded border border-slate-800 text-[11px]"
-                  >
-                    <input
-                      type="text"
-                      value={port.name}
-                      onChange={(e) => {
-                        const updated = [...outputs];
-                        updated[idx].name = e.target.value;
-                        setOutputs(updated);
-                      }}
-                      className="w-24 bg-slate-950 text-slate-200 px-1.5 py-0.5 rounded border border-slate-800 font-mono text-[10.5px]"
-                    />
-
-                    <select
-                      value={port.connectorType}
-                      onChange={(e) => {
-                        const updated = [...outputs];
-                        updated[idx].connectorType = e.target.value as ConnectorType;
-                        setOutputs(updated);
-                      }}
-                      className="bg-slate-950 text-slate-300 px-1.5 py-0.5 rounded border border-slate-800 text-[10.5px]"
-                    >
-                      {CONNECTOR_TYPES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-
-                    <select
-                      value={port.signalCategory}
-                      onChange={(e) => {
-                        const updated = [...outputs];
-                        updated[idx].signalCategory = e.target.value as SignalCategory;
-                        setOutputs(updated);
-                      }}
-                      className="bg-slate-950 text-slate-300 px-1.5 py-0.5 rounded border border-slate-800 flex-1 text-[10.5px]"
-                    >
-                      {SIGNAL_CATEGORIES.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </select>
-
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => movePort('output', idx, -1)}
-                        disabled={idx === 0}
-                        className="p-0.5 text-slate-500 hover:text-sky-400 disabled:opacity-20 transition-opacity"
-                        title="Move Up"
-                      >
-                        <ArrowUp className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => movePort('output', idx, 1)}
-                        disabled={idx === outputs.length - 1}
-                        className="p-0.5 text-slate-500 hover:text-sky-400 disabled:opacity-20 transition-opacity"
-                        title="Move Down"
-                      >
-                        <ArrowDown className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setOutputs(outputs.filter((_, i) => i !== idx))}
-                        className="text-slate-500 hover:text-rose-400 p-0.5"
-                        title="Remove Port"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+            <div className="space-y-1">
+              <Label className="text-[10px] uppercase tracking-wider text-muted">
+                Equipment Category
+              </Label>
+              <AppSelect
+                ariaLabel="Equipment Category"
+                value={category}
+                onChange={(val) => setCategory(val as EquipmentCategory)}
+                options={EQUIPMENT_CATEGORY_OPTIONS}
+                size="sm"
+              />
             </div>
+          </div>
+
+          <Surface
+            variant="secondary"
+            className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-background/70 p-3 rounded-lg border border-border"
+          >
+            <div className="space-y-1">
+              <Label className="text-[10px] uppercase tracking-wider text-muted flex items-center gap-1">
+                <Globe className="w-3 h-3 text-sky-400" />
+                <span>Hostname</span>
+              </Label>
+              <Input
+                type="text"
+                fullWidth
+                placeholder="e.g. dsp-core-01.av.local"
+                value={hostname}
+                onChange={(e) => setHostname(e.target.value)}
+                className="h-8 px-2.5 text-[11px] font-mono"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-[10px] uppercase tracking-wider text-muted flex items-center gap-1">
+                <Network className="w-3 h-3 text-emerald-400" />
+                <span>IP Address</span>
+              </Label>
+              <Input
+                type="text"
+                fullWidth
+                placeholder="e.g. 192.168.10.50"
+                value={ipAddress}
+                onChange={(e) => setIpAddress(e.target.value)}
+                className="h-8 px-2.5 text-[11px] font-mono"
+              />
+            </div>
+          </Surface>
+
+          <div className="space-y-1">
+            <Label className="text-[10px] uppercase tracking-wider text-muted flex items-center gap-1">
+              <MapPin className="w-3 h-3 text-amber-400" />
+              <span>Device Location / Mounting Position</span>
+            </Label>
+            <Input
+              type="text"
+              fullWidth
+              placeholder="e.g. AV Rack 01 / U14, Table Box, Ceiling Grid"
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              className="h-8 px-2.5 text-[11px] font-mono"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <Label className="text-[10px] uppercase tracking-wider text-muted">
+                Form Factor (RU)
+              </Label>
+              <AppSelect
+                ariaLabel="Form Factor RU"
+                value={String(rackUnits)}
+                onChange={(val) => setRackUnits(Number(val))}
+                options={RU_OPTIONS}
+                size="sm"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-[10px] uppercase tracking-wider text-muted">
+                Power Dissipation (W)
+              </Label>
+              <Input
+                type="number"
+                fullWidth
+                value={String(powerWatts)}
+                onChange={(e) => setPowerWatts(Number(e.target.value))}
+                className="h-8 px-2.5 text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <Label className="text-[10px] uppercase tracking-wider text-muted">
+              Description &amp; Notes
+            </Label>
+            <TextArea
+              fullWidth
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Key capabilities, format compatibility, baud rates..."
+              rows={2}
+              className="p-2.5 text-xs"
+            />
           </div>
         </div>
 
-        {/* Footer */}
-        <div className="px-5 py-3 border-t border-slate-800 flex items-center justify-end gap-3 bg-slate-950/60">
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 text-xs text-slate-400 hover:text-slate-200"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={handleSave}
-            disabled={(!productName.trim() && !modelNumber.trim()) || !manufacturer.trim()}
-            className="px-4 py-1.5 bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white rounded text-xs font-medium flex items-center gap-1.5"
-          >
-            <Check className="w-3.5 h-3.5" />
-            <span>Save to Library</span>
-          </button>
+        {/* Right Column: Auto-Incrementing Port Configuration */}
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-muted">
+              Port Matrix Configuration
+            </h4>
+            <Chip size="sm" variant="soft" className="text-[10px] font-mono h-5 px-2 tabular-nums">
+              {inputs.length} In / {outputs.length} Out
+            </Chip>
+          </div>
+
+          {/* Input Ports Card */}
+          <Card variant="secondary" className="bg-background/70 p-3 rounded-xl border border-border space-y-2.5 shadow-none">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-foreground">Input Ports</span>
+              <div className="flex items-center gap-1.5">
+                <Input
+                  type="number"
+                  min={1}
+                  max={32}
+                  value={String(inputBatchCount)}
+                  onChange={(e) =>
+                    setInputBatchCount(Math.max(1, Math.min(32, Number(e.target.value) || 1)))
+                  }
+                  className="w-12 h-7 px-1.5 text-xs text-center font-mono font-bold"
+                />
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onPress={() => handleBatchAdd('input', inputBatchCount)}
+                  className="h-7 px-2 text-[11px] gap-1"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => {
+                    const hasPower = inputs.some((p) => p.signalCategory === 'power');
+                    if (!hasPower) {
+                      setInputs([
+                        ...inputs,
+                        {
+                          id: `in-pwr-${Date.now()}`,
+                          name: 'AC PWR IN',
+                          direction: 'input',
+                          signalCategory: 'power',
+                          connectorType: 'IEC-AC',
+                          voltageOrLevel: 'line-ac',
+                        },
+                      ]);
+                    }
+                  }}
+                  className="h-7 px-2 text-[10px] font-mono text-amber-300 bg-amber-950/50 border border-amber-700/50 gap-0.5"
+                >
+                  <Zap className="w-2.5 h-2.5 text-amber-400" />
+                  <span>+AC</span>
+                </Button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+              {inputs.map((port, idx) => (
+                <div
+                  key={port.id}
+                  className="flex items-center gap-1.5 p-1.5 bg-surface rounded-lg border border-border text-[11px]"
+                >
+                  <Input
+                    type="text"
+                    value={port.name}
+                    onChange={(e) => {
+                      const updated = [...inputs];
+                      updated[idx] = { ...updated[idx], name: e.target.value };
+                      setInputs(updated);
+                    }}
+                    className="w-24 h-7 px-2 font-mono text-[10.5px]"
+                  />
+
+                  <div className="w-24 shrink-0">
+                    <AppSelect
+                      ariaLabel={`Input ${idx + 1} connector`}
+                      value={port.connectorType}
+                      onChange={(val) => {
+                        const updated = [...inputs];
+                        updated[idx] = { ...updated[idx], connectorType: val as ConnectorType };
+                        setInputs(updated);
+                      }}
+                      options={CONNECTOR_OPTIONS}
+                      size="xs"
+                    />
+                  </div>
+
+                  <div className="flex-1 min-w-0">
+                    <AppSelect
+                      ariaLabel={`Input ${idx + 1} signal category`}
+                      value={port.signalCategory}
+                      onChange={(val) => {
+                        const updated = [...inputs];
+                        updated[idx] = { ...updated[idx], signalCategory: val as SignalCategory };
+                        setInputs(updated);
+                      }}
+                      options={SIGNAL_CATEGORY_OPTIONS}
+                      size="xs"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="ghost"
+                      isDisabled={idx === 0}
+                      onPress={() => movePort('input', idx, -1)}
+                      aria-label="Move input port up"
+                      className="h-6 w-6 min-w-6 text-muted hover:text-sky-400"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                    </Button>
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="ghost"
+                      isDisabled={idx === inputs.length - 1}
+                      onPress={() => movePort('input', idx, 1)}
+                      aria-label="Move input port down"
+                      className="h-6 w-6 min-w-6 text-muted hover:text-sky-400"
+                    >
+                      <ArrowDown className="w-3 h-3" />
+                    </Button>
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="ghost"
+                      onPress={() => setInputs(inputs.filter((_, i) => i !== idx))}
+                      aria-label="Remove input port"
+                      className="h-6 w-6 min-w-6 text-muted hover:text-rose-400"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
+
+          {/* Output Ports Card */}
+          <Card variant="secondary" className="bg-background/70 p-3 rounded-xl border border-border space-y-2.5 shadow-none">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-foreground">Output Ports</span>
+              <div className="flex items-center gap-1.5">
+                <Input
+                  type="number"
+                  min={1}
+                  max={32}
+                  value={String(outputBatchCount)}
+                  onChange={(e) =>
+                    setOutputBatchCount(Math.max(1, Math.min(32, Number(e.target.value) || 1)))
+                  }
+                  className="w-12 h-7 px-1.5 text-xs text-center font-mono font-bold"
+                />
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onPress={() => handleBatchAdd('output', outputBatchCount)}
+                  className="h-7 px-2 text-[11px] gap-1"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Add</span>
+                </Button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+              {outputs.map((port, idx) => (
+                <div
+                  key={port.id}
+                  className="flex items-center gap-1.5 p-1.5 bg-surface rounded-lg border border-border text-[11px]"
+                >
+                  <Input
+                    type="text"
+                    value={port.name}
+                    onChange={(e) => {
+                      const updated = [...outputs];
+                      updated[idx] = { ...updated[idx], name: e.target.value };
+                      setOutputs(updated);
+                    }}
+                    className="w-24 h-7 px-2 font-mono text-[10.5px]"
+                  />
+
+                  <div className="w-24 shrink-0">
+                    <AppSelect
+                      ariaLabel={`Output ${idx + 1} connector`}
+                      value={port.connectorType}
+                      onChange={(val) => {
+                        const updated = [...outputs];
+                        updated[idx] = { ...updated[idx], connectorType: val as ConnectorType };
+                        setOutputs(updated);
+                      }}
+                      options={CONNECTOR_OPTIONS}
+                      size="xs"
+                    />
+                  </div>
+
+                  <div className="flex-1 min-w-0">
+                    <AppSelect
+                      ariaLabel={`Output ${idx + 1} signal category`}
+                      value={port.signalCategory}
+                      onChange={(val) => {
+                        const updated = [...outputs];
+                        updated[idx] = { ...updated[idx], signalCategory: val as SignalCategory };
+                        setOutputs(updated);
+                      }}
+                      options={SIGNAL_CATEGORY_OPTIONS}
+                      size="xs"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="ghost"
+                      isDisabled={idx === 0}
+                      onPress={() => movePort('output', idx, -1)}
+                      aria-label="Move output port up"
+                      className="h-6 w-6 min-w-6 text-muted hover:text-sky-400"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                    </Button>
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="ghost"
+                      isDisabled={idx === outputs.length - 1}
+                      onPress={() => movePort('output', idx, 1)}
+                      aria-label="Move output port down"
+                      className="h-6 w-6 min-w-6 text-muted hover:text-sky-400"
+                    >
+                      <ArrowDown className="w-3 h-3" />
+                    </Button>
+                    <Button
+                      isIconOnly
+                      size="sm"
+                      variant="ghost"
+                      onPress={() => setOutputs(outputs.filter((_, i) => i !== idx))}
+                      aria-label="Remove output port"
+                      className="h-6 w-6 min-w-6 text-muted hover:text-rose-400"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
         </div>
       </div>
-    </div>
+    </AppModal>
   );
 };

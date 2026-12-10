@@ -12,7 +12,9 @@ import {
   Plus,
   Zap,
   Edit2,
+  LayoutTemplate,
 } from 'lucide-react';
+import { Button, Chip, Separator, Surface } from '@heroui/react';
 import { CanvasSheet, ProjectMetadata, ValidationIssue } from '../types/cad';
 
 interface HeaderProps {
@@ -56,16 +58,15 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleValidationDrawer,
   isValidationDrawerOpen,
 }) => {
-  const currentSheet = sheets.find((s) => s.id === activeSheetId) || sheets[0];
   const errorCount = validationIssues.filter((i) => i.severity === 'error').length;
   const warningCount = validationIssues.filter((i) => i.severity === 'warning').length;
 
   return (
-    <header className="h-14 bg-slate-900 border-b border-slate-800 px-4 flex items-center justify-between select-none text-slate-100 z-30 shrink-0">
-      {/* Zone 1: Single text element wordmark & project info */}
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-[7px] ring-1 ring-slate-700/80 overflow-hidden shrink-0">
+    <header className="h-14 bg-surface border-b border-border px-3.5 flex items-center justify-between gap-2.5 select-none text-foreground z-30 shrink-0">
+      {/* Zone 1: Brand Wordmark & Project Metadata Trigger */}
+      <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="w-8 h-8 rounded-lg ring-1 ring-border overflow-hidden shrink-0">
             <svg
               xmlns="http://www.w3.org/2000/svg"
               viewBox="0 0 32 32"
@@ -86,103 +87,114 @@ export const Header: React.FC<HeaderProps> = ({
               <circle cx="9" cy="24" r="2" fill="#0F172A" stroke="#00E5FF" strokeWidth="2" />
             </svg>
           </div>
-          <span className="font-semibold text-sm tracking-tight text-slate-100">
+          <span className="font-semibold text-sm tracking-tight text-foreground whitespace-nowrap">
             SchemAV
           </span>
         </div>
 
-        {/* Project & Revs interactive badge */}
-        <button
-          type="button"
-          onClick={onOpenProjectMetadata}
-          className="hidden lg:flex items-center text-xs text-slate-400 pl-3 border-l border-slate-800 hover:text-slate-200 transition-colors group cursor-pointer text-left"
-          title="Edit Project Information, Title Block & Revision History"
+        <Separator orientation="vertical" className="hidden lg:block h-5" />
+
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={onOpenProjectMetadata}
+          aria-label="Edit Project Information, Title Block and Revision History"
+          className="hidden lg:inline-flex h-8 px-1.5 gap-1.5 text-xs text-muted hover:text-foreground rounded-lg group max-w-[190px] xl:max-w-[215px]"
         >
-          <span className="truncate max-w-[200px] text-slate-300 font-medium group-hover:text-sky-300 transition-colors">
+          <span className="truncate text-foreground/90 font-medium group-hover:text-sky-300 transition-colors">
             {metadata.name}
           </span>
-          <span className="mx-2 text-slate-600">/</span>
-          <span className="text-amber-400 font-mono font-semibold px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 group-hover:bg-amber-500/20">
+          <Chip
+            size="sm"
+            color="warning"
+            variant="soft"
+            className="font-mono text-[10px] px-1.5 h-5 shrink-0"
+          >
             {metadata.revision}
-          </span>
-          <Edit2 className="w-3 h-3 ml-1.5 opacity-0 group-hover:opacity-100 text-sky-400 transition-opacity" />
-        </button>
+          </Chip>
+          <Edit2 className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-100 text-sky-400 transition-opacity" />
+        </Button>
       </div>
 
-      {/* Zone 2: Navigation Links / Sheet Tabs */}
-      <nav className="flex items-center gap-1.5 overflow-x-auto max-w-xl py-1 px-2 bg-slate-950/60 rounded-lg border border-slate-800/80">
-        <div className="flex items-center gap-1 text-xs text-slate-400 mr-1 shrink-0">
+      {/* Zone 2: Sheet Tabs */}
+      <Surface
+        variant="secondary"
+        className="flex items-center gap-1 overflow-x-auto flex-1 max-w-[500px] py-1 px-1.5 rounded-lg border border-border/80 bg-background/70 min-w-0"
+      >
+        <div className="flex items-center gap-1 text-muted px-1 shrink-0">
           <Layers className="w-3.5 h-3.5 text-sky-400" />
-          <span className="font-mono text-[11px] text-slate-400">SHEETS:</span>
         </div>
 
-        {sheets.map((sheet) => {
-          const isActive = sheet.id === activeSheetId;
-          return (
-            <div key={sheet.id} className="flex items-center">
-              <button
-                onClick={() => onSelectSheet(sheet.id)}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap flex items-center gap-1.5 ${
+        <div className="flex items-center gap-1 min-w-0 overflow-x-auto flex-1">
+          {sheets.map((sheet) => {
+            const isActive = sheet.id === activeSheetId;
+            return (
+              <Button
+                key={sheet.id}
+                size="sm"
+                variant={isActive ? 'secondary' : 'ghost'}
+                onPress={() => onSelectSheet(sheet.id)}
+                aria-label={`${sheet.sheetNumber} ${sheet.name}`}
+                className={`h-7 px-2 text-xs font-medium rounded-md whitespace-nowrap shrink-0 gap-1.5 ${
                   isActive
-                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40 shadow-xs'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                    ? 'bg-accent/20 text-sky-300 border border-accent/40'
+                    : 'text-muted hover:text-foreground'
                 }`}
               >
-                <span className="font-mono text-[10px] text-slate-400">{sheet.sheetNumber}</span>
-                <span className="truncate max-w-[120px]">{sheet.name}</span>
+                <span className="font-mono text-[11px] font-semibold">{sheet.sheetNumber}</span>
                 {isActive && (
-                  <span
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenSheetManager();
-                    }}
-                    title="Edit Sheet Details"
-                    className="p-0.5 hover:bg-sky-500/30 rounded text-sky-300 ml-0.5 cursor-pointer"
-                  >
-                    <Edit2 className="w-2.5 h-2.5" />
+                  <span className="hidden 2xl:inline truncate max-w-[110px] text-[11px] opacity-85">
+                    {sheet.name}
                   </span>
                 )}
-              </button>
-            </div>
-          );
-        })}
+              </Button>
+            );
+          })}
+        </div>
 
-        <button
-          onClick={onAddSheet}
-          title="Add New Sheet"
-          className="p-1 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded transition-colors"
+        <Button
+          isIconOnly
+          size="sm"
+          variant="ghost"
+          onPress={onAddSheet}
+          aria-label="Add New Sheet"
+          className="h-7 w-7 min-w-7 rounded-md text-muted hover:text-foreground shrink-0"
         >
           <Plus className="w-3.5 h-3.5" />
-        </button>
+        </Button>
 
-        <button
-          onClick={onOpenSheetManager}
-          title="Manage & Edit Sheets (Reorder, Rename, Duplicate, Delete)"
-          className="px-2 py-1 text-slate-400 hover:text-sky-300 hover:bg-slate-800 rounded transition-colors flex items-center gap-1 text-[11px] font-mono border border-slate-800"
+        <Button
+          size="sm"
+          variant="outline"
+          onPress={onOpenSheetManager}
+          aria-label="Manage and Edit Sheets"
+          className="h-7 px-2 text-[11px] font-mono rounded-md border-border text-muted hover:text-sky-300 shrink-0 whitespace-nowrap gap-1"
         >
           <Edit2 className="w-3 h-3 text-sky-400" />
-          <span className="hidden sm:inline">Edit Sheets</span>
-        </button>
-      </nav>
+          <span className="hidden sm:inline">Sheets</span>
+        </Button>
+      </Surface>
 
-      {/* Zone 3: Primary Actions */}
-      <div className="flex items-center gap-2">
+      {/* Zone 3: Engineering Tool Modals & Primary Export */}
+      <div className="flex items-center gap-1 shrink-0">
         {/* Real-time Signal Validation Indicator */}
-        <button
-          onClick={onToggleValidationDrawer}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium transition-colors border ${
+        <Button
+          size="sm"
+          variant={errorCount > 0 ? 'danger-soft' : 'secondary'}
+          onPress={onToggleValidationDrawer}
+          aria-label="Toggle Signal Flow Validation Inspector"
+          className={`h-8 px-2 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 gap-1 border ${
             errorCount > 0
-              ? 'bg-rose-500/15 border-rose-500/40 text-rose-300 hover:bg-rose-500/25'
+              ? 'border-rose-500/40 text-rose-300'
               : warningCount > 0
               ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25'
               : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
-          }`}
-          title="Toggle Signal Flow Validation Inspector"
+          } ${isValidationDrawerOpen ? 'ring-1 ring-sky-400/60' : ''}`}
         >
           {errorCount > 0 ? (
-            <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+            <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
           ) : (
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           )}
           <span className="font-mono text-[11px] tabular-nums">
             {errorCount > 0
@@ -191,95 +203,111 @@ export const Header: React.FC<HeaderProps> = ({
               ? `${warningCount} Warn`
               : 'Valid'}
           </span>
-        </button>
+        </Button>
 
         {/* Cable Run Schedule */}
-        <button
-          onClick={onOpenCableSchedule}
-          className="px-2.5 py-1.5 text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded border border-slate-700/80 transition-colors flex items-center gap-1.5"
-          title="View Cable Schedule & Wire Run List"
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={onOpenCableSchedule}
+          aria-label="Cable Schedule"
+          className="h-8 px-2 text-xs rounded-lg border border-border/80 whitespace-nowrap shrink-0 gap-1"
         >
-          <FileSpreadsheet className="w-3.5 h-3.5 text-amber-400" />
+          <FileSpreadsheet className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <span className="hidden sm:inline">Cables</span>
-        </button>
+        </Button>
 
         {/* 70V / 100V Smart Tap Calculator */}
-        <button
-          onClick={onOpenSmartTap}
-          className={`px-2.5 py-1.5 text-xs rounded border transition-colors flex items-center gap-1.5 cursor-pointer ${
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={onOpenSmartTap}
+          aria-label="70V/100V Smart Tap Calculator"
+          className={`h-8 px-2 text-xs rounded-lg border whitespace-nowrap shrink-0 gap-1 ${
             has70vOverload
               ? 'bg-amber-500/20 text-amber-200 border-amber-500/50 hover:bg-amber-500/30 animate-pulse font-semibold'
-              : 'text-amber-300 hover:text-amber-100 bg-amber-950/40 hover:bg-amber-900/50 border-amber-800/60'
+              : 'text-amber-300 bg-amber-950/40 hover:bg-amber-900/50 border-amber-700/50'
           }`}
-          title="70V/100V Smart Tap Calculator & Load Balancer (80% Capacity Rule)"
         >
-          <Zap className="w-3.5 h-3.5 text-amber-400" />
+          <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <span className="hidden md:inline font-mono">70V/100V</span>
           {has70vOverload && (
-            <span className="text-[9px] px-1 py-0.2 bg-amber-500 text-slate-950 font-bold rounded">
+            <Chip size="sm" color="warning" variant="primary" className="text-[9px] px-1 h-4 font-bold">
               &gt;80%
-            </span>
+            </Chip>
           )}
-        </button>
+        </Button>
 
         {/* Bill of Materials */}
-        <button
-          onClick={onOpenBom}
-          className="px-2.5 py-1.5 text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded border border-slate-700/80 transition-colors flex items-center gap-1.5"
-          title="Bill of Materials (BOM) Equipment Inventory"
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={onOpenBom}
+          aria-label="Bill of Materials"
+          className="h-8 px-2 text-xs rounded-lg border border-border/80 whitespace-nowrap shrink-0 gap-1"
         >
-          <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400" />
+          <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400 shrink-0" />
           <span className="hidden md:inline">BOM</span>
-        </button>
+        </Button>
 
         {/* 19" Rack Elevation */}
-        <button
-          onClick={onOpenRack}
-          className="px-2.5 py-1.5 text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded border border-slate-700/80 transition-colors flex items-center gap-1.5"
-          title="19-Inch Equipment Rack Elevation"
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={onOpenRack}
+          aria-label="19-Inch Rack Elevation"
+          className="h-8 px-2 text-xs rounded-lg border border-border/80 whitespace-nowrap shrink-0 gap-1"
         >
-          <Server className="w-3.5 h-3.5 text-violet-400" />
+          <Server className="w-3.5 h-3.5 text-violet-400 shrink-0" />
           <span className="hidden lg:inline">Rack</span>
-        </button>
+        </Button>
 
         {/* Project Info & Revisions */}
-        <button
-          onClick={onOpenProjectMetadata}
-          className="px-2.5 py-1.5 text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded border border-slate-700/80 transition-colors flex items-center gap-1.5"
-          title="Project Title Block Information & Revision History"
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={onOpenProjectMetadata}
+          aria-label="Project Info and Revisions"
+          className="h-8 px-2 text-xs rounded-lg border border-border/80 whitespace-nowrap shrink-0 gap-1"
         >
-          <FolderGit2 className="w-3.5 h-3.5 text-sky-400" />
-          <span className="hidden sm:inline">Project &amp; Revs</span>
-        </button>
+          <FolderGit2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span className="hidden xl:inline">Project</span>
+        </Button>
 
         {/* Project Templates */}
-        <button
-          onClick={onOpenTemplatesModal}
-          className="px-2.5 py-1.5 text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded border border-slate-700/80 transition-colors flex items-center gap-1.5"
-          title="Load Pre-Built Project Templates"
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={onOpenTemplatesModal}
+          aria-label="Project Templates"
+          className="h-8 px-2 text-xs rounded-lg border border-border/80 whitespace-nowrap shrink-0 gap-1"
         >
-          <FolderGit2 className="w-3.5 h-3.5 text-slate-400" />
+          <LayoutTemplate className="w-3.5 h-3.5 text-muted shrink-0" />
           <span className="hidden sm:inline">Templates</span>
-        </button>
+        </Button>
 
         {/* Collaboration & Project Share */}
-        <button
-          onClick={onOpenCollab}
-          className="px-2.5 py-1.5 text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded border border-slate-700/80 transition-colors flex items-center gap-1.5"
-          title="Share, Import/Export Project JSON, Review Comments"
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={onOpenCollab}
+          aria-label="Collaboration and JSON Share"
+          className="h-8 px-2 text-xs rounded-lg border border-border/80 whitespace-nowrap shrink-0 gap-1"
         >
-          <Share2 className="w-3.5 h-3.5 text-teal-400" />
+          <Share2 className="w-3.5 h-3.5 text-teal-400 shrink-0" />
           <span className="hidden xl:inline">Collab</span>
-        </button>
+        </Button>
 
         {/* Export to PDF */}
-        <button
-          onClick={onOpenPdfModal}
-          className="px-3 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-500 rounded transition-colors flex items-center gap-1.5 shadow-sm"
+        <Button
+          size="sm"
+          variant="primary"
+          onPress={onOpenPdfModal}
+          className="h-8 px-2.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 gap-1.5 shadow-sm"
         >
-          <FileDown className="w-3.5 h-3.5" />
+          <FileDown className="w-3.5 h-3.5 shrink-0" />
           <span>Export PDF</span>
-        </button>
+        </Button>
       </div>
     </header>
   );

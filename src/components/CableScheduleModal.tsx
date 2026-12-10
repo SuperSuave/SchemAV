@@ -1,24 +1,26 @@
 import React, { useState } from 'react';
-import { CanvasSheet, CableConnection, PlacedDevice } from '../types/cad';
+import { CanvasSheet, CableConnection } from '../types/cad';
 import {
-  X,
   Download,
-  Search,
   FileSpreadsheet,
-  Filter,
   Ruler,
   Cable as CableIcon,
-  Check,
-  Edit2,
-  Layers,
+  MapPin,
 } from 'lucide-react';
 import {
-  getAllCableModels,
-  CableModel,
+  Button,
+  Chip,
+  Input,
+  SearchField,
+  ToggleButton,
+  ToggleButtonGroup,
+} from '@heroui/react';
+import {
   METERS_TO_FEET,
   FEET_TO_METERS,
 } from '../data/cableLibrary';
 import { CableModelLibraryModal } from './CableModelLibraryModal';
+import { AppModal, AppSelect } from './ui/HeroHelpers';
 
 interface CableScheduleModalProps {
   isOpen: boolean;
@@ -28,6 +30,19 @@ interface CableScheduleModalProps {
   onUpdateCable?: (cableId: string, updates: Partial<CableConnection>) => void;
 }
 
+const SIGNAL_OPTIONS = [
+  { value: 'all', label: 'All Signals' },
+  { value: 'video', label: 'Video' },
+  { value: 'network', label: 'Network' },
+  { value: 'audio-line', label: 'Line Audio' },
+  { value: 'audio-mic', label: 'Microphone' },
+  { value: 'audio-speaker', label: 'Speaker' },
+  { value: 'dante', label: 'Dante' },
+  { value: 'control', label: 'Control' },
+  { value: 'usb', label: 'USB' },
+  { value: 'power', label: 'Power' },
+];
+
 export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
   isOpen,
   onClose,
@@ -35,20 +50,14 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
   activeSheetId,
   onUpdateCable,
 }) => {
-  if (!isOpen) return null;
-
   const [filterScope, setFilterScope] = useState<'current' | 'all'>('all');
   const [search, setSearch] = useState('');
   const [signalFilter, setSignalFilter] = useState<string>('all');
   const [unit, setUnit] = useState<'meters' | 'feet'>('meters');
-
-  // Cable Library Modal for assigning model to a specific cable
   const [modelPickerTargetCableId, setModelPickerTargetCableId] = useState<string | null>(null);
 
   const targetSheets =
-    filterScope === 'current'
-      ? sheets.filter((s) => s.id === activeSheetId)
-      : sheets;
+    filterScope === 'current' ? sheets.filter((s) => s.id === activeSheetId) : sheets;
 
   const allDevices = sheets.flatMap((s) => s.devices);
   const seenCableIds = new Set<string>();
@@ -98,19 +107,19 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
   );
 
   const filteredRows = cableRows.filter((row) => {
+    const q = search.toLowerCase();
     const matchesSearch =
-      row.cable.cableIdTag.toLowerCase().includes(search.toLowerCase()) ||
-      row.fromDevName.toLowerCase().includes(search.toLowerCase()) ||
-      row.toDevName.toLowerCase().includes(search.toLowerCase()) ||
-      (row.fromLocation && row.fromLocation.toLowerCase().includes(search.toLowerCase())) ||
-      (row.toLocation && row.toLocation.toLowerCase().includes(search.toLowerCase())) ||
-      (row.cable.cableType && row.cable.cableType.toLowerCase().includes(search.toLowerCase())) ||
-      (row.cable.cableModelName && row.cable.cableModelName.toLowerCase().includes(search.toLowerCase())) ||
-      (row.cable.cableManufacturer && row.cable.cableManufacturer.toLowerCase().includes(search.toLowerCase()));
+      !q ||
+      row.cable.cableIdTag.toLowerCase().includes(q) ||
+      row.fromDevName.toLowerCase().includes(q) ||
+      row.toDevName.toLowerCase().includes(q) ||
+      (row.fromLocation && row.fromLocation.toLowerCase().includes(q)) ||
+      (row.toLocation && row.toLocation.toLowerCase().includes(q)) ||
+      (row.cable.cableType && row.cable.cableType.toLowerCase().includes(q)) ||
+      (row.cable.cableModelName && row.cable.cableModelName.toLowerCase().includes(q)) ||
+      (row.cable.cableManufacturer && row.cable.cableManufacturer.toLowerCase().includes(q));
 
-    const matchesSignal =
-      signalFilter === 'all' || row.cable.signalCategory === signalFilter;
-
+    const matchesSignal = signalFilter === 'all' || row.cable.signalCategory === signalFilter;
     return matchesSearch && matchesSignal;
   });
 
@@ -120,7 +129,6 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
   );
   const totalLengthFeet = Math.round(totalLengthMeters * METERS_TO_FEET);
 
-  // Group by cable model for material spool takeoff breakdown
   const modelTakeoffMap: Record<
     string,
     { modelName: string; manufacturer: string; count: number; totalMeters: number; totalFeet: number }
@@ -140,13 +148,14 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
     } else {
       modelTakeoffMap[key].count += 1;
       modelTakeoffMap[key].totalMeters += m;
-      modelTakeoffMap[key].totalFeet = Math.round(modelTakeoffMap[key].totalMeters * METERS_TO_FEET);
+      modelTakeoffMap[key].totalFeet = Math.round(
+        modelTakeoffMap[key].totalMeters * METERS_TO_FEET
+      );
     }
   });
 
   const takeoffList = Object.values(modelTakeoffMap).sort((a, b) => b.totalMeters - a.totalMeters);
 
-  // CSV Export
   const handleExportCsv = () => {
     const headers = [
       'Cable ID',
@@ -164,7 +173,6 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
       'Dest Port',
       'Drawing Sheet',
     ];
-
     const rows = filteredRows.map((r) => [
       `"${r.cable.cableIdTag}"`,
       `"${r.cable.signalCategory}"`,
@@ -181,14 +189,11 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
       `"${r.toPortName}"`,
       `"${r.sheetNumber}"`,
     ]);
-
     const csvContent =
       'data:text/csv;charset=utf-8,' +
       [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-
-    const encodedUri = encodeURI(csvContent);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
+    link.setAttribute('href', encodeURI(csvContent));
     link.setAttribute('download', 'AV_Cable_Schedule_RunList.csv');
     document.body.appendChild(link);
     link.click();
@@ -196,177 +201,178 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center z-50 p-4 select-none">
-      <div className="bg-slate-900 border border-slate-800 rounded-lg max-w-6xl w-full max-h-[90vh] flex flex-col shadow-2xl text-slate-200">
-        {/* Header */}
-        <div className="px-5 py-3 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <FileSpreadsheet className="w-4 h-4 text-amber-400" />
-            <h3 className="text-sm font-semibold text-slate-100">
-              Cable Schedule &amp; Wire Run List
-            </h3>
-            <span className="text-[11px] font-mono text-slate-400 bg-slate-800 px-2 py-0.5 rounded">
+    <>
+      <AppModal
+        isOpen={isOpen}
+        onClose={onClose}
+        title={
+          <span className="inline-flex items-center gap-2">
+            <span>Cable Schedule &amp; Wire Run List</span>
+            <Chip size="sm" variant="soft" className="font-mono text-[10px] h-5 px-2 tabular-nums">
               {filteredRows.length} cables
-            </span>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1 text-slate-400 hover:text-slate-200 rounded"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Filter Controls & Unit Toggle Toolbar */}
-        <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/40 text-xs">
-          <div className="flex items-center gap-3 flex-wrap">
-            <div className="flex bg-slate-950 p-0.5 rounded border border-slate-800">
-              <button
-                onClick={() => setFilterScope('all')}
-                className={`px-2.5 py-1 rounded text-[11px] font-medium ${
-                  filterScope === 'all'
-                    ? 'bg-slate-800 text-sky-400'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                All Sheets ({sheets.length})
-              </button>
-              <button
-                onClick={() => setFilterScope('current')}
-                className={`px-2.5 py-1 rounded text-[11px] font-medium ${
-                  filterScope === 'current'
-                    ? 'bg-slate-800 text-sky-400'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Current Sheet Only
-              </button>
-            </div>
-
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                placeholder="Search tag, device, cable model..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="bg-slate-950 text-slate-200 text-xs pl-7 pr-3 py-1 rounded border border-slate-800 w-56 focus:border-sky-500"
-              />
-            </div>
-
-            <select
-              value={signalFilter}
-              onChange={(e) => setSignalFilter(e.target.value)}
-              className="bg-slate-950 text-slate-300 border border-slate-800 rounded px-2.5 py-1 text-xs capitalize"
-            >
-              <option value="all">All Signals</option>
-              <option value="video">Video</option>
-              <option value="network">Network</option>
-              <option value="audio-line">Line Audio</option>
-              <option value="audio-mic">Microphone</option>
-              <option value="audio-speaker">Speaker</option>
-              <option value="dante">Dante</option>
-              <option value="control">Control</option>
-              <option value="usb">USB</option>
-              <option value="power">Power</option>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-4 flex-wrap">
-            {/* Imperial vs Metric Toggle */}
-            <div className="flex items-center gap-1.5 bg-slate-950 p-1 rounded border border-slate-800">
-              <Ruler className="w-3 h-3 text-sky-400 ml-1" />
-              <button
-                type="button"
-                onClick={() => setUnit('meters')}
-                className={`px-2 py-0.5 rounded text-[11px] font-mono transition-colors ${
-                  unit === 'meters'
-                    ? 'bg-sky-500/25 text-sky-300 font-semibold border border-sky-500/40'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Metric (m)
-              </button>
-              <button
-                type="button"
-                onClick={() => setUnit('feet')}
-                className={`px-2 py-0.5 rounded text-[11px] font-mono transition-colors ${
-                  unit === 'feet'
-                    ? 'bg-sky-500/25 text-sky-300 font-semibold border border-sky-500/40'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Imperial (ft)
-              </button>
-            </div>
-
-            <div className="text-[11px] text-slate-400">
-              <span>Total Pull: </span>
-              <strong className="text-slate-100 font-mono">
+            </Chip>
+          </span>
+        }
+        subtitle="Inspect point-to-point terminations, assign bulk cable models, edit lengths, and export pull lists"
+        icon={<FileSpreadsheet className="w-4 h-4 text-amber-400" />}
+        maxWidthClass="max-w-6xl"
+        bodyClassName="p-0 flex flex-col overflow-hidden"
+        footer={
+          <>
+            <span className="text-xs text-muted font-mono tabular-nums">
+              Showing {filteredRows.length} total cable runs · Total Pull:{' '}
+              <strong className="text-foreground">
                 {unit === 'meters'
                   ? `${Math.round(totalLengthMeters)} m (${totalLengthFeet} ft)`
                   : `${totalLengthFeet} ft (${Math.round(totalLengthMeters)} m)`}
               </strong>
+            </span>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="primary" onPress={handleExportCsv} className="gap-1.5">
+                <Download className="w-3.5 h-3.5" />
+                <span>Export CSV</span>
+              </Button>
+              <Button size="sm" variant="secondary" onPress={onClose}>
+                Close
+              </Button>
             </div>
-
-            <button
-              onClick={handleExportCsv}
-              className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs font-medium border border-slate-700 flex items-center gap-1.5 transition-colors"
+          </>
+        }
+      >
+        {/* Filter Controls & Unit Toggle Toolbar */}
+        <div className="p-3.5 border-b border-border flex flex-wrap items-center justify-between gap-3 bg-background/50 text-xs shrink-0">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <ToggleButtonGroup
+              aria-label="Sheet Scope"
+              selectionMode="single"
+              disallowEmptySelection
+              size="sm"
+              selectedKeys={new Set([filterScope])}
+              onSelectionChange={(keys) => {
+                const first = Array.from(keys)[0];
+                if (first) setFilterScope(first as 'all' | 'current');
+              }}
+              className="bg-background p-0.5 rounded-lg border border-border"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
-            </button>
+              <ToggleButton
+                id="all"
+                className="h-7 px-2.5 text-[11px] rounded-md data-[selected]:bg-surface-tertiary data-[selected]:text-sky-300"
+              >
+                All Sheets ({sheets.length})
+              </ToggleButton>
+              <ToggleButton
+                id="current"
+                className="h-7 px-2.5 text-[11px] rounded-md data-[selected]:bg-surface-tertiary data-[selected]:text-sky-300"
+              >
+                Current Sheet
+              </ToggleButton>
+            </ToggleButtonGroup>
+
+            <SearchField
+              aria-label="Search cables"
+              value={search}
+              onChange={setSearch}
+              className="w-56"
+            >
+              <SearchField.Group className="h-8 bg-field-background border border-field-border rounded-lg px-2 gap-1.5">
+                <SearchField.SearchIcon className="w-3.5 h-3.5 text-muted shrink-0" />
+                <SearchField.Input
+                  placeholder="Search tag, device, model..."
+                  className="text-xs bg-transparent text-foreground placeholder:text-field-placeholder"
+                />
+                <SearchField.ClearButton className="w-4 h-4" />
+              </SearchField.Group>
+            </SearchField>
+
+            <div className="w-36">
+              <AppSelect
+                ariaLabel="Filter by signal type"
+                value={signalFilter}
+                onChange={setSignalFilter}
+                options={SIGNAL_OPTIONS}
+                size="sm"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="flex items-center gap-1.5">
+              <Ruler className="w-3.5 h-3.5 text-sky-400" />
+              <ToggleButtonGroup
+                aria-label="Measurement Unit"
+                selectionMode="single"
+                disallowEmptySelection
+                size="sm"
+                selectedKeys={new Set([unit])}
+                onSelectionChange={(keys) => {
+                  const first = Array.from(keys)[0];
+                  if (first) setUnit(first as 'meters' | 'feet');
+                }}
+                className="bg-background p-0.5 rounded-lg border border-border"
+              >
+                <ToggleButton
+                  id="meters"
+                  className="h-7 px-2.5 text-[11px] font-mono rounded-md data-[selected]:bg-accent/20 data-[selected]:text-sky-300"
+                >
+                  Metric (m)
+                </ToggleButton>
+                <ToggleButton
+                  id="feet"
+                  className="h-7 px-2.5 text-[11px] font-mono rounded-md data-[selected]:bg-accent/20 data-[selected]:text-sky-300"
+                >
+                  Imperial (ft)
+                </ToggleButton>
+              </ToggleButtonGroup>
+            </div>
           </div>
         </div>
 
-        {/* Cable Model Spool Breakdown Pill Banner */}
+        {/* Spool Takeoff Summary Strip */}
         {takeoffList.length > 0 && (
-          <div className="px-4 py-2 border-b border-slate-800/80 bg-slate-950/20 flex items-center gap-2 overflow-x-auto text-[11px]">
-            <span className="text-slate-500 shrink-0 font-medium uppercase tracking-wider text-[10px]">
+          <div className="px-4 py-2 border-b border-border/70 bg-background/30 flex items-center gap-2 overflow-x-auto text-[11px] shrink-0">
+            <span className="text-muted shrink-0 font-semibold uppercase tracking-wider text-[10px]">
               Spool Takeoff:
             </span>
             {takeoffList.slice(0, 5).map((item) => (
-              <div
+              <Chip
                 key={item.modelName}
-                className="shrink-0 px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700/60 flex items-center gap-1.5 font-mono text-[10.5px]"
+                size="sm"
+                variant="soft"
+                className="shrink-0 font-mono text-[10.5px] h-6 px-2 gap-1.5"
               >
-                <span className="font-semibold text-slate-200">{item.modelName}</span>
-                <span className="text-sky-400">
-                  {unit === 'meters'
-                    ? `${Math.round(item.totalMeters)}m`
-                    : `${item.totalFeet}ft`}
+                <span className="font-semibold text-foreground">{item.modelName}</span>
+                <span className="text-sky-400 tabular-nums">
+                  {unit === 'meters' ? `${Math.round(item.totalMeters)}m` : `${item.totalFeet}ft`}
                 </span>
-                <span className="text-slate-400 text-[9px]">({item.count} runs)</span>
-              </div>
+                <span className="text-muted text-[9.5px]">({item.count})</span>
+              </Chip>
             ))}
             {takeoffList.length > 5 && (
-              <span className="text-slate-500 text-[10px] shrink-0 font-mono">
-                +{takeoffList.length - 5} more models
+              <span className="text-muted text-[10px] shrink-0 font-mono">
+                +{takeoffList.length - 5} more
               </span>
             )}
           </div>
         )}
 
-        {/* Cable Table */}
+        {/* Cable Schedule Table */}
         <div className="flex-1 overflow-y-auto">
           <table className="w-full text-left text-xs border-collapse">
-            <thead className="bg-slate-950 sticky top-0 border-b border-slate-800 text-[11px] text-slate-400 uppercase tracking-wider font-semibold z-10">
+            <thead className="bg-background sticky top-0 border-b border-border text-[11px] text-muted uppercase tracking-wider font-semibold z-10">
               <tr>
-                <th className="py-2.5 px-3">Cable ID</th>
+                <th className="py-2.5 px-4">Cable ID</th>
                 <th className="py-2.5 px-3">Signal</th>
                 <th className="py-2.5 px-3">Cable Model</th>
                 <th className="py-2.5 px-3">Origin (Device : Port)</th>
                 <th className="py-2.5 px-3">Destination (Device : Port)</th>
-                <th className="py-2.5 px-3 text-right">
-                  Length ({unit === 'meters' ? 'm' : 'ft'})
-                </th>
-                <th className="py-2.5 px-3 text-center">Sheet</th>
+                <th className="py-2.5 px-3 text-right">Length ({unit === 'meters' ? 'm' : 'ft'})</th>
+                <th className="py-2.5 px-4 text-center">Sheet</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-850">
+            <tbody className="divide-y divide-separator">
               {filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-500">
+                  <td colSpan={7} className="py-10 text-center text-muted">
                     No cables found in this selection.
                   </td>
                 </tr>
@@ -379,10 +385,9 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
                   return (
                     <tr
                       key={row.cable.id}
-                      className="hover:bg-slate-850/60 transition-colors group"
+                      className="hover:bg-surface-secondary/70 transition-colors group"
                     >
-                      {/* Cable ID Tag */}
-                      <td className="py-2 px-3 font-mono font-semibold text-slate-200">
+                      <td className="py-2 px-4 font-mono font-semibold text-foreground">
                         <div className="flex items-center gap-1.5">
                           <span
                             className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -392,76 +397,81 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
                         </div>
                       </td>
 
-                      {/* Signal Category */}
-                      <td className="py-2 px-3 uppercase text-[10px] text-slate-400 font-mono">
-                        {row.cable.signalCategory}
+                      <td className="py-2 px-3">
+                        <Chip size="sm" variant="soft" className="uppercase text-[10px] font-mono h-5 px-1.5">
+                          {row.cable.signalCategory}
+                        </Chip>
                       </td>
 
-                      {/* Cable Model & Brand */}
                       <td className="py-2 px-3">
                         <div className="flex items-center gap-2">
                           <div>
-                            <div className="font-semibold text-slate-200 font-mono text-[11px] flex items-center gap-1.5">
-                              <span>{row.cable.cableModelName || row.cable.cableType || 'Category Shielded'}</span>
+                            <div className="font-semibold text-foreground font-mono text-[11px] flex items-center gap-1.5">
+                              <span>
+                                {row.cable.cableModelName ||
+                                  row.cable.cableType ||
+                                  'Category Shielded'}
+                              </span>
                               {row.cable.cableManufacturer && (
-                                <span className="text-[9px] bg-slate-800 text-sky-400 px-1 py-0.2 rounded font-sans">
+                                <Chip size="sm" color="accent" variant="soft" className="text-[9px] h-4 px-1.5 font-sans">
                                   {row.cable.cableManufacturer}
-                                </span>
+                                </Chip>
                               )}
                             </div>
                             {row.cable.cablePartNumber && (
-                              <div className="text-[9.5px] font-mono text-slate-500">
+                              <div className="text-[9.5px] font-mono text-muted">
                                 PN: {row.cable.cablePartNumber}
                               </div>
                             )}
                           </div>
                           {onUpdateCable && (
-                            <button
-                              type="button"
-                              onClick={() => setModelPickerTargetCableId(row.cable.id)}
-                              className="opacity-0 group-hover:opacity-100 p-1 hover:bg-slate-800 text-slate-400 hover:text-sky-300 rounded transition-opacity"
-                              title="Assign cable model from library"
+                            <Button
+                              isIconOnly
+                              size="sm"
+                              variant="ghost"
+                              onPress={() => setModelPickerTargetCableId(row.cable.id)}
+                              aria-label="Assign cable model from library"
+                              className="h-6 w-6 min-w-6 opacity-0 group-hover:opacity-100 text-muted hover:text-sky-300"
                             >
                               <CableIcon className="w-3 h-3" />
-                            </button>
+                            </Button>
                           )}
                         </div>
                       </td>
 
-                      {/* Origin */}
-                      <td className="py-2 px-3 text-slate-300">
-                        <div className="font-medium text-slate-200">
-                          {row.fromDevName}
-                        </div>
-                        <div className="text-slate-400 font-mono text-[10px] flex items-center gap-1.5 flex-wrap">
+                      <td className="py-2 px-3 text-foreground/90">
+                        <div className="font-medium text-foreground">{row.fromDevName}</div>
+                        <div className="text-muted font-mono text-[10px] flex items-center gap-1.5 flex-wrap">
                           <span>[{row.fromPortName}]</span>
                           {row.fromLocation && (
-                            <span className="text-amber-400 text-[9.5px]">📍 {row.fromLocation}</span>
+                            <span className="text-amber-400 text-[9.5px] inline-flex items-center gap-0.5">
+                              <MapPin className="w-2.5 h-2.5" />
+                              {row.fromLocation}
+                            </span>
                           )}
                         </div>
                       </td>
 
-                      {/* Destination */}
-                      <td className="py-2 px-3 text-slate-300">
-                        <div className="font-medium text-slate-200">
-                          {row.toDevName}
-                        </div>
-                        <div className="text-slate-400 font-mono text-[10px] flex items-center gap-1.5 flex-wrap">
+                      <td className="py-2 px-3 text-foreground/90">
+                        <div className="font-medium text-foreground">{row.toDevName}</div>
+                        <div className="text-muted font-mono text-[10px] flex items-center gap-1.5 flex-wrap">
                           <span>[{row.toPortName}]</span>
                           {row.toLocation && (
-                            <span className="text-amber-400 text-[9.5px]">📍 {row.toLocation}</span>
+                            <span className="text-amber-400 text-[9.5px] inline-flex items-center gap-0.5">
+                              <MapPin className="w-2.5 h-2.5" />
+                              {row.toLocation}
+                            </span>
                           )}
                         </div>
                       </td>
 
-                      {/* Inline Editable Cable Length */}
-                      <td className="py-2 px-3 text-right font-mono">
+                      <td className="py-2 px-3 text-right font-mono tabular-nums">
                         {onUpdateCable ? (
                           <div className="inline-flex items-center justify-end gap-1">
-                            <input
+                            <Input
                               type="number"
-                              min="0.5"
-                              step={unit === 'meters' ? '0.5' : '1'}
+                              min={0.5}
+                              step={unit === 'meters' ? 0.5 : 1}
                               value={displayLength}
                               onChange={(e) => {
                                 const val = parseFloat(e.target.value);
@@ -473,24 +483,23 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
                                   onUpdateCable(row.cable.id, { lengthMeters: newMeters });
                                 }
                               }}
-                              className="w-16 bg-slate-950 text-right text-slate-100 font-mono text-xs px-1.5 py-0.5 rounded border border-slate-700/80 focus:border-sky-500 focus:outline-hidden"
+                              className="w-16 h-7 text-right font-mono text-xs px-1.5"
                             />
-                            <span className="text-[10px] text-slate-400 uppercase w-4">
+                            <span className="text-[10px] text-muted uppercase w-4">
                               {unit === 'meters' ? 'm' : 'ft'}
                             </span>
                           </div>
                         ) : (
-                          <span className="text-slate-200 font-medium">
+                          <span className="text-foreground font-medium">
                             {displayLength} {unit === 'meters' ? 'm' : 'ft'}
                           </span>
                         )}
-                        <div className="text-[9.5px] text-slate-500 text-right">
+                        <div className="text-[9.5px] text-muted text-right">
                           {unit === 'meters' ? `(${ft} ft)` : `(${m.toFixed(1)} m)`}
                         </div>
                       </td>
 
-                      {/* Sheet */}
-                      <td className="py-2 px-3 text-center font-mono text-[11px] text-sky-400">
+                      <td className="py-2 px-4 text-center font-mono text-[11px] text-sky-400">
                         {row.sheetNumber}
                       </td>
                     </tr>
@@ -500,20 +509,8 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
             </tbody>
           </table>
         </div>
+      </AppModal>
 
-        {/* Footer */}
-        <div className="px-5 py-3 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400 bg-slate-950/60">
-          <span>Showing {filteredRows.length} total cable runs</span>
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs font-medium"
-          >
-            Close
-          </button>
-        </div>
-      </div>
-
-      {/* Cable Model Picker Modal opened from Schedule */}
       {modelPickerTargetCableId && (
         <CableModelLibraryModal
           isOpen={Boolean(modelPickerTargetCableId)}
@@ -533,6 +530,6 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
           }}
         />
       )}
-    </div>
+    </>
   );
 };

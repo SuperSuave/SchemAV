@@ -1,20 +1,25 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ProjectMetadata, RevisionEntry } from '../types/cad';
 import {
-  X,
   Building2,
-  Calendar,
-  User,
-  MapPin,
-  FileText,
   GitCommit,
   Plus,
   Trash2,
   Check,
   History,
-  Layers,
-  Sparkles,
+  FolderGit2,
 } from 'lucide-react';
+import {
+  Button,
+  Card,
+  Chip,
+  Input,
+  Label,
+  Surface,
+  Tabs,
+  TextArea,
+} from '@heroui/react';
+import { AppModal } from './ui/HeroHelpers';
 
 interface ProjectMetadataModalProps {
   isOpen: boolean;
@@ -23,17 +28,9 @@ interface ProjectMetadataModalProps {
   onUpdateMetadata: (meta: ProjectMetadata) => void;
 }
 
-export const ProjectMetadataModal: React.FC<ProjectMetadataModalProps> = ({
-  isOpen,
-  onClose,
-  metadata,
-  onUpdateMetadata,
-}) => {
-  if (!isOpen) return null;
-
-  // Local editable form state
-  const [formMeta, setFormMeta] = useState<ProjectMetadata>(() => {
-    const existingRevs = metadata.revisions && metadata.revisions.length > 0
+function normalizeMetadata(metadata: ProjectMetadata): ProjectMetadata {
+  const existingRevs =
+    metadata.revisions && metadata.revisions.length > 0
       ? metadata.revisions
       : [
           {
@@ -44,20 +41,31 @@ export const ProjectMetadataModal: React.FC<ProjectMetadataModalProps> = ({
             approvedBy: metadata.engineer || 'Lead Engineer',
           },
         ];
-    return {
-      ...metadata,
-      revisions: existingRevs,
-    };
-  });
+  return { ...metadata, revisions: existingRevs };
+}
 
+export const ProjectMetadataModal: React.FC<ProjectMetadataModalProps> = ({
+  isOpen,
+  onClose,
+  metadata,
+  onUpdateMetadata,
+}) => {
+  const [formMeta, setFormMeta] = useState<ProjectMetadata>(() => normalizeMetadata(metadata));
   const [activeTab, setActiveTab] = useState<'info' | 'revisions'>('info');
 
-  // New revision inline form
   const [newRevCode, setNewRevCode] = useState('');
   const [newRevDesc, setNewRevDesc] = useState('');
   const [newRevAuthor, setNewRevAuthor] = useState(metadata.engineer || '');
   const [newRevDate, setNewRevDate] = useState(new Date().toISOString().slice(0, 10));
   const [isAddingRev, setIsAddingRev] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setFormMeta(normalizeMetadata(metadata));
+      setNewRevAuthor(metadata.engineer || '');
+      setIsAddingRev(false);
+    }
+  }, [isOpen, metadata]);
 
   const handleAddRevision = (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,7 +81,7 @@ export const ProjectMetadataModal: React.FC<ProjectMetadataModalProps> = ({
 
     setFormMeta((prev) => ({
       ...prev,
-      revision: newEntry.rev, // Set active revision to newly added one
+      revision: newEntry.rev,
       revisions: [newEntry, ...(prev.revisions || [])],
     }));
 
@@ -88,7 +96,6 @@ export const ProjectMetadataModal: React.FC<ProjectMetadataModalProps> = ({
       return {
         ...prev,
         revisions: nextRevs,
-        // If the active revision was deleted, pick the top one
         revision: nextRevs[0] ? nextRevs[0].rev : prev.revision,
       };
     });
@@ -107,442 +114,400 @@ export const ProjectMetadataModal: React.FC<ProjectMetadataModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-slate-900 border border-slate-700/80 rounded-xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] text-slate-100 animate-in fade-in zoom-in-95 duration-150">
-        {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-lg bg-sky-500/10 border border-sky-400/30 flex items-center justify-center text-sky-400">
-              <FolderGit2Icon className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
-                Project Information & Revisions
-                <span className="text-xs px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 font-mono font-normal">
-                  {formMeta.revision}
-                </span>
-              </h2>
-              <p className="text-xs text-slate-400">
-                Configure CAD schematic title block properties and engineering revision tracking
-              </p>
-            </div>
+    <AppModal
+      isOpen={isOpen}
+      onClose={onClose}
+      title={
+        <span className="inline-flex items-center gap-2">
+          <span>Project Information &amp; Revisions</span>
+          <Chip size="sm" color="accent" variant="soft" className="font-mono text-[10px] h-5 px-2">
+            {formMeta.revision}
+          </Chip>
+        </span>
+      }
+      subtitle="Configure CAD schematic title block properties and engineering revision tracking"
+      icon={<FolderGit2 className="w-4 h-4" />}
+      maxWidthClass="max-w-2xl"
+      bodyClassName="p-0 flex flex-col overflow-hidden"
+      footer={
+        <>
+          <div className="text-xs text-muted flex items-center gap-1.5">
+            <span className="font-mono">Current Rev:</span>
+            <span className="font-mono font-bold text-sky-400">{formMeta.revision}</span>
           </div>
-          <button
-            onClick={onClose}
-            className="text-slate-400 hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-800 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="ghost" onPress={onClose}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="primary" onPress={handleSave} className="gap-1.5">
+              <Check className="w-3.5 h-3.5" />
+              <span>Apply Changes</span>
+            </Button>
+          </div>
+        </>
+      }
+    >
+      {/* HeroUI Tabs Header */}
+      <div className="px-5 py-2.5 border-b border-border bg-background/40 shrink-0">
+        <Tabs
+          selectedKey={activeTab}
+          onSelectionChange={(key) => setActiveTab(String(key) as 'info' | 'revisions')}
+          variant="primary"
+        >
+          <Tabs.ListContainer>
+            <Tabs.List
+              aria-label="Project Settings Tabs"
+              className="bg-background p-0.5 rounded-lg border border-border inline-flex"
+            >
+              <Tabs.Tab
+                id="info"
+                className="text-xs px-3 py-1 rounded-md text-muted data-[selected=true]:text-sky-300 flex items-center gap-1.5"
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                <span>Project &amp; Client Details</span>
+                <Tabs.Indicator className="bg-surface-tertiary rounded-md" />
+              </Tabs.Tab>
+              <Tabs.Tab
+                id="revisions"
+                className="text-xs px-3 py-1 rounded-md text-muted data-[selected=true]:text-sky-300 flex items-center gap-1.5"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>Revision History ({formMeta.revisions?.length || 1})</span>
+                <Tabs.Indicator className="bg-surface-tertiary rounded-md" />
+              </Tabs.Tab>
+            </Tabs.List>
+          </Tabs.ListContainer>
+        </Tabs>
+      </div>
 
-        {/* Tab Navigation */}
-        <div className="flex border-b border-slate-800 bg-slate-950/30 px-5 pt-2 gap-4 text-xs font-medium">
-          <button
-            onClick={() => setActiveTab('info')}
-            className={`pb-2.5 flex items-center gap-2 border-b-2 transition-colors ${
-              activeTab === 'info'
-                ? 'border-sky-500 text-sky-400 font-semibold'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Building2 className="w-4 h-4" />
-            <span>Project & Client Details</span>
-          </button>
-          <button
-            onClick={() => setActiveTab('revisions')}
-            className={`pb-2.5 flex items-center gap-2 border-b-2 transition-colors ${
-              activeTab === 'revisions'
-                ? 'border-sky-500 text-sky-400 font-semibold'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <History className="w-4 h-4" />
-            <span>Revision History ({formMeta.revisions?.length || 1})</span>
-          </button>
-        </div>
+      {/* Scrollable Body */}
+      <div className="p-5 overflow-y-auto space-y-5 flex-1">
+        {activeTab === 'info' ? (
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <Label className="text-xs font-medium text-foreground/90">
+                Project Title / Name
+              </Label>
+              <Input
+                type="text"
+                fullWidth
+                value={formMeta.name}
+                onChange={(e) => setFormMeta({ ...formMeta, name: e.target.value })}
+                placeholder="e.g. Global HQ Executive Boardroom AV Integration"
+                className="h-9 px-3 text-sm"
+              />
+            </div>
 
-        {/* Modal Body */}
-        <div className="p-5 overflow-y-auto space-y-5 flex-1">
-          {activeTab === 'info' ? (
-            <div className="space-y-4">
-              {/* Project Name */}
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Project Title / Name
-                </label>
-                <div className="relative">
-                  <input
-                    type="text"
-                    value={formMeta.name}
-                    onChange={(e) => setFormMeta({ ...formMeta, name: e.target.value })}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-hidden focus:border-sky-500 focus:ring-1 focus:ring-sky-500"
-                    placeholder="e.g. Global HQ Executive Boardroom AV Integration"
-                  />
-                </div>
-              </div>
-
-              {/* Grid 2x2 for Client & Company */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Client / Organization
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={formMeta.client}
-                      onChange={(e) => setFormMeta({ ...formMeta, client: e.target.value })}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-hidden focus:border-sky-500"
-                      placeholder="e.g. Acme Enterprise Holdings"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Engineering Firm / Company
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={formMeta.company}
-                      onChange={(e) => setFormMeta({ ...formMeta, company: e.target.value })}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-hidden focus:border-sky-500"
-                      placeholder="e.g. Apex Audiovisual Engineering"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Location & Engineer */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Job Location / Facility
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={formMeta.location}
-                      onChange={(e) => setFormMeta({ ...formMeta, location: e.target.value })}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-hidden focus:border-sky-500"
-                      placeholder="e.g. Floor 42, Conference Suite A"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Lead Systems Engineer (CTS)
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={formMeta.engineer}
-                      onChange={(e) => setFormMeta({ ...formMeta, engineer: e.target.value })}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-hidden focus:border-sky-500"
-                      placeholder="e.g. A. Medina, CTS-D"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Active Revision & Date */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Current Active Revision
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      value={formMeta.revision}
-                      onChange={(e) => setFormMeta({ ...formMeta, revision: e.target.value })}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 font-mono focus:outline-hidden focus:border-sky-500"
-                      placeholder="e.g. Rev C"
-                    />
-                  </div>
-                  <span className="text-[10px] text-slate-500 mt-1 block">
-                    Displays in the CAD title block and sheet headers
-                  </span>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
-                    Drawing Release Date
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="date"
-                      value={formMeta.date}
-                      onChange={(e) => setFormMeta({ ...formMeta, date: e.target.value })}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 font-mono focus:outline-hidden focus:border-sky-500"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Engineering Notes */}
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  General Engineering Notes & Specifications
-                </label>
-                <textarea
-                  value={formMeta.notes}
-                  onChange={(e) => setFormMeta({ ...formMeta, notes: e.target.value })}
-                  rows={2}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-hidden focus:border-sky-500"
-                  placeholder="e.g. All Cat6A runs shielded F/UTP. Dante primary network isolated on VLAN 20."
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-1">
+                <Label className="text-xs font-medium text-foreground/90">
+                  Client / Organization
+                </Label>
+                <Input
+                  type="text"
+                  fullWidth
+                  value={formMeta.client}
+                  onChange={(e) => setFormMeta({ ...formMeta, client: e.target.value })}
+                  placeholder="e.g. Acme Enterprise Holdings"
+                  className="h-9 px-3 text-xs"
                 />
               </div>
 
-              {/* Live Title Block Preview Card */}
-              <div className="p-3 bg-slate-950/80 rounded-lg border border-slate-800">
-                <div className="text-[10px] font-mono text-slate-400 uppercase tracking-wider mb-2 flex items-center justify-between">
-                  <span>CAD Title Block Preview</span>
-                  <span className="text-sky-400">AVIXA / ANSI Standard</span>
-                </div>
-                <div className="grid grid-cols-3 gap-2 text-xs border border-slate-800 p-2.5 rounded bg-slate-900/90 font-mono">
-                  <div className="col-span-2 border-r border-slate-800 pr-2">
-                    <div className="font-bold text-sky-300 truncate">{formMeta.company || 'APEX AV'}</div>
-                    <div className="text-[10px] text-slate-300 font-sans truncate">{formMeta.name}</div>
-                    <div className="text-[9.5px] text-slate-400 truncate">CLIENT: {formMeta.client || 'N/A'}</div>
-                    <div className="text-[9.5px] text-slate-400 truncate">LOC: {formMeta.location || 'N/A'}</div>
-                  </div>
-                  <div className="pl-1 flex flex-col justify-between">
-                    <div>
-                      <div className="text-[9px] text-slate-500 uppercase">REV</div>
-                      <div className="font-bold text-amber-300">{formMeta.revision}</div>
-                    </div>
-                    <div>
-                      <div className="text-[9px] text-slate-500 uppercase">DATE</div>
-                      <div className="text-[10px] text-slate-300">{formMeta.date}</div>
-                    </div>
-                    <div>
-                      <div className="text-[9px] text-slate-500 uppercase">ENG</div>
-                      <div className="text-[9.5px] text-slate-300 truncate">{formMeta.engineer}</div>
-                    </div>
-                  </div>
-                </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-medium text-foreground/90">
+                  Engineering Firm / Company
+                </Label>
+                <Input
+                  type="text"
+                  fullWidth
+                  value={formMeta.company}
+                  onChange={(e) => setFormMeta({ ...formMeta, company: e.target.value })}
+                  placeholder="e.g. Apex Audiovisual Engineering"
+                  className="h-9 px-3 text-xs"
+                />
               </div>
             </div>
-          ) : (
-            /* Revisions Tab */
-            <div className="space-y-4">
-              {/* Revision Header & Add Button */}
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-xs font-semibold text-slate-200">
-                    Engineering Revisions History
-                  </h3>
-                  <p className="text-[11px] text-slate-400">
-                    Track drawing revisions, issued dates, change logs, and sign-offs.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsAddingRev(true)}
-                  className="px-2.5 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded text-xs font-medium flex items-center gap-1.5 transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Revision</span>
-                </button>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-1">
+                <Label className="text-xs font-medium text-foreground/90">
+                  Job Location / Facility
+                </Label>
+                <Input
+                  type="text"
+                  fullWidth
+                  value={formMeta.location}
+                  onChange={(e) => setFormMeta({ ...formMeta, location: e.target.value })}
+                  placeholder="e.g. Floor 42, Conference Suite A"
+                  className="h-9 px-3 text-xs"
+                />
               </div>
 
-              {/* Add Revision Form */}
-              {isAddingRev && (
-                <form
-                  onSubmit={handleAddRevision}
-                  className="p-3.5 bg-slate-950 rounded-lg border border-sky-500/40 space-y-3"
-                >
+              <div className="space-y-1">
+                <Label className="text-xs font-medium text-foreground/90">
+                  Lead Systems Engineer (CTS)
+                </Label>
+                <Input
+                  type="text"
+                  fullWidth
+                  value={formMeta.engineer}
+                  onChange={(e) => setFormMeta({ ...formMeta, engineer: e.target.value })}
+                  placeholder="e.g. A. Medina, CTS-D"
+                  className="h-9 px-3 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="space-y-1">
+                <Label className="text-xs font-medium text-foreground/90">
+                  Current Active Revision
+                </Label>
+                <Input
+                  type="text"
+                  fullWidth
+                  value={formMeta.revision}
+                  onChange={(e) => setFormMeta({ ...formMeta, revision: e.target.value })}
+                  placeholder="e.g. Rev C"
+                  className="h-9 px-3 text-xs font-mono"
+                />
+                <span className="text-[10px] text-muted block">
+                  Displays in the CAD title block and sheet headers
+                </span>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-medium text-foreground/90">
+                  Drawing Release Date
+                </Label>
+                <Input
+                  type="date"
+                  fullWidth
+                  value={formMeta.date}
+                  onChange={(e) => setFormMeta({ ...formMeta, date: e.target.value })}
+                  className="h-9 px-3 text-xs font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <Label className="text-xs font-medium text-foreground/90">
+                General Engineering Notes &amp; Specifications
+              </Label>
+              <TextArea
+                fullWidth
+                rows={2}
+                value={formMeta.notes}
+                onChange={(e) => setFormMeta({ ...formMeta, notes: e.target.value })}
+                placeholder="e.g. All Cat6A runs shielded F/UTP. Dante primary network isolated on VLAN 20."
+                className="p-2.5 text-xs"
+              />
+            </div>
+
+            {/* Live Title Block Preview Card */}
+            <Card variant="secondary" className="p-3 bg-background/80 rounded-xl border border-border shadow-none">
+              <div className="text-[10px] font-mono text-muted uppercase tracking-wider mb-2 flex items-center justify-between">
+                <span>CAD Title Block Preview</span>
+                <span className="text-sky-400">AVIXA / ANSI Standard</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs border border-border p-2.5 rounded-lg bg-surface font-mono">
+                <div className="col-span-2 border-r border-separator pr-2">
+                  <div className="font-bold text-sky-300 truncate">
+                    {formMeta.company || 'APEX AV'}
+                  </div>
+                  <div className="text-[10px] text-foreground font-sans truncate">
+                    {formMeta.name}
+                  </div>
+                  <div className="text-[9.5px] text-muted truncate">
+                    CLIENT: {formMeta.client || 'N/A'}
+                  </div>
+                  <div className="text-[9.5px] text-muted truncate">
+                    LOC: {formMeta.location || 'N/A'}
+                  </div>
+                </div>
+                <div className="pl-1 flex flex-col justify-between">
+                  <div>
+                    <div className="text-[9px] text-muted uppercase">REV</div>
+                    <div className="font-bold text-amber-300">{formMeta.revision}</div>
+                  </div>
+                  <div>
+                    <div className="text-[9px] text-muted uppercase">DATE</div>
+                    <div className="text-[10px] text-foreground/90">{formMeta.date}</div>
+                  </div>
+                  <div>
+                    <div className="text-[9px] text-muted uppercase">ENG</div>
+                    <div className="text-[9.5px] text-foreground/90 truncate">
+                      {formMeta.engineer}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </Card>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-foreground">
+                  Engineering Revisions History
+                </h3>
+                <p className="text-[11px] text-muted">
+                  Track drawing revisions, issued dates, change logs, and sign-offs.
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                onPress={() => setIsAddingRev(true)}
+                className="gap-1.5 shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Revision</span>
+              </Button>
+            </div>
+
+            {isAddingRev && (
+              <Surface
+                variant="secondary"
+                className="p-3.5 bg-background rounded-xl border border-accent/40 space-y-3"
+              >
+                <form onSubmit={handleAddRevision} className="space-y-3">
                   <div className="text-xs font-semibold text-sky-300 flex items-center gap-1.5">
                     <GitCommit className="w-3.5 h-3.5" />
                     <span>New Revision Entry</span>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-0.5">Revision (e.g. Rev D)</label>
-                      <input
+                    <div className="space-y-1">
+                      <Label className="text-[10px] text-muted">Revision</Label>
+                      <Input
                         type="text"
                         required
+                        fullWidth
                         value={newRevCode}
                         onChange={(e) => setNewRevCode(e.target.value)}
                         placeholder="Rev D"
-                        className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-100 font-mono focus:border-sky-500 focus:outline-hidden"
+                        className="h-8 px-2.5 text-xs font-mono"
                       />
                     </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-0.5">Date</label>
-                      <input
+                    <div className="space-y-1">
+                      <Label className="text-[10px] text-muted">Date</Label>
+                      <Input
                         type="date"
+                        fullWidth
                         value={newRevDate}
                         onChange={(e) => setNewRevDate(e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-xs text-slate-100 font-mono focus:border-sky-500 focus:outline-hidden"
+                        className="h-8 px-2 text-xs font-mono"
                       />
                     </div>
-                    <div className="col-span-2">
-                      <label className="block text-[10px] text-slate-400 mb-0.5">Approved By</label>
-                      <input
+                    <div className="col-span-2 space-y-1">
+                      <Label className="text-[10px] text-muted">Approved By</Label>
+                      <Input
                         type="text"
+                        fullWidth
                         value={newRevAuthor}
                         onChange={(e) => setNewRevAuthor(e.target.value)}
                         placeholder="Engineer / CTS-D"
-                        className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-hidden"
+                        className="h-8 px-2.5 text-xs"
                       />
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-[10px] text-slate-400 mb-0.5">Description of Changes</label>
-                    <input
+                  <div className="space-y-1">
+                    <Label className="text-[10px] text-muted">Description of Changes</Label>
+                    <Input
                       type="text"
                       required
+                      fullWidth
                       value={newRevDesc}
                       onChange={(e) => setNewRevDesc(e.target.value)}
                       placeholder="e.g. Updated 70V ceiling speaker taps and Dante channel routing"
-                      className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-hidden"
+                      className="h-8 px-2.5 text-xs"
                     />
                   </div>
 
                   <div className="flex items-center justify-end gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setIsAddingRev(false)}
-                      className="px-2.5 py-1 text-xs text-slate-400 hover:text-slate-200"
-                    >
+                    <Button size="sm" variant="ghost" onPress={() => setIsAddingRev(false)}>
                       Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-3 py-1 bg-sky-600 hover:bg-sky-500 text-white rounded text-xs font-medium"
-                    >
-                      Save Revision & Set Active
-                    </button>
+                    </Button>
+                    <Button type="submit" size="sm" variant="primary">
+                      Save Revision &amp; Set Active
+                    </Button>
                   </div>
                 </form>
-              )}
+              </Surface>
+            )}
 
-              {/* Revisions Table */}
-              <div className="border border-slate-800 rounded-lg overflow-hidden bg-slate-950">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-900/90 text-slate-400 border-b border-slate-800">
-                    <tr>
-                      <th className="py-2 px-3 font-medium">Rev</th>
-                      <th className="py-2 px-3 font-medium">Date</th>
-                      <th className="py-2 px-3 font-medium">Description of Changes</th>
-                      <th className="py-2 px-3 font-medium">Approved</th>
-                      <th className="py-2 px-3 font-medium text-right">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60 font-mono">
-                    {(formMeta.revisions || []).map((rev) => {
-                      const isActive = formMeta.revision === rev.rev;
-                      return (
-                        <tr
-                          key={rev.id}
-                          className={`hover:bg-slate-900/40 transition-colors ${
-                            isActive ? 'bg-sky-950/20' : ''
-                          }`}
-                        >
-                          <td className="py-2 px-3 font-bold text-sky-400">
-                            {rev.rev}
-                          </td>
-                          <td className="py-2 px-3 text-slate-300 text-[11px]">
-                            {rev.date}
-                          </td>
-                          <td className="py-2 px-3 font-sans text-slate-200 text-xs">
-                            {rev.description}
-                          </td>
-                          <td className="py-2 px-3 font-sans text-slate-400 text-[11px]">
-                            {rev.approvedBy}
-                          </td>
-                          <td className="py-2 px-3 text-right">
-                            <div className="flex items-center justify-end gap-1.5">
-                              {isActive ? (
-                                <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded border border-emerald-500/30">
-                                  <Check className="w-3 h-3" />
-                                  Active
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => handleSetActiveRevision(rev.rev)}
-                                  className="text-[10px] text-slate-400 hover:text-sky-300 hover:bg-slate-800 px-2 py-0.5 rounded transition-colors"
-                                  title="Set as active revision"
-                                >
-                                  Set Active
-                                </button>
-                              )}
-                              {(formMeta.revisions || []).length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteRevision(rev.id)}
-                                  className="text-slate-500 hover:text-rose-400 p-1 rounded"
-                                  title="Delete revision entry"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+            <div className="border border-border rounded-xl overflow-hidden bg-background">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-surface-secondary text-muted border-b border-border">
+                  <tr>
+                    <th className="py-2 px-3 font-medium">Rev</th>
+                    <th className="py-2 px-3 font-medium">Date</th>
+                    <th className="py-2 px-3 font-medium">Description of Changes</th>
+                    <th className="py-2 px-3 font-medium">Approved</th>
+                    <th className="py-2 px-3 font-medium text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-separator font-mono">
+                  {(formMeta.revisions || []).map((rev) => {
+                    const isActive = formMeta.revision === rev.rev;
+                    return (
+                      <tr
+                        key={rev.id}
+                        className={`hover:bg-surface-secondary/50 transition-colors ${
+                          isActive ? 'bg-accent/10' : ''
+                        }`}
+                      >
+                        <td className="py-2 px-3 font-bold text-sky-400">{rev.rev}</td>
+                        <td className="py-2 px-3 text-foreground/85 text-[11px] tabular-nums">
+                          {rev.date}
+                        </td>
+                        <td className="py-2 px-3 font-sans text-foreground text-xs">
+                          {rev.description}
+                        </td>
+                        <td className="py-2 px-3 font-sans text-muted text-[11px]">
+                          {rev.approvedBy}
+                        </td>
+                        <td className="py-2 px-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {isActive ? (
+                              <Chip size="sm" color="success" variant="soft" className="text-[10px] h-5 px-2">
+                                <Check className="w-3 h-3 mr-0.5 inline" /> Active
+                              </Chip>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onPress={() => handleSetActiveRevision(rev.rev)}
+                                className="h-6 px-2 text-[10px] text-muted hover:text-sky-300"
+                              >
+                                Set Active
+                              </Button>
+                            )}
+                            {(formMeta.revisions || []).length > 1 && (
+                              <Button
+                                isIconOnly
+                                size="sm"
+                                variant="ghost"
+                                onPress={() => handleDeleteRevision(rev.id)}
+                                aria-label="Delete revision entry"
+                                className="h-6 w-6 min-w-6 text-muted hover:text-rose-400"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-          )}
-        </div>
-
-        {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-800 bg-slate-950/80 flex items-center justify-between">
-          <div className="text-xs text-slate-400 flex items-center gap-1.5">
-            <span className="font-mono text-slate-500">Current Rev:</span>
-            <span className="font-mono font-bold text-sky-400">{formMeta.revision}</span>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 text-xs text-slate-300 hover:text-white hover:bg-slate-800 rounded-lg transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleSave}
-              className="px-4 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded-lg shadow-sm transition-colors flex items-center gap-1.5"
-            >
-              <Check className="w-4 h-4" />
-              <span>Apply Changes</span>
-            </button>
-          </div>
-        </div>
+        )}
       </div>
-    </div>
+    </AppModal>
   );
 };
-
-function FolderGit2Icon(props: React.SVGProps<SVGSVGElement>) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      width="24"
-      height="24"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      {...props}
-    >
-      <path d="M9 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v5" />
-      <circle cx="13" cy="12" r="2" />
-      <path d="M18 19c-2.8 0-5-2.2-5-5v8" />
-      <circle cx="18" cy="19" r="2" />
-    </svg>
-  );
-}

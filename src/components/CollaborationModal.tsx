@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
-import { CanvasSheet, ProjectMetadata, AnnotationPin } from '../types/cad';
+import React, { useState, useRef } from 'react';
+import { CanvasSheet, ProjectMetadata } from '../types/cad';
 import {
-  X,
   Share2,
   Download,
   Upload,
@@ -12,6 +11,16 @@ import {
   Copy,
   Check,
 } from 'lucide-react';
+import {
+  Alert,
+  Button,
+  Card,
+  Chip,
+  Input,
+  Label,
+  Separator,
+} from '@heroui/react';
+import { AppModal } from './ui/HeroHelpers';
 
 interface CollaborationModalProps {
   isOpen: boolean;
@@ -30,17 +39,16 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
   onImportProject,
   onResolveAnnotation,
 }) => {
-  if (!isOpen) return null;
-
   const [copiedJson, setCopiedJson] = useState(false);
   const [stampSigned, setStampSigned] = useState(false);
   const [engineerSignee, setEngineerSignee] = useState(metadata.engineer || 'A. Medina, CTS-D');
+  const [importError, setImportError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const allAnnotations = sheets.flatMap((s) =>
     s.annotations.map((a) => ({ ...a, sheetName: s.name, sheetNumber: s.sheetNumber }))
   );
 
-  // Export full JSON bundle
   const handleExportJson = () => {
     const bundle = {
       version: '1.0.0',
@@ -48,8 +56,8 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
       metadata,
       sheets,
     };
-
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(bundle, null, 2));
+    const dataStr =
+      'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(bundle, null, 2));
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute('href', dataStr);
     downloadAnchor.setAttribute(
@@ -61,7 +69,6 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
     downloadAnchor.remove();
   };
 
-  // Copy JSON to clipboard
   const handleCopyJson = () => {
     const bundle = {
       version: '1.0.0',
@@ -74,10 +81,10 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
     setTimeout(() => setCopiedJson(false), 2000);
   };
 
-  // Import JSON bundle
   const handleFileImport = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setImportError(null);
 
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -88,191 +95,200 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
           onImportProject(parsed.sheets, parsed.metadata);
           onClose();
         } else {
-          alert('Invalid project file schema');
+          setImportError('Invalid project file schema: missing sheets or metadata.');
         }
-      } catch (err) {
-        console.error('Failed to import JSON', err);
-        alert('Error parsing project JSON file');
+      } catch {
+        setImportError('Unable to parse JSON project file. Please verify the file format.');
       }
     };
     reader.readAsText(file);
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center z-50 p-4 select-none">
-      <div className="bg-slate-900 border border-slate-800 rounded-lg max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl text-slate-200">
-        {/* Header */}
-        <div className="px-5 py-3 border-b border-slate-800 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Share2 className="w-4 h-4 text-teal-400" />
-            <h3 className="text-sm font-semibold text-slate-100">
-              Project Collaboration &amp; Engineering Sign-Off
-            </h3>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1 text-slate-400 hover:text-slate-200 rounded"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-6">
-          {/* Section 1: File Bundle Sharing */}
-          <div className="space-y-3">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-2">
-              <FileJson className="w-3.5 h-3.5 text-sky-400" />
-              <span>Project Exchange Bundle (.json)</span>
-            </h4>
-            <p className="text-xs text-slate-400">
-              Export the entire multi-sheet CAD project including device placements, cable routes,
-              engineering notes, and custom devices to share with team members:
-            </p>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <button
-                onClick={handleExportJson}
-                className="px-3.5 py-1.5 bg-sky-600 hover:bg-sky-500 text-white rounded text-xs font-medium flex items-center gap-1.5 transition-colors shadow-sm"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download Project JSON</span>
-              </button>
-
-              <button
-                onClick={handleCopyJson}
-                className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs font-medium border border-slate-700 flex items-center gap-1.5 transition-colors"
-              >
-                {copiedJson ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Copied to Clipboard</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy Project JSON</span>
-                  </>
-                )}
-              </button>
-
-              <label className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs font-medium border border-slate-700 flex items-center gap-1.5 transition-colors cursor-pointer">
-                <Upload className="w-3.5 h-3.5 text-teal-400" />
-                <span>Import Project File</span>
-                <input
-                  type="file"
-                  accept=".json"
-                  onChange={handleFileImport}
-                  className="hidden"
-                />
-              </label>
-            </div>
-          </div>
-
-          {/* Section 2: Certified Engineering Sign-off Stamp */}
-          <div className="pt-3 border-t border-slate-800 space-y-3">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-2">
-              <Award className="w-3.5 h-3.5 text-amber-400" />
-              <span>Certified Engineering Submittal Stamp</span>
-            </h4>
-
-            <div className="bg-slate-950 p-4 rounded-lg border border-slate-800 flex flex-col md:flex-row items-center justify-between gap-4">
-              <div className="space-y-1">
-                <span className="text-xs font-semibold text-slate-200 block">
-                  AVIXA CTS-D Professional Review Status
-                </span>
-                <p className="text-[11px] text-slate-400 max-w-md">
-                  Digitally seal this wiring schematic and signal flow diagram for client submittal,
-                  conduit raceway verification, and field installation.
-                </p>
-
-                <div className="flex items-center gap-2 pt-2 text-xs">
-                  <span className="text-slate-400 text-[11px]">Signee:</span>
-                  <input
-                    type="text"
-                    value={engineerSignee}
-                    onChange={(e) => setEngineerSignee(e.target.value)}
-                    className="bg-slate-900 border border-slate-800 rounded px-2 py-0.5 text-xs text-slate-200 font-medium"
-                  />
-                </div>
-              </div>
-
-              {/* Digital Stamp Graphic */}
-              <div
-                onClick={() => setStampSigned(!stampSigned)}
-                className={`p-3 rounded-lg border-2 border-dashed flex flex-col items-center justify-center text-center cursor-pointer transition-all w-52 ${
-                  stampSigned
-                    ? 'border-emerald-500 bg-emerald-950/20 text-emerald-400'
-                    : 'border-slate-700 hover:border-slate-500 bg-slate-900 text-slate-400'
-                }`}
-              >
-                <Award className={`w-6 h-6 mb-1 ${stampSigned ? 'text-emerald-400' : 'text-slate-500'}`} />
-                <span className="text-xs font-bold uppercase tracking-wider">
-                  {stampSigned ? 'APPROVED FOR INSTALL' : 'CLICK TO SEAL'}
-                </span>
-                <span className="text-[9px] font-mono mt-0.5">
-                  {stampSigned ? `${engineerSignee} · ${metadata.date}` : 'AV IXA / CTS-D Standard'}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Section 3: Review Annotations List */}
-          <div className="pt-3 border-t border-slate-800 space-y-3">
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-2">
-                <MessageSquare className="w-3.5 h-3.5 text-sky-400" />
-                <span>Design Review Comments ({allAnnotations.length})</span>
-              </h4>
-            </div>
-
-            {allAnnotations.length === 0 ? (
-              <p className="text-xs text-slate-500 italic">
-                No review comments placed on the schematic canvas yet. Use the Note (C) tool in the
-                toolbar to add markup pins.
-              </p>
-            ) : (
-              <div className="space-y-2 max-h-48 overflow-y-auto">
-                {allAnnotations.map((pin) => (
-                  <div
-                    key={pin.id}
-                    className="bg-slate-950 p-2.5 rounded border border-slate-850 flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2 mb-0.5">
-                        <span className="font-semibold text-slate-200">{pin.author}</span>
-                        <span className="text-[10px] text-slate-400 font-mono">
-                          [{pin.sheetNumber} - {pin.sheetName}]
-                        </span>
-                        <span className="text-[10px] text-slate-400">{pin.createdAt}</span>
-                      </div>
-                      <p className="text-[11px] text-slate-300">{pin.comment}</p>
-                    </div>
-
-                    <button
-                      onClick={() => onResolveAnnotation(pin.id)}
-                      className="px-2.5 py-1 bg-slate-800 hover:bg-emerald-600 hover:text-white text-slate-300 rounded text-[11px] font-medium transition-colors flex items-center gap-1 shrink-0"
-                    >
-                      <CheckCircle2 className="w-3 h-3" />
-                      <span>Resolve</span>
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div className="px-5 py-3 border-t border-slate-800 flex items-center justify-end bg-slate-950/60">
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded text-xs font-medium"
-          >
+    <AppModal
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Project Collaboration & Engineering Sign-Off"
+      subtitle="Exchange multi-sheet JSON bundles, apply CTS-D sign-off seals, and resolve review markups"
+      icon={<Share2 className="w-4 h-4 text-teal-400" />}
+      maxWidthClass="max-w-3xl"
+      footer={
+        <>
+          <span className="text-xs text-muted">
+            {sheets.length} sheet(s) · {allAnnotations.length} open review note(s)
+          </span>
+          <Button size="sm" variant="secondary" onPress={onClose}>
             Close
-          </button>
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-6">
+        {/* Section 1: File Bundle Sharing */}
+        <div className="space-y-3">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-muted flex items-center gap-2">
+            <FileJson className="w-3.5 h-3.5 text-sky-400" />
+            <span>Project Exchange Bundle (.json)</span>
+          </h4>
+          <p className="text-xs text-muted leading-relaxed">
+            Export the entire multi-sheet CAD project including device placements, cable routes,
+            engineering notes, and metadata to share with team members.
+          </p>
+
+          {importError && (
+            <Alert status="danger" className="text-xs">
+              <Alert.Indicator />
+              <Alert.Content>
+                <Alert.Title className="text-xs">Import Failed</Alert.Title>
+                <Alert.Description className="text-xs">{importError}</Alert.Description>
+              </Alert.Content>
+            </Alert>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button size="sm" variant="primary" onPress={handleExportJson} className="gap-1.5">
+              <Download className="w-3.5 h-3.5" />
+              <span>Download Project JSON</span>
+            </Button>
+
+            <Button size="sm" variant="secondary" onPress={handleCopyJson} className="gap-1.5">
+              {copiedJson ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Copied to Clipboard</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy Project JSON</span>
+                </>
+              )}
+            </Button>
+
+            <Button
+              size="sm"
+              variant="outline"
+              onPress={() => fileInputRef.current?.click()}
+              className="gap-1.5"
+            >
+              <Upload className="w-3.5 h-3.5 text-teal-400" />
+              <span>Import Project File</span>
+            </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json"
+              onChange={handleFileImport}
+              className="hidden"
+            />
+          </div>
+        </div>
+
+        <Separator />
+
+        {/* Section 2: Certified Engineering Sign-off Stamp */}
+        <div className="space-y-3">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-muted flex items-center gap-2">
+            <Award className="w-3.5 h-3.5 text-amber-400" />
+            <span>Certified Engineering Submittal Stamp</span>
+          </h4>
+
+          <Card
+            variant="secondary"
+            className="bg-background/80 p-4 rounded-xl border border-border flex-col md:flex-row items-center justify-between gap-4 shadow-none"
+          >
+            <div className="space-y-2 flex-1 min-w-0">
+              <span className="text-xs font-semibold text-foreground block">
+                AVIXA CTS-D Professional Review Status
+              </span>
+              <p className="text-[11px] text-muted leading-relaxed">
+                Digitally seal this wiring schematic and signal flow diagram for client submittal,
+                conduit raceway verification, and field installation.
+              </p>
+
+              <div className="flex items-center gap-2 pt-1">
+                <Label className="text-[11px] text-muted shrink-0">Signee:</Label>
+                <Input
+                  type="text"
+                  value={engineerSignee}
+                  onChange={(e) => setEngineerSignee(e.target.value)}
+                  className="h-7 px-2.5 text-xs max-w-xs"
+                />
+              </div>
+            </div>
+
+            <Button
+              variant="ghost"
+              onPress={() => setStampSigned(!stampSigned)}
+              className={`h-auto py-3 px-4 rounded-xl border-2 border-dashed flex flex-col items-center justify-center text-center transition-all w-52 shrink-0 ${
+                stampSigned
+                  ? 'border-emerald-500 bg-emerald-950/25 text-emerald-400 hover:bg-emerald-950/35'
+                  : 'border-border hover:border-muted bg-surface text-muted'
+              }`}
+            >
+              <Award
+                className={`w-6 h-6 mb-1 ${stampSigned ? 'text-emerald-400' : 'text-muted'}`}
+              />
+              <span className="text-xs font-bold uppercase tracking-wider">
+                {stampSigned ? 'APPROVED FOR INSTALL' : 'CLICK TO SEAL'}
+              </span>
+              <span className="text-[9px] font-mono mt-0.5 opacity-85">
+                {stampSigned ? `${engineerSignee} · ${metadata.date}` : 'AVIXA / CTS-D Standard'}
+              </span>
+            </Button>
+          </Card>
+        </div>
+
+        <Separator />
+
+        {/* Section 3: Review Annotations List */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-muted flex items-center gap-2">
+              <MessageSquare className="w-3.5 h-3.5 text-sky-400" />
+              <span>Design Review Comments ({allAnnotations.length})</span>
+            </h4>
+          </div>
+
+          {allAnnotations.length === 0 ? (
+            <p className="text-xs text-muted italic">
+              No review comments placed on the schematic canvas yet. Use the Note (C) tool in the
+              toolbar to add markup pins.
+            </p>
+          ) : (
+            <div className="space-y-2 max-h-48 overflow-y-auto">
+              {allAnnotations.map((pin) => (
+                <Card
+                  key={pin.id}
+                  variant="secondary"
+                  className="bg-background/80 p-3 rounded-lg border border-border flex-row items-center justify-between gap-3 text-xs shadow-none"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center flex-wrap gap-2 mb-0.5">
+                      <span className="font-semibold text-foreground">{pin.author}</span>
+                      <Chip size="sm" variant="soft" className="text-[10px] font-mono h-5 px-1.5">
+                        {pin.sheetNumber} - {pin.sheetName}
+                      </Chip>
+                      <span className="text-[10px] text-muted font-mono">{pin.createdAt}</span>
+                    </div>
+                    <p className="text-[11px] text-foreground/85">{pin.comment}</p>
+                  </div>
+
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => onResolveAnnotation(pin.id)}
+                    className="h-7 px-2.5 text-[11px] hover:bg-emerald-600 hover:text-white gap-1 shrink-0"
+                  >
+                    <CheckCircle2 className="w-3 h-3" />
+                    <span>Resolve</span>
+                  </Button>
+                </Card>
+              ))}
+            </div>
+          )}
         </div>
       </div>
-    </div>
+    </AppModal>
   );
 };

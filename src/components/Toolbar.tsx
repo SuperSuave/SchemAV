@@ -17,10 +17,15 @@ import {
   Grid,
   LayoutGrid,
   Trash2,
-  RotateCcw,
 } from 'lucide-react';
+import {
+  Button,
+  Separator,
+  ToggleButton,
+  ToggleButtonGroup,
+} from '@heroui/react';
 import { CABLE_COLOR_STANDARDS } from '../data/defaultComponents';
-import { CableColorStandard } from '../types/cad';
+import { AppSelect } from './ui/HeroHelpers';
 
 export type ToolMode = 'select' | 'wire' | 'tracer' | 'annotate' | 'pan';
 
@@ -62,152 +67,151 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onToggleSnapToGrid,
   selectedElementCount,
   onDeleteSelected,
-  onClearSheet,
   onAutoSpaceLayout,
 }) => {
+  const colorStandardOptions = CABLE_COLOR_STANDARDS.map((std) => ({
+    value: std.id,
+    label: std.name,
+  }));
+
   return (
-    <aside className="h-11 bg-slate-900/95 border-b border-slate-800 px-3 flex items-center justify-between text-xs text-slate-300 z-20 shrink-0 select-none">
-      {/* Left: Primary CAD Tools */}
-      <div className="flex items-center gap-1">
-        <div className="flex items-center bg-slate-950 p-0.5 rounded border border-slate-800">
-          <button
-            onClick={() => onSelectTool('select')}
-            title="Select & Move Devices (V)"
-            className={`p-1.5 rounded transition-colors flex items-center gap-1 ${
-              currentTool === 'select'
-                ? 'bg-sky-500/20 text-sky-400 font-medium'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
+    <aside className="h-11 bg-surface/95 border-b border-border px-3 flex items-center justify-between gap-2 text-xs text-foreground z-20 shrink-0 select-none">
+      {/* Left: Primary CAD Tools, Routing Style & Color Standard */}
+      <div className="flex items-center gap-2 min-w-0">
+        <ToggleButtonGroup
+          aria-label="CAD Drawing Tool"
+          selectionMode="single"
+          disallowEmptySelection
+          size="sm"
+          selectedKeys={new Set([currentTool])}
+          onSelectionChange={(keys) => {
+            const first = Array.from(keys)[0];
+            if (first) onSelectTool(first as ToolMode);
+          }}
+          className="bg-background p-0.5 rounded-lg border border-border"
+        >
+          <ToggleButton
+            id="select"
+            aria-label="Select and Move Devices (V)"
+            className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-accent/20 data-[selected]:text-sky-300"
           >
             <MousePointer className="w-3.5 h-3.5" />
-            <span className="hidden md:inline text-[11px]">Select</span>
-          </button>
+            <span className="hidden md:inline">Select</span>
+          </ToggleButton>
 
-          <button
-            onClick={() => onSelectTool('wire')}
-            title="Cable Wiring Tool (W)"
-            className={`p-1.5 rounded transition-colors flex items-center gap-1 ${
-              currentTool === 'wire'
-                ? 'bg-sky-500/20 text-sky-400 font-medium'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
+          <ToggleButton
+            id="wire"
+            aria-label="Cable Wiring Tool (W)"
+            className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-accent/20 data-[selected]:text-sky-300"
           >
             <GitCommit className="w-3.5 h-3.5" />
-            <span className="hidden md:inline text-[11px]">Wire</span>
-          </button>
+            <span className="hidden md:inline">Wire</span>
+          </ToggleButton>
 
-          <button
-            onClick={() => onSelectTool('tracer')}
-            title="Live Signal Path Tracer (T)"
-            className={`p-1.5 rounded transition-colors flex items-center gap-1 ${
-              currentTool === 'tracer'
-                ? 'bg-emerald-500/20 text-emerald-400 font-medium'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
+          <ToggleButton
+            id="tracer"
+            aria-label="Live Signal Path Tracer (T)"
+            className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-emerald-500/20 data-[selected]:text-emerald-300"
           >
             <Activity className="w-3.5 h-3.5" />
-            <span className="hidden md:inline text-[11px]">Trace Path</span>
-          </button>
+            <span className="hidden md:inline">Trace Path</span>
+          </ToggleButton>
 
-          <button
-            onClick={() => onSelectTool('annotate')}
-            title="Add Engineering Review Note (C)"
-            className={`p-1.5 rounded transition-colors flex items-center gap-1 ${
-              currentTool === 'annotate'
-                ? 'bg-amber-500/20 text-amber-400 font-medium'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
+          <ToggleButton
+            id="annotate"
+            aria-label="Add Engineering Review Note (C)"
+            className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-amber-500/20 data-[selected]:text-amber-300"
           >
             <MessageSquarePlus className="w-3.5 h-3.5" />
-            <span className="hidden md:inline text-[11px]">Note</span>
-          </button>
+            <span className="hidden md:inline">Note</span>
+          </ToggleButton>
 
-          <button
-            onClick={() => onSelectTool('pan')}
-            title="Pan Viewport (Space + Drag)"
-            className={`p-1.5 rounded transition-colors flex items-center gap-1 ${
-              currentTool === 'pan'
-                ? 'bg-sky-500/20 text-sky-400 font-medium'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
+          <ToggleButton
+            id="pan"
+            aria-label="Pan Viewport (Space + Drag)"
+            className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-accent/20 data-[selected]:text-sky-300"
           >
             <Hand className="w-3.5 h-3.5" />
-            <span className="hidden md:inline text-[11px]">Pan</span>
-          </button>
-        </div>
+            <span className="hidden md:inline">Pan</span>
+          </ToggleButton>
+        </ToggleButtonGroup>
+
+        <Separator orientation="vertical" className="hidden lg:block h-5" />
 
         {/* Cable Routing Style */}
-        <div className="hidden lg:flex items-center gap-1 ml-2 pl-2 border-l border-slate-800">
-          <span className="text-[11px] text-slate-400 mr-1">Routing:</span>
-          <div className="flex bg-slate-950 p-0.5 rounded border border-slate-800">
-            <button
-              onClick={() => onChangeRoutingStyle('orthogonal')}
-              className={`p-1 rounded text-[11px] px-2 transition-colors flex items-center gap-1 ${
-                routingStyle === 'orthogonal'
-                  ? 'bg-slate-800 text-sky-400 font-medium'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-              title="Manhattan Orthogonal (90-degree right angles)"
+        <div className="hidden lg:flex items-center gap-1.5">
+          <span className="text-[11px] text-muted whitespace-nowrap">Routing:</span>
+          <ToggleButtonGroup
+            aria-label="Cable Routing Style"
+            selectionMode="single"
+            disallowEmptySelection
+            size="sm"
+            selectedKeys={new Set([routingStyle])}
+            onSelectionChange={(keys) => {
+              const first = Array.from(keys)[0];
+              if (first) {
+                onChangeRoutingStyle(first as 'orthogonal' | 'curved' | 'direct' | 'wireless');
+              }
+            }}
+            className="bg-background p-0.5 rounded-lg border border-border"
+          >
+            <ToggleButton
+              id="orthogonal"
+              aria-label="Manhattan Orthogonal (90-degree right angles)"
+              className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-surface-tertiary data-[selected]:text-sky-300"
             >
               <CornerDownRight className="w-3 h-3" />
               <span>Orthogonal</span>
-            </button>
-            <button
-              onClick={() => onChangeRoutingStyle('curved')}
-              className={`p-1 rounded text-[11px] px-2 transition-colors flex items-center gap-1 ${
-                routingStyle === 'curved'
-                  ? 'bg-slate-800 text-sky-400 font-medium'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-              title="Curved Bezier Cables"
+            </ToggleButton>
+            <ToggleButton
+              id="curved"
+              aria-label="Curved Bezier Cables"
+              className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-surface-tertiary data-[selected]:text-sky-300"
             >
               <Spline className="w-3 h-3" />
               <span>Curved</span>
-            </button>
-            <button
-              onClick={() => onChangeRoutingStyle('wireless')}
-              className={`p-1 rounded text-[11px] px-2 transition-colors flex items-center gap-1 ${
-                routingStyle === 'wireless'
-                  ? 'bg-slate-800 text-sky-400 font-medium'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-              title="Wireless / Signal Reference Arrow Pills"
+            </ToggleButton>
+            <ToggleButton
+              id="wireless"
+              aria-label="Wireless Signal Reference Arrow Tags"
+              className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-surface-tertiary data-[selected]:text-sky-300"
             >
               <Radio className="w-3 h-3" />
               <span>Wireless</span>
-            </button>
-          </div>
+            </ToggleButton>
+          </ToggleButtonGroup>
         </div>
 
-        {/* Cable Standards Preset */}
-        <div className="hidden xl:flex items-center gap-1.5 ml-2 pl-2 border-l border-slate-800">
-          <Palette className="w-3.5 h-3.5 text-slate-400" />
-          <span className="text-[11px] text-slate-400">Color Standard:</span>
-          <select
-            value={selectedColorStandardId}
-            onChange={(e) => onChangeColorStandard(e.target.value)}
-            className="bg-slate-950 text-slate-300 text-[11px] border border-slate-800 rounded px-2 py-0.5 focus:outline-hidden focus:border-sky-500"
-          >
-            {CABLE_COLOR_STANDARDS.map((std) => (
-              <option key={std.id} value={std.id}>
-                {std.name}
-              </option>
-            ))}
-          </select>
+        <Separator orientation="vertical" className="hidden xl:block h-5" />
+
+        {/* Cable Color Standards Preset */}
+        <div className="hidden xl:flex items-center gap-1.5">
+          <Palette className="w-3.5 h-3.5 text-muted shrink-0" />
+          <span className="text-[11px] text-muted whitespace-nowrap">Color Standard:</span>
+          <div className="w-52">
+            <AppSelect
+              ariaLabel="Cable Color Standard"
+              value={selectedColorStandardId}
+              onChange={onChangeColorStandard}
+              options={colorStandardOptions}
+              size="xs"
+            />
+          </div>
         </div>
       </div>
 
-      {/* Right: Simulation, Zoom & Controls */}
-      <div className="flex items-center gap-2">
-        {/* Live Signal Flow Simulation Button */}
-        <button
-          onClick={onToggleSignalSimulation}
-          className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium transition-colors border ${
+      {/* Right: Simulation, Grid Snap, Auto-Space, Zoom & Delete */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <ToggleButton
+          size="sm"
+          isSelected={isSimulatingSignal}
+          onChange={onToggleSignalSimulation}
+          aria-label="Simulate Real-Time Signal Flow Waves"
+          className={`h-7 px-2.5 text-[11px] font-medium rounded-lg border whitespace-nowrap gap-1.5 ${
             isSimulatingSignal
-              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-xs animate-pulse'
-              : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200 hover:bg-slate-800'
+              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 animate-pulse'
+              : 'bg-background text-muted border-border hover:text-foreground'
           }`}
-          title="Simulate Real-Time Signal Flow Waves & Test Tones"
         >
           {isSimulatingSignal ? (
             <>
@@ -216,75 +220,89 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             </>
           ) : (
             <>
-              <Play className="w-3 h-3 fill-slate-400 text-slate-400" />
+              <Play className="w-3 h-3 fill-current" />
               <span>Simulate Flow</span>
             </>
           )}
-        </button>
+        </ToggleButton>
 
-        {/* Snap to grid */}
-        <button
-          onClick={onToggleSnapToGrid}
-          className={`p-1.5 rounded border transition-colors ${
+        <ToggleButton
+          isIconOnly
+          size="sm"
+          isSelected={snapToGrid}
+          onChange={onToggleSnapToGrid}
+          aria-label="Toggle Grid Snapping (20px)"
+          className={`h-7 w-7 min-w-7 rounded-lg border ${
             snapToGrid
-              ? 'bg-sky-500/20 border-sky-500/40 text-sky-400'
-              : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+              ? 'bg-accent/20 border-accent/40 text-sky-300'
+              : 'bg-background border-border text-muted hover:text-foreground'
           }`}
-          title="Toggle Grid Snapping (20px)"
         >
           <Grid className="w-3.5 h-3.5" />
-        </button>
+        </ToggleButton>
 
-        {/* Auto-Space Layout to CAD standards */}
         {onAutoSpaceLayout && (
-          <button
-            onClick={onAutoSpaceLayout}
-            className="p-1.5 rounded border border-slate-800 bg-slate-950 text-slate-400 hover:text-sky-400 hover:bg-slate-800 transition-colors flex items-center gap-1"
-            title="Auto-Space Layout: Enforce 20px vertical space minimum and cable-lane-aware horizontal raceways"
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={onAutoSpaceLayout}
+            aria-label="Auto-Space Layout to CAD standards"
+            className="h-7 px-2 text-[11px] rounded-lg border border-border bg-background hover:bg-surface-tertiary text-muted hover:text-sky-300 gap-1 whitespace-nowrap"
           >
             <LayoutGrid className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline text-[11px]">Auto-Space</span>
-          </button>
+            <span className="hidden xl:inline">Auto-Space</span>
+          </Button>
         )}
 
         {/* Zoom Controls */}
-        <div className="flex items-center bg-slate-950 rounded border border-slate-800 p-0.5">
-          <button
-            onClick={onZoomOut}
-            className="p-1 text-slate-400 hover:text-slate-200 rounded"
-            title="Zoom Out"
+        <div className="flex items-center bg-background rounded-lg border border-border p-0.5">
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            onPress={onZoomOut}
+            aria-label="Zoom Out"
+            className="h-6 w-6 min-w-6 rounded-md text-muted hover:text-foreground"
           >
             <Minus className="w-3 h-3" />
-          </button>
-          <span className="px-2 text-[11px] font-mono tabular-nums text-slate-300 w-12 text-center">
+          </Button>
+          <span className="px-1.5 text-[11px] font-mono tabular-nums text-foreground/90 w-11 text-center select-none">
             {Math.round(zoom * 100)}%
           </span>
-          <button
-            onClick={onZoomIn}
-            className="p-1 text-slate-400 hover:text-slate-200 rounded"
-            title="Zoom In"
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            onPress={onZoomIn}
+            aria-label="Zoom In"
+            className="h-6 w-6 min-w-6 rounded-md text-muted hover:text-foreground"
           >
             <Plus className="w-3 h-3" />
-          </button>
-          <button
-            onClick={onZoomReset}
-            className="p-1 text-slate-400 hover:text-slate-200 rounded border-l border-slate-800 ml-0.5"
-            title="Reset Zoom to 100%"
+          </Button>
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            onPress={onZoomReset}
+            aria-label="Reset Zoom to 100%"
+            className="h-6 w-6 min-w-6 rounded-md text-muted hover:text-foreground border-l border-border ml-0.5 pl-0.5"
           >
             <Maximize2 className="w-3 h-3" />
-          </button>
+          </Button>
         </div>
 
         {/* Delete selection */}
         {selectedElementCount > 0 && (
-          <button
-            onClick={onDeleteSelected}
-            className="flex items-center gap-1 px-2 py-1 rounded bg-rose-500/15 border border-rose-500/30 text-rose-300 hover:bg-rose-500/25 transition-colors text-[11px]"
-            title="Delete Selected Device or Cable (Del/Backspace)"
+          <Button
+            size="sm"
+            variant="danger-soft"
+            onPress={onDeleteSelected}
+            aria-label="Delete Selected Device or Cable"
+            className="h-7 px-2 text-[11px] rounded-lg border border-rose-500/30 gap-1 whitespace-nowrap"
           >
             <Trash2 className="w-3 h-3" />
             <span>Delete</span>
-          </button>
+          </Button>
         )}
       </div>
     </aside>
