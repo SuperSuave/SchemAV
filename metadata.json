@@ -1,0 +1,6 @@
+{
+  "name": "SchemAV - Audiovisual Wiring Diagram & Signal Flow CAD",
+  "description": "Desktop-grade Audiovisual wiring diagram software with real-time drag-and-drop schematic canvas, automatic signal flow validation, custom cable color-coding, multi-page project templates, and professional PDF export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
