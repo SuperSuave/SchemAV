@@ -6,7 +6,9 @@ import {
   PlacedDevice,
   EuroblockDisplayMode,
   CanvasSymbol,
+  LocationGroup,
 } from '../types/cad';
+import { LOCATION_ZONE_DEFAULT_COLOR } from './locationGroups';
 import {
   resolveSymbolWorldPosition,
   supportsLeaderLine,
@@ -35,6 +37,7 @@ import {
   getShortConnectorTag,
   isNoConnectPin,
 } from './euroblock';
+import { getPortSideOnDevice } from './portUtils';
 import { DEFAULT_DEVICE_TEMPLATES } from '../data/defaultComponents';
 import {
   PdfCustomUnit,
@@ -632,12 +635,11 @@ export function createProjectPdfDocument(
       const devX = Math.round(dev.x / 20) * 20;
       const devY = Math.round(dev.y / 20) * 20;
 
-      if (isOutput) {
+      const findRight = (): Point | null => {
         const match = layout.outputPositions.find((p) => p.port.id === portId);
-        if (match) {
-          return { x: devX + layout.deviceWidth + match.outsetX, y: devY + match.y };
-        }
-      } else {
+        return match ? { x: devX + layout.deviceWidth + match.outsetX, y: devY + match.y } : null;
+      };
+      const findLeft = (): Point | null => {
         if (layout.powerPortPosition && layout.powerPortPosition.port.id === portId) {
           return {
             x: devX - layout.powerPortPosition.outsetX,
@@ -645,10 +647,11 @@ export function createProjectPdfDocument(
           };
         }
         const match = layout.signalInputPositions.find((p) => p.port.id === portId);
-        if (match) {
-          return { x: devX - match.outsetX, y: devY + match.y };
-        }
-      }
+        return match ? { x: devX - match.outsetX, y: devY + match.y } : null;
+      };
+
+      const resolved = isOutput ? findRight() ?? findLeft() : findLeft() ?? findRight();
+      if (resolved) return resolved;
 
       // Graceful fallback for any legacy/mismatched port side
       return resolvePortPoint(
@@ -658,6 +661,11 @@ export function createProjectPdfDocument(
         sheetWiredMap.get(dev.id),
         euroblockMode
       ).point;
+    };
+
+    const getSheetPortSide = (deviceId: string, portId: string): 'left' | 'right' | null => {
+      const dev = sheet.devices.find((d) => d.id === deviceId);
+      return getPortSideOnDevice(dev, portId);
     };
 
     // Build obstacle boxes for shared 2-pass smart routing (exact device physical boundaries)
@@ -679,7 +687,8 @@ export function createProjectPdfDocument(
     const { cableRouteMap, allVerticalSegments } = computeSheetCableRoutes(
       sheet.cables,
       obstacles,
-      getSheetPortCoordinates
+      getSheetPortCoordinates,
+      getSheetPortSide
     );
 
     // Precompute sampled polylines for curved cables & symbol projection
@@ -718,7 +727,9 @@ export function createProjectPdfDocument(
       if (y > maxY) maxY = y;
     };
 
-    if (sheet.devices.length > 0) {
+    const sheetLocationGroups = sheet.locationGroups || [];
+
+    if (sheet.devices.length > 0 || sheetLocationGroups.length > 0) {
       sheet.devices.forEach((d) => {
         const layout = getDeviceLayout(d, {
           wiredPortIds: sheetWiredMap.get(d.id),
@@ -728,6 +739,12 @@ export function createProjectPdfDocument(
         const devY = Math.round(d.y / 20) * 20;
         expandBounds(devX - layout.maxLeftOutset, devY);
         expandBounds(devX + layout.deviceWidth + layout.maxRightOutset, devY + layout.totalHeight);
+      });
+
+      // Include AVIXA Location Boundary Zones (including top-left header tab clearance)
+      sheetLocationGroups.forEach((z) => {
+        expandBounds(z.x, Math.max(0, z.y - 24));
+        expandBounds(z.x + z.width, z.y + z.height);
       });
 
       // Include all routed cable paths, jump-arc headroom, and badge extents
@@ -743,7 +760,9 @@ export function createProjectPdfDocument(
             cable,
             route.p1,
             route.p2,
-            route.pathResult.midPoint
+            route.pathResult.midPoint,
+            route.fromDirection,
+            route.toDirection
           );
           badges.forEach((b) => {
             const extraRight =
@@ -793,6 +812,96 @@ export function createProjectPdfDocument(
     const toMmX = (canvasX: number) => originX + (canvasX - minX + padding) * scale;
     const toMmY = (canvasY: number) => originY + (canvasY - minY + padding) * scale;
 
+    // 0. LAYER 0: AVIXA LOCATION BOUNDARY ZONES (drawn behind cables and devices)
+    if (sheetLocationGroups.length > 0) {
+      const sortedZones = [...sheetLocationGroups].sort(
+        (a, b) => b.width * b.height - a.width * a.height
+      );
+
+      const getDashMm = (style: LocationGroup['borderStyle']): number[] => {
+        const unit = Math.max(0.8, Math.min(2.6, 8 * scale));
+        switch (style) {
+          case 'solid':
+            return [];
+          case 'dotted':
+            return [unit * 0.35, unit * 0.6];
+          case 'dash-dot':
+            return [unit * 1.4, unit * 0.55, unit * 0.35, unit * 0.55];
+          case 'dashed':
+          default:
+            return [unit * 1.15, unit * 0.7];
+        }
+      };
+
+      sortedZones.forEach((zone) => {
+        const zx = toMmX(zone.x);
+        const zy = toMmY(zone.y);
+        const zw = zone.width * scale;
+        const zh = zone.height * scale;
+        const cornerR = Math.max(0.7, Math.min(2.0, 6 * scale));
+        const rgb = parseHexColor(zone.color || LOCATION_ZONE_DEFAULT_COLOR);
+
+        // Subtle architectural print fill tint (mixed 95% white so it prints clean on white paper)
+        if (zone.showFill !== false) {
+          const tintR = Math.round(255 - (255 - rgb[0]) * 0.06);
+          const tintG = Math.round(255 - (255 - rgb[1]) * 0.06);
+          const tintB = Math.round(255 - (255 - rgb[2]) * 0.06);
+          doc.setFillColor(tintR, tintG, tintB);
+          doc.roundedRect(zx, zy, zw, zh, cornerR, cornerR, 'F');
+        }
+
+        // Vector dashed/dotted/solid perimeter stroke
+        const dashPattern = getDashMm(zone.borderStyle);
+        doc.setLineDashPattern(dashPattern, 0);
+        doc.setDrawColor(rgb[0], rgb[1], rgb[2]);
+        doc.setLineWidth(Math.max(0.24, Math.min(0.65, 1.4 * scale)));
+        doc.roundedRect(zx, zy, zw, zh, cornerR, cornerR, 'S');
+        doc.setLineDashPattern([], 0);
+
+        // Solid architectural corner ticks
+        const tick = Math.max(1.2, Math.min(3.5, 12 * scale));
+        doc.setLineWidth(Math.max(0.32, Math.min(0.75, 1.8 * scale)));
+        // Top-left
+        doc.line(zx, zy + tick, zx, zy);
+        doc.line(zx, zy, zx + tick, zy);
+        // Top-right
+        doc.line(zx + zw - tick, zy, zx + zw, zy);
+        doc.line(zx + zw, zy, zx + zw, zy + tick);
+        // Bottom-left
+        doc.line(zx, zy + zh - tick, zx, zy + zh);
+        doc.line(zx, zy + zh, zx + tick, zy + zh);
+        // Bottom-right
+        doc.line(zx + zw - tick, zy + zh, zx + zw, zy + zh);
+        doc.line(zx + zw, zy + zh - tick, zx + zw, zy + zh);
+
+        // Top-left architectural header tab
+        const tabFontPt = Math.max(4.8, Math.min(8.5, 6.2 * k));
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(tabFontPt);
+        const tabLabel = zone.subtitle
+          ? `${zone.name.toUpperCase()}  |  ${zone.subtitle}`
+          : zone.name.toUpperCase();
+        const padX = Math.max(1.4, 2.2 * strokeK);
+        const tabH = Math.max(3.2, Math.min(6.2, 22 * scale));
+        const textW = doc.getTextWidth(tabLabel);
+        const tabW = Math.min(zw - Math.max(2, 16 * scale), textW + padX * 2);
+        const tabX = zx + Math.max(1.8, 12 * scale);
+        const tabY = zy - tabH / 2;
+
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(rgb[0], rgb[1], rgb[2]);
+        doc.setLineWidth(Math.max(0.24, Math.min(0.55, 1.2 * scale)));
+        doc.roundedRect(tabX, tabY, Math.max(tabW, 8), tabH, 0.7, 0.7, 'FD');
+
+        doc.setTextColor(30, 41, 59);
+        doc.text(tabLabel, tabX + padX, tabY + tabH * 0.67, {
+          maxWidth: Math.max(4, tabW - padX * 2),
+        });
+      });
+
+      doc.setLineDashPattern([], 0);
+    }
+
     // A. LAYER 1: DRAW ALL CABLE WIRES FIRST (under devices and under all cable ID labels)
     doc.setLineCap('round');
     doc.setLineJoin('round');
@@ -822,8 +931,10 @@ export function createProjectPdfDocument(
 
       if (style === 'wireless') {
         // Exact 20px wire stubs entering ports (matching Canvas.tsx)
-        doc.line(toMmX(p1.x), toMmY(p1.y), toMmX(p1.x + 20), toMmY(p1.y));
-        doc.line(toMmX(p2.x - 20), toMmY(p2.y), toMmX(p2.x), toMmY(p2.y));
+        const p1StubX = route.fromDirection === 'right' ? p1.x + 20 : p1.x - 20;
+        const p2StubX = route.toDirection === 'left' ? p2.x - 20 : p2.x + 20;
+        doc.line(toMmX(p1.x), toMmY(p1.y), toMmX(p1StubX), toMmY(p1.y));
+        doc.line(toMmX(p2StubX), toMmY(p2.y), toMmX(p2.x), toMmY(p2.y));
         return;
       }
 
@@ -1151,7 +1262,9 @@ export function createProjectPdfDocument(
         cable,
         route.p1,
         route.p2,
-        route.pathResult.midPoint
+        route.pathResult.midPoint,
+        route.fromDirection,
+        route.toDirection
       );
       badges.forEach((placement) => {
         drawCanvasCableBadge(placement, rgb, toMmX, toMmY, scale);

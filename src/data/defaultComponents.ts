@@ -184,14 +184,14 @@ export const DEFAULT_DEVICE_TEMPLATES: DeviceTemplate[] = [
     powerConsumptionWatts: 45,
     notes: 'Conference Table BYOD Interface with 65W USB-C charging, HDMI, and USB passthrough.',
     inputs: [
-      { id: 'in-usbc', name: 'LAPTOP USB-C', direction: 'input', signalCategory: 'usb', connectorType: 'USB-C', description: 'Alt-Mode Video & 65W PD' },
+      { id: 'in-usbc', name: 'LAPTOP USB-C', direction: 'bidirectional', signalCategory: 'usb', connectorType: 'USB-C', description: 'Alt-Mode Video, USB Data & 65W PD' },
       { id: 'in-hdmi', name: 'LAPTOP HDMI', direction: 'input', signalCategory: 'video', connectorType: 'HDMI' },
       { id: 'in-ac-pwr', name: '24V DC IN', direction: 'input', signalCategory: 'power', connectorType: 'DC-Barrel', voltageOrLevel: 'low-voltage' },
     ],
     outputs: [
       { id: 'out-hdmi', name: 'HDMI OUT', direction: 'output', signalCategory: 'video', connectorType: 'HDMI' },
-      { id: 'out-usb-b', name: 'USB HOST (Cam/Mic)', direction: 'output', signalCategory: 'usb', connectorType: 'USB-B' },
-      { id: 'out-lan', name: 'LAN PASS', direction: 'output', signalCategory: 'network', connectorType: 'RJ45' },
+      { id: 'out-usb-b', name: 'USB HOST (Cam/Mic)', direction: 'bidirectional', signalCategory: 'usb', connectorType: 'USB-B' },
+      { id: 'out-lan', name: 'LAN PASS', direction: 'bidirectional', signalCategory: 'network', connectorType: 'RJ45' },
     ],
   },
 
@@ -393,14 +393,14 @@ export const DEFAULT_DEVICE_TEMPLATES: DeviceTemplate[] = [
     notes: 'Certified Microsoft Teams Rooms / Zoom Rooms Windows IoT Compute Appliance.',
     inputs: [
       { id: 'in-content-hdmi', name: 'HDMI INGEST', direction: 'input', signalCategory: 'video', connectorType: 'HDMI', description: 'Table Content Share' },
-      { id: 'in-usb-av', name: 'USB-C AV IN', direction: 'input', signalCategory: 'usb', connectorType: 'USB-C', description: 'Camera & DSP Audio Bridge' },
-      { id: 'in-lan', name: 'LAN (Corp Net)', direction: 'input', signalCategory: 'network', connectorType: 'RJ45' },
+      { id: 'in-usb-av', name: 'USB-C AV I/O', direction: 'bidirectional', signalCategory: 'usb', connectorType: 'USB-C', description: 'Bidirectional Camera & DSP Audio Bridge' },
+      { id: 'in-lan', name: 'LAN (Corp Net)', direction: 'bidirectional', signalCategory: 'network', connectorType: 'RJ45' },
       { id: 'in-dc-pwr', name: '19V DC IN', direction: 'input', signalCategory: 'power', connectorType: 'DC-Barrel', voltageOrLevel: 'low-voltage' },
     ],
     outputs: [
       { id: 'out-disp-1', name: 'DISPLAY 1 OUT', direction: 'output', signalCategory: 'video', connectorType: 'HDMI' },
       { id: 'out-disp-2', name: 'DISPLAY 2 OUT', direction: 'output', signalCategory: 'video', connectorType: 'HDMI' },
-      { id: 'out-touch-usb', name: 'TOUCH USB', direction: 'output', signalCategory: 'usb', connectorType: 'USB-A' },
+      { id: 'out-touch-usb', name: 'TOUCH USB', direction: 'bidirectional', signalCategory: 'usb', connectorType: 'USB-A' },
     ],
   },
 
@@ -737,15 +737,15 @@ export const DEFAULT_DEVICE_TEMPLATES: DeviceTemplate[] = [
     powerConsumptionWatts: 90,
     notes: 'Intel Core i5-12500T business conference PC with dual DisplayPort and single HDMI output.',
     inputs: [
-      { id: 'in-lan', name: 'LAN (RJ45)', direction: 'input', signalCategory: 'network', connectorType: 'RJ45' },
-      { id: 'in-usb-touch', name: 'USB Touch In', direction: 'input', signalCategory: 'usb', connectorType: 'USB-A' },
+      { id: 'in-lan', name: 'LAN (RJ45)', direction: 'bidirectional', signalCategory: 'network', connectorType: 'RJ45' },
+      { id: 'in-usb-touch', name: 'USB Touch / Periph', direction: 'bidirectional', signalCategory: 'usb', connectorType: 'USB-A' },
       { id: 'in-dc-pwr', name: '19.5V DC IN', direction: 'input', signalCategory: 'power', connectorType: 'DC-Barrel', voltageOrLevel: 'low-voltage' },
     ],
     outputs: [
       { id: 'out-hdmi', name: 'HDMI OUT', direction: 'output', signalCategory: 'video', connectorType: 'HDMI' },
       { id: 'out-dp-1', name: 'DP OUT 1', direction: 'output', signalCategory: 'video', connectorType: 'DisplayPort' },
       { id: 'out-dp-2', name: 'DP OUT 2', direction: 'output', signalCategory: 'video', connectorType: 'DisplayPort' },
-      { id: 'out-usb-c', name: 'USB-C OUT', direction: 'output', signalCategory: 'usb', connectorType: 'USB-C' },
+      { id: 'out-usb-c', name: 'USB-C I/O', direction: 'bidirectional', signalCategory: 'usb', connectorType: 'USB-C', description: 'Bidirectional USB Data & DP Alt-Mode' },
     ],
   },
   {
@@ -766,7 +766,7 @@ export const DEFAULT_DEVICE_TEMPLATES: DeviceTemplate[] = [
     ],
     outputs: [
       { id: 'out-hdmi', name: 'HDMI OUT', direction: 'output', signalCategory: 'video', connectorType: 'HDMI' },
-      { id: 'out-usb', name: 'USB-C OUT (to PC)', direction: 'output', signalCategory: 'usb', connectorType: 'USB-C' },
+      { id: 'out-usb', name: 'USB-C (to PC)', direction: 'bidirectional', signalCategory: 'usb', connectorType: 'USB-C' },
     ],
   },
   {

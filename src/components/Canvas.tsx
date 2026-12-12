@@ -12,6 +12,7 @@ import {
   ProjectMetadata,
   EuroblockDisplayMode,
   WorkspaceMode,
+  LocationGroup,
 } from '../types/cad';
 import {
   CABLE_STATUS_META,
@@ -22,6 +23,20 @@ import { CrossSheetLinkModal } from './CrossSheetLinkModal';
 import { EuroblockPinoutEditor } from './EuroblockPinoutEditor';
 import { CableSymbolSvg } from './CableSymbolSvg';
 import { SymbolInspectorPanel } from './SymbolInspectorPanel';
+import { LocationZoneLayer, LocationZoneResizeHandle } from './LocationZoneLayer';
+import { LocationZoneInspectorPanel } from './LocationZoneInspectorPanel';
+import {
+  LOCATION_ZONE_MIN_HEIGHT,
+  LOCATION_ZONE_MIN_WIDTH,
+  computeBoundingRectForDevices,
+  createLocationGroup,
+  findBestEnclosingZone,
+  fitZoneToDevices,
+  getEnclosedDevices,
+  mergeLocationWithRackSuffix,
+  normalizeBaseLocation,
+  snapToCadGrid,
+} from '../utils/locationGroups';
 import { ToolMode } from './Toolbar';
 import {
   SYMBOL_PRESETS,
@@ -44,6 +59,15 @@ import {
   Point,
 } from '../utils/routing';
 import { validateCable, checkPortCompatibility, isPowerPort } from '../utils/validation';
+import {
+  getDeviceAllPorts,
+  getPortSideOnDevice,
+  isTargetPortCandidate,
+  resolveCableEndpoints,
+  setPortDirectionOnDevice,
+  movePortSideOnDevice,
+  isCableBidirectional,
+} from '../utils/portUtils';
 import {
   getDeviceLayout,
   constrainDevicePosition,
@@ -83,12 +107,15 @@ import {
   Ruler,
   Cable as CableIcon,
   Sparkles,
+  ArrowLeftRight,
   FolderGit2,
   SlidersHorizontal,
   Type,
   Compass,
   FileSymlink,
   Shapes,
+  BoxSelect,
+  MapPin,
 } from 'lucide-react';
 import {
   findConstantVoltageZones,
@@ -138,6 +165,8 @@ interface CanvasProps {
   cables: CableConnection[];
   annotations: AnnotationPin[];
   symbols?: CanvasSymbol[];
+  locationGroups?: LocationGroup[];
+  showLocationZones?: boolean;
   currentTool: ToolMode;
   onSelectTool?: (tool: ToolMode) => void;
   activeSymbolPreset?: SymbolPreset;
@@ -156,14 +185,22 @@ interface CanvasProps {
   onUpdateCables: (cables: CableConnection[]) => void;
   onUpdateAnnotations: (annotations: AnnotationPin[]) => void;
   onUpdateSymbols?: (symbols: CanvasSymbol[]) => void;
+  onUpdateLocationGroups?: (groups: LocationGroup[]) => void;
+  onGenerateLocationZones?: () => void;
+  onArrangeByLocation?: () => void;
   onPanChange: (pan: { x: number; y: number }) => void;
   onZoomChange?: (zoom: number, pan?: { x: number; y: number }) => void;
-  onSelectElement: (type: 'device' | 'cable' | 'symbol' | null, id: string | null, isMulti?: boolean) => void;
+  onSelectElement: (
+    type: 'device' | 'cable' | 'symbol' | 'location' | null,
+    id: string | null,
+    isMulti?: boolean
+  ) => void;
   selectedDeviceId: string | null;
   selectedDeviceIds?: Set<string>;
   onSelectMultipleDevices?: (ids: string[], isAppend?: boolean) => void;
   selectedCableId: string | null;
   selectedSymbolId?: string | null;
+  selectedLocationGroupId?: string | null;
   onAddDeviceFromTemplate: (template: DeviceTemplate, x: number, y: number) => void;
   sheets?: CanvasSheet[];
   currentSheetId?: string;
@@ -192,6 +229,8 @@ export const Canvas: React.FC<CanvasProps> = ({
   cables,
   annotations,
   symbols = [],
+  locationGroups = [],
+  showLocationZones = true,
   currentTool,
   onSelectTool,
   activeSymbolPreset = SYMBOL_PRESETS[0],
@@ -210,6 +249,9 @@ export const Canvas: React.FC<CanvasProps> = ({
   onUpdateCables,
   onUpdateAnnotations,
   onUpdateSymbols,
+  onUpdateLocationGroups,
+  onGenerateLocationZones,
+  onArrangeByLocation,
   onPanChange,
   onSelectElement,
   selectedDeviceId,
@@ -217,6 +259,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   onSelectMultipleDevices,
   selectedCableId,
   selectedSymbolId = null,
+  selectedLocationGroupId = null,
   onAddDeviceFromTemplate,
   sheets = [],
   currentSheetId = '',
@@ -233,6 +276,25 @@ export const Canvas: React.FC<CanvasProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
+
+  // Location Boundary Zone interactive states
+  const [draftZone, setDraftZone] = useState<{ start: Point; current: Point } | null>(null);
+  const [draggingZone, setDraggingZone] = useState<{
+    zoneId: string;
+    startCanvas: Point;
+    initialZone: LocationGroup;
+    moveMembers: boolean;
+    memberIds: Set<string>;
+    initialDevicePositions: Map<string, Point>;
+    initialCableWaypoints: Map<string, Point[]>;
+  } | null>(null);
+  const [resizingZone, setResizingZone] = useState<{
+    zoneId: string;
+    handle: LocationZoneResizeHandle;
+    startCanvas: Point;
+    initialZone: LocationGroup;
+  } | null>(null);
+  const [dropTargetZoneId, setDropTargetZoneId] = useState<string | null>(null);
 
   const getCommissionCableOverlay = (cable: CableConnection) => {
     const status = getCableCommissioningStatus(cable);
@@ -586,10 +648,9 @@ export const Canvas: React.FC<CanvasProps> = ({
     devices.forEach((dev) => {
       // Don't connect to same device ports
       if (dev.id === wiringStart.deviceId) return;
-      const candidatePorts = wiringStart.isOutput ? dev.inputs : dev.outputs;
-      candidatePorts.forEach((p) => {
-        if (checkPortCompatibility(wiringStart.port, p)) {
-          validSet.add(`${dev.id}:${p.id}`);
+      getDeviceAllPorts(dev).forEach(({ port }) => {
+        if (isTargetPortCandidate(wiringStart.port, port)) {
+          validSet.add(`${dev.id}:${port.id}`);
         }
       });
     });
@@ -650,7 +711,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   const getPortCoordinates = (
     deviceId: string,
     portId: string,
-    isOutput: boolean
+    isOutputHint?: boolean
   ): Point | null => {
     const dev = devices.find((d) => d.id === deviceId);
     if (!dev) return null;
@@ -659,14 +720,16 @@ export const Canvas: React.FC<CanvasProps> = ({
     const devX = Math.round(dev.x / 20) * 20;
     const devY = Math.round(dev.y / 20) * 20;
 
-    if (isOutput) {
+    const findRight = (): Point | null => {
       const match = layout.outputPositions.find((p) => p.port.id === portId);
       if (!match) return null;
       return {
         x: devX + layout.deviceWidth + match.outsetX,
         y: devY + match.y,
       };
-    } else {
+    };
+
+    const findLeft = (): Point | null => {
       if (layout.powerPortPosition && layout.powerPortPosition.port.id === portId) {
         return {
           x: devX - layout.powerPortPosition.outsetX,
@@ -679,7 +742,20 @@ export const Canvas: React.FC<CanvasProps> = ({
         x: devX - match.outsetX,
         y: devY + match.y,
       };
+    };
+
+    if (isOutputHint === true) {
+      return findRight() ?? findLeft();
     }
+    if (isOutputHint === false) {
+      return findLeft() ?? findRight();
+    }
+    return findRight() ?? findLeft();
+  };
+
+  const getPortSide = (deviceId: string, portId: string): 'left' | 'right' | null => {
+    const dev = devices.find((d) => d.id === deviceId);
+    return getPortSideOnDevice(dev, portId);
   };
 
   // Obstacle boxes for CAD smart routing (exact device physical boundaries)
@@ -710,9 +786,19 @@ export const Canvas: React.FC<CanvasProps> = ({
 
   // Capture-phase Pan interception: guarantees Pan tool, Option/Alt+drag, and middle-click
   // always pan anywhere over the canvas world without selecting, moving, or wiring items.
+  // Exception: Alt+dragging a Location Zone header/border moves just the frame without enclosed devices.
   const handleCanvasMouseDownCapture = (e: React.MouseEvent) => {
     const targetEl = e.target as HTMLElement | null;
     if (targetEl?.closest('[data-canvas-hud="true"], [role="dialog"]')) {
+      return;
+    }
+
+    if (
+      e.button === 0 &&
+      currentTool !== 'pan' &&
+      (e.altKey || isOptionHeld) &&
+      targetEl?.closest('[data-location-zone="true"]')
+    ) {
       return;
     }
 
@@ -724,7 +810,66 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
   };
 
-  // Handle Canvas Mouse Down (Panning, marquee selection, placing annotation)
+  // Start dragging a Location Zone (moves enclosed devices unless Alt/Option is held)
+  const handleStartDragLocationZone = (
+    e: React.PointerEvent | React.MouseEvent,
+    zone: LocationGroup
+  ) => {
+    if (isCommissionMode || zone.locked) return;
+    const coords = getCanvasCoords(e.clientX, e.clientY);
+    const moveMembers = !(e.altKey || isOptionHeld);
+    const enclosed = moveMembers
+      ? getEnclosedDevices(zone, devices, locationGroups, wiredPortMap, euroblockMode)
+      : [];
+    const memberIds = new Set(enclosed.map((d) => d.id));
+    const initialDevicePositions = new Map<string, Point>();
+    enclosed.forEach((d) => initialDevicePositions.set(d.id, { x: d.x, y: d.y }));
+
+    const initialCableWaypoints = new Map<string, Point[]>();
+    if (moveMembers && memberIds.size > 0) {
+      cables.forEach((c) => {
+        if (
+          c.waypoints &&
+          c.waypoints.length > 0 &&
+          memberIds.has(c.fromDeviceId) &&
+          memberIds.has(c.toDeviceId)
+        ) {
+          initialCableWaypoints.set(
+            c.id,
+            c.waypoints.map((pt) => ({ x: pt.x, y: pt.y }))
+          );
+        }
+      });
+    }
+
+    setDraggingZone({
+      zoneId: zone.id,
+      startCanvas: coords,
+      initialZone: { ...zone },
+      moveMembers,
+      memberIds,
+      initialDevicePositions,
+      initialCableWaypoints,
+    });
+  };
+
+  // Start resizing a Location Zone from one of its 8 handles
+  const handleStartResizeLocationZone = (
+    e: React.PointerEvent | React.MouseEvent,
+    zone: LocationGroup,
+    handle: LocationZoneResizeHandle
+  ) => {
+    if (isCommissionMode || zone.locked) return;
+    const coords = getCanvasCoords(e.clientX, e.clientY);
+    setResizingZone({
+      zoneId: zone.id,
+      handle,
+      startCanvas: coords,
+      initialZone: { ...zone },
+    });
+  };
+
+  // Handle Canvas Mouse Down (Panning, marquee selection, drawing location zone, placing annotation)
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
     if (shouldStartCanvasPan({ button: e.button, altKey: e.altKey || isOptionHeld, currentTool })) {
       e.preventDefault();
@@ -751,6 +896,13 @@ export const Canvas: React.FC<CanvasProps> = ({
           const rawX = rect ? (e.clientX - rect.left - cur.x) / cur.zoom : 0;
           const rawY = rect ? (e.clientY - rect.top - cur.y) / cur.zoom : 0;
           placeSymbolAtCanvasPoint(activeSymbolPreset, { x: rawX, y: rawY });
+        } else if (currentTool === 'zone') {
+          const coords = getCanvasCoords(e.clientX, e.clientY);
+          const start = {
+            x: snapToCadGrid(Math.max(20, coords.x)),
+            y: snapToCadGrid(Math.max(20, coords.y)),
+          };
+          setDraftZone({ start, current: start });
         } else if (currentTool === 'select') {
           // Start marquee box drag-selection
           const coords = getCanvasCoords(e.clientX, e.clientY);
@@ -790,6 +942,9 @@ export const Canvas: React.FC<CanvasProps> = ({
       !draggingSymbol &&
       !draggingWaypoint &&
       !selectionBox &&
+      !draftZone &&
+      !draggingZone &&
+      !resizingZone &&
       activeDraggingIds.length === 0 &&
       !pendingDeviceDrag &&
       currentTool !== 'symbol'
@@ -798,6 +953,123 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
 
     const coords = getCanvasCoords(e.clientX, e.clientY);
+
+    // 00a. Live drafting a new Location Boundary Zone
+    if (draftZone) {
+      setDraftZone((prev) =>
+        prev
+          ? {
+              ...prev,
+              current: {
+                x: snapToCadGrid(Math.max(20, coords.x)),
+                y: snapToCadGrid(Math.max(20, coords.y)),
+              },
+            }
+          : null
+      );
+      return;
+    }
+
+    // 00b. Dragging an existing Location Zone (with enclosed devices & intra-zone waypoints)
+    if (draggingZone && onUpdateLocationGroups) {
+      const rawDx = coords.x - draggingZone.startCanvas.x;
+      const rawDy = coords.y - draggingZone.startCanvas.y;
+      const snappedDx = snapToGrid ? snapToCadGrid(rawDx) : Math.round(rawDx);
+      const snappedDy = snapToGrid ? snapToCadGrid(rawDy) : Math.round(rawDy);
+      const clampedDx = Math.max(20 - draggingZone.initialZone.x, snappedDx);
+      const clampedDy = Math.max(20 - draggingZone.initialZone.y, snappedDy);
+
+      onUpdateLocationGroups(
+        locationGroups.map((z) =>
+          z.id === draggingZone.zoneId
+            ? {
+                ...z,
+                x: draggingZone.initialZone.x + clampedDx,
+                y: draggingZone.initialZone.y + clampedDy,
+              }
+            : z
+        )
+      );
+
+      if (draggingZone.moveMembers && draggingZone.memberIds.size > 0) {
+        onUpdateDevices(
+          devices.map((d) => {
+            const init = draggingZone.initialDevicePositions.get(d.id);
+            if (!init) return d;
+            return {
+              ...d,
+              x: Math.max(60, snapToCadGrid(init.x + clampedDx)),
+              y: Math.max(20, snapToCadGrid(init.y + clampedDy)),
+            };
+          })
+        );
+
+        if (draggingZone.initialCableWaypoints.size > 0) {
+          onUpdateCables(
+            cables.map((c) => {
+              const initWps = draggingZone.initialCableWaypoints.get(c.id);
+              if (!initWps) return c;
+              return {
+                ...c,
+                waypoints: initWps.map((pt) => ({
+                  x: snapToCadGrid(pt.x + clampedDx),
+                  y: snapToCadGrid(pt.y + clampedDy),
+                })),
+              };
+            })
+          );
+        }
+      }
+      return;
+    }
+
+    // 00c. Resizing a Location Zone via its 8 CAD handles
+    if (resizingZone && onUpdateLocationGroups) {
+      const dx = snapToCadGrid(coords.x - resizingZone.startCanvas.x);
+      const dy = snapToCadGrid(coords.y - resizingZone.startCanvas.y);
+      const init = resizingZone.initialZone;
+      const h = resizingZone.handle;
+
+      let nextX = init.x;
+      let nextY = init.y;
+      let nextW = init.width;
+      let nextH = init.height;
+
+      if (h.includes('e')) {
+        nextW = Math.max(LOCATION_ZONE_MIN_WIDTH, init.width + dx);
+      }
+      if (h.includes('s')) {
+        nextH = Math.max(LOCATION_ZONE_MIN_HEIGHT, init.height + dy);
+      }
+      if (h.includes('w')) {
+        const maxLeftDelta = init.width - LOCATION_ZONE_MIN_WIDTH;
+        const appliedDx = Math.min(maxLeftDelta, Math.max(20 - init.x, dx));
+        nextX = init.x + appliedDx;
+        nextW = init.width - appliedDx;
+      }
+      if (h.includes('n')) {
+        const maxTopDelta = init.height - LOCATION_ZONE_MIN_HEIGHT;
+        const appliedDy = Math.min(maxTopDelta, Math.max(20 - init.y, dy));
+        nextY = init.y + appliedDy;
+        nextH = init.height - appliedDy;
+      }
+
+      onUpdateLocationGroups(
+        locationGroups.map((z) =>
+          z.id === resizingZone.zoneId
+            ? {
+                ...z,
+                x: snapToCadGrid(nextX),
+                y: snapToCadGrid(nextY),
+                width: Math.max(LOCATION_ZONE_MIN_WIDTH, snapToCadGrid(nextW)),
+                height: Math.max(LOCATION_ZONE_MIN_HEIGHT, snapToCadGrid(nextH)),
+              }
+            : z
+        )
+      );
+      return;
+    }
+
     if (wiringStart) {
       setCurrentMousePos(coords);
     }
@@ -965,68 +1237,63 @@ export const Canvas: React.FC<CanvasProps> = ({
         const devX = Math.round(d.x / 20) * 20;
         const devY = Math.round(d.y / 20) * 20;
 
-        // Candidate ports based on wiring direction
-        if (wiringStart.isOutput) {
-          // Wire originates from an OUTPUT: candidate targets are INPUT ports (signal + power)
-          const inputCandidates = [...layout.signalInputPositions];
-          if (layout.powerPortPosition) {
-            inputCandidates.push(layout.powerPortPosition);
+        // Scan BOTH left-side and right-side candidate ports so bidirectional I/O ports
+        // (e.g. USB-C, LAN, RS-232) can cleanly snap across either edge of a device.
+        const leftCandidates = [...layout.signalInputPositions];
+        if (layout.powerPortPosition) {
+          leftCandidates.push(layout.powerPortPosition);
+        }
+
+        for (const inp of leftCandidates) {
+          if (!isTargetPortCandidate(wiringStart.port, inp.port)) continue;
+          const pinX = devX - inp.outsetX;
+          const pinY = devY + inp.y;
+          const halfBand = Math.max(10, inp.bandHeight / 2);
+
+          const inHorizontalSpan =
+            rawMouseX >= pinX - 16 && rawMouseX <= devX + layout.deviceWidth * 0.55;
+          const inVerticalSpan = rawMouseY >= pinY - halfBand && rawMouseY <= pinY + halfBand;
+          const distToPin = Math.hypot(rawMouseX - pinX, rawMouseY - pinY);
+
+          let score = Infinity;
+          if (inHorizontalSpan && inVerticalSpan) {
+            score = Math.abs(rawMouseY - pinY);
+          } else if (distToPin < 24) {
+            score = 10 + distToPin;
+          } else if (inHorizontalSpan && Math.abs(rawMouseY - pinY) <= halfBand + 4) {
+            score = 20 + Math.abs(rawMouseY - pinY);
           }
 
-          for (const inp of inputCandidates) {
-            if (!checkPortCompatibility(wiringStart.port, inp.port)) continue;
-            const pinX = devX - inp.outsetX;
-            const pinY = devY + inp.y;
-            const halfBand = Math.max(10, inp.bandHeight / 2);
-
-            // Check if mouse is inside this port row's area (pin + connector tab/breakout + text label on left side of device)
-            const inHorizontalSpan =
-              rawMouseX >= pinX - 16 && rawMouseX <= devX + layout.deviceWidth * 0.55;
-            const inVerticalSpan = rawMouseY >= pinY - halfBand && rawMouseY <= pinY + halfBand;
-            const distToPin = Math.hypot(rawMouseX - pinX, rawMouseY - pinY);
-
-            let score = Infinity;
-            if (inHorizontalSpan && inVerticalSpan) {
-              score = Math.abs(rawMouseY - pinY);
-            } else if (distToPin < 24) {
-              score = 10 + distToPin;
-            } else if (inHorizontalSpan && Math.abs(rawMouseY - pinY) <= halfBand + 4) {
-              score = 20 + Math.abs(rawMouseY - pinY);
-            }
-
-            if (score < minScore) {
-              minScore = score;
-              bestTarget = { deviceId: d.id, port: inp.port, isOutput: false };
-            }
+          if (score < minScore) {
+            minScore = score;
+            bestTarget = { deviceId: d.id, port: inp.port, isOutput: false };
           }
-        } else {
-          // Wire originates from an INPUT: candidate targets are OUTPUT ports
-          for (const out of layout.outputPositions) {
-            if (!checkPortCompatibility(wiringStart.port, out.port)) continue;
-            const pinX = devX + layout.deviceWidth + out.outsetX;
-            const pinY = devY + out.y;
-            const halfBand = Math.max(10, out.bandHeight / 2);
+        }
 
-            // Check if mouse is inside this port row's area (pin + connector tab/breakout + text label on right side of device)
-            const inHorizontalSpan =
-              rawMouseX >= devX + layout.deviceWidth * 0.45 &&
-              rawMouseX <= pinX + 16;
-            const inVerticalSpan = rawMouseY >= pinY - halfBand && rawMouseY <= pinY + halfBand;
-            const distToPin = Math.hypot(rawMouseX - pinX, rawMouseY - pinY);
+        for (const out of layout.outputPositions) {
+          if (!isTargetPortCandidate(wiringStart.port, out.port)) continue;
+          const pinX = devX + layout.deviceWidth + out.outsetX;
+          const pinY = devY + out.y;
+          const halfBand = Math.max(10, out.bandHeight / 2);
 
-            let score = Infinity;
-            if (inHorizontalSpan && inVerticalSpan) {
-              score = Math.abs(rawMouseY - pinY);
-            } else if (distToPin < 24) {
-              score = 10 + distToPin;
-            } else if (inHorizontalSpan && Math.abs(rawMouseY - pinY) <= halfBand + 4) {
-              score = 20 + Math.abs(rawMouseY - pinY);
-            }
+          const inHorizontalSpan =
+            rawMouseX >= devX + layout.deviceWidth * 0.45 &&
+            rawMouseX <= pinX + 16;
+          const inVerticalSpan = rawMouseY >= pinY - halfBand && rawMouseY <= pinY + halfBand;
+          const distToPin = Math.hypot(rawMouseX - pinX, rawMouseY - pinY);
 
-            if (score < minScore) {
-              minScore = score;
-              bestTarget = { deviceId: d.id, port: out.port, isOutput: true };
-            }
+          let score = Infinity;
+          if (inHorizontalSpan && inVerticalSpan) {
+            score = Math.abs(rawMouseY - pinY);
+          } else if (distToPin < 24) {
+            score = 10 + distToPin;
+          } else if (inHorizontalSpan && Math.abs(rawMouseY - pinY) <= halfBand + 4) {
+            score = 20 + Math.abs(rawMouseY - pinY);
+          }
+
+          if (score < minScore) {
+            minScore = score;
+            bestTarget = { deviceId: d.id, port: out.port, isOutput: true };
           }
         }
       }
@@ -1102,6 +1369,24 @@ export const Canvas: React.FC<CanvasProps> = ({
         };
       });
       onUpdateDevices(updated);
+
+      // Highlight hovered Location Zone target while dragging device(s)
+      if (showLocationZones && locationGroups.length > 0) {
+        const primaryDragged = updated.find((d) => d.id === currentDragIds[0]);
+        if (primaryDragged) {
+          const hoveredZone = findBestEnclosingZone(
+            primaryDragged,
+            locationGroups,
+            wiredPortMap.get(primaryDragged.id),
+            euroblockMode
+          );
+          const nextDropId =
+            hoveredZone && hoveredZone.autoAssignOnDrop !== false ? hoveredZone.id : null;
+          if (nextDropId !== dropTargetZoneId) {
+            setDropTargetZoneId(nextDropId);
+          }
+        }
+      }
       return;
     }
   };
@@ -1124,6 +1409,57 @@ export const Canvas: React.FC<CanvasProps> = ({
 
     if (draggingSymbol) {
       setDraggingSymbol(null);
+    }
+
+    if (draggingZone) {
+      setDraggingZone(null);
+    }
+
+    if (resizingZone) {
+      setResizingZone(null);
+    }
+
+    // Finalize manual Location Zone drawing
+    if (draftZone && onUpdateLocationGroups) {
+      const minX = Math.min(draftZone.start.x, draftZone.current.x);
+      const minY = Math.min(draftZone.start.y, draftZone.current.y);
+      const width = Math.abs(draftZone.current.x - draftZone.start.x);
+      const height = Math.abs(draftZone.current.y - draftZone.start.y);
+
+      const finalWidth = Math.max(LOCATION_ZONE_MIN_WIDTH, width < 24 ? 360 : width);
+      const finalHeight = Math.max(LOCATION_ZONE_MIN_HEIGHT, height < 24 ? 260 : height);
+
+      // Infer default name from enclosed devices if they share a location, otherwise auto-number
+      const candidateBounds = { x: minX, y: minY, width: finalWidth, height: finalHeight };
+      const tempZone = createLocationGroup({
+        name: `Location Zone ${locationGroups.length + 1}`,
+        ...candidateBounds,
+      });
+      const enclosed = getEnclosedDevices(
+        tempZone,
+        devices,
+        [...locationGroups, tempZone],
+        wiredPortMap,
+        euroblockMode
+      );
+      const sharedLocations = new Set(
+        enclosed
+          .map((d) => normalizeBaseLocation(d.location))
+          .filter((l): l is string => Boolean(l))
+      );
+      const inferredName =
+        sharedLocations.size === 1
+          ? Array.from(sharedLocations)[0]
+          : `Location Zone ${locationGroups.length + 1}`;
+      const newZone = createLocationGroup({
+        name: inferredName,
+        ...candidateBounds,
+      });
+
+      onUpdateLocationGroups([...locationGroups, newZone]);
+      onSelectElement('location', newZone.id);
+      onSelectTool?.('select');
+      setDraftZone(null);
     }
 
     // Finalize marquee selection box
@@ -1158,11 +1494,36 @@ export const Canvas: React.FC<CanvasProps> = ({
       setSelectionBox(null);
     }
 
-    // Finalize device dragging (and clear any below-threshold pending drag)
+    // Finalize device dragging (and auto-assign device.location when dropped into a Location Zone)
     if (pendingDeviceDrag) {
       setPendingDeviceDrag(null);
     }
     if (activeDraggingIds.length > 0) {
+      if (showLocationZones && locationGroups.length > 0) {
+        const draggedSet = new Set(activeDraggingIds);
+        let didChangeLocation = false;
+        const assignedDevices = devices.map((d) => {
+          if (!draggedSet.has(d.id)) return d;
+          const zone = findBestEnclosingZone(
+            d,
+            locationGroups,
+            wiredPortMap.get(d.id),
+            euroblockMode
+          );
+          if (zone && zone.autoAssignOnDrop !== false) {
+            const nextLoc = mergeLocationWithRackSuffix(zone.name, d.location);
+            if (nextLoc !== d.location) {
+              didChangeLocation = true;
+              return { ...d, location: nextLoc };
+            }
+          }
+          return d;
+        });
+        if (didChangeLocation) {
+          onUpdateDevices(assignedDevices);
+        }
+      }
+      setDropTargetZoneId(null);
       setActiveDraggingIds([]);
       setInitialDevicePositions(new Map());
     }
@@ -1205,7 +1566,10 @@ export const Canvas: React.FC<CanvasProps> = ({
     pendingDeviceDrag !== null ||
     selectionBox !== null ||
     draggingWaypoint !== null ||
-    draggingSymbol !== null;
+    draggingSymbol !== null ||
+    draftZone !== null ||
+    draggingZone !== null ||
+    resizingZone !== null;
 
   useEffect(() => {
     if (!hasActiveWindowDrag) return;
@@ -1321,22 +1685,28 @@ export const Canvas: React.FC<CanvasProps> = ({
     setHoveredTargetPort({ deviceId, port, isOutput });
 
     if (wiringStart) {
-      const fromDevId = wiringStart.isOutput ? wiringStart.deviceId : deviceId;
-      const toDevId = wiringStart.isOutput ? deviceId : wiringStart.deviceId;
-      const fromDev = devices.find((d) => d.id === fromDevId) || null;
-      const toDev = devices.find((d) => d.id === toDevId) || null;
-      const previewTag = generateSmartCableTag(wiringStart.port.signalCategory, fromDev, toDev, cables);
+      const resolved = resolveCableEndpoints({
+        startDeviceId: wiringStart.deviceId,
+        startPort: wiringStart.port,
+        startIsOutputSide: wiringStart.isOutput,
+        targetDeviceId: deviceId,
+        targetPort: port,
+        targetIsOutputSide: isOutput,
+      });
+      const fromDev = devices.find((d) => d.id === resolved.fromDeviceId) || null;
+      const toDev = devices.find((d) => d.id === resolved.toDeviceId) || null;
+      const previewTag = generateSmartCableTag(resolved.signalCategory, fromDev, toDev, cables);
 
       // Create hypothetical cable and validate
       const mockCable: CableConnection = {
         id: 'mock-preview',
         cableIdTag: previewTag,
-        fromDeviceId: fromDevId,
-        fromPortId: wiringStart.isOutput ? wiringStart.port.id : port.id,
-        toDeviceId: toDevId,
-        toPortId: wiringStart.isOutput ? port.id : wiringStart.port.id,
-        color: activeColorStandard[wiringStart.port.signalCategory] || '#EAB308',
-        signalCategory: wiringStart.port.signalCategory,
+        fromDeviceId: resolved.fromDeviceId,
+        fromPortId: resolved.fromPortId,
+        toDeviceId: resolved.toDeviceId,
+        toPortId: resolved.toPortId,
+        color: activeColorStandard[resolved.signalCategory] || '#EAB308',
+        signalCategory: resolved.signalCategory,
         cableType: 'Standard',
         lineStyle: routingStyle,
       };
@@ -1365,30 +1735,34 @@ export const Canvas: React.FC<CanvasProps> = ({
       return;
     }
 
-    const fromDevId = wiringStart.isOutput ? wiringStart.deviceId : targetDeviceId;
-    const fromPId = wiringStart.isOutput ? wiringStart.port.id : targetPort.id;
-    const toDevId = wiringStart.isOutput ? targetDeviceId : wiringStart.deviceId;
-    const toPId = wiringStart.isOutput ? targetPort.id : wiringStart.port.id;
+    const resolved = resolveCableEndpoints({
+      startDeviceId: wiringStart.deviceId,
+      startPort: wiringStart.port,
+      startIsOutputSide: wiringStart.isOutput,
+      targetDeviceId,
+      targetPort,
+      targetIsOutputSide: isTargetOutput,
+    });
 
     // Default color from standard
-    const sigCategory = wiringStart.port.signalCategory;
+    const sigCategory = resolved.signalCategory;
     const defaultColor = activeColorStandard[sigCategory] || '#EAB308';
 
     // Generate smart Cable ID tag according to user AV standard (V100X, V200X, U100X, C100X, A100X, M100X)
-    const fromDev = devices.find((d) => d.id === fromDevId) || null;
-    const toDev = devices.find((d) => d.id === toDevId) || null;
+    const fromDev = devices.find((d) => d.id === resolved.fromDeviceId) || null;
+    const toDev = devices.find((d) => d.id === resolved.toDeviceId) || null;
     const tag = generateSmartCableTag(sigCategory, fromDev, toDev, cables);
 
     const newCable: CableConnection = {
       id: `cable-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       cableIdTag: tag,
-      fromDeviceId: fromDevId,
-      fromPortId: fromPId,
-      toDeviceId: toDevId,
-      toPortId: toPId,
+      fromDeviceId: resolved.fromDeviceId,
+      fromPortId: resolved.fromPortId,
+      toDeviceId: resolved.toDeviceId,
+      toPortId: resolved.toPortId,
       color: defaultColor,
       signalCategory: sigCategory,
-      cableType: `${wiringStart.port.connectorType} Cable`,
+      cableType: `${resolved.connectorType} Cable`,
       lineStyle: routingStyle,
       lengthMeters: 5.0,
     };
@@ -1527,13 +1901,50 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
   };
 
-  // Selected cable & symbol inspector properties
+  // Selected cable, symbol, & location zone inspector properties
   const selectedCable = cables.find((c) => c.id === selectedCableId);
   const selectedSymbol = symbols.find((s) => s.id === selectedSymbolId);
+  const selectedLocationGroup = locationGroups.find((g) => g.id === selectedLocationGroupId) || null;
+
+  // Map each LocationGroup ID to its spatially enclosed devices
+  const enclosedDevicesByZoneId = useMemo(() => {
+    const map = new Map<string, PlacedDevice[]>();
+    locationGroups.forEach((z) => map.set(z.id, []));
+    if (locationGroups.length === 0) return map;
+
+    for (const dev of devices) {
+      const best = findBestEnclosingZone(
+        dev,
+        locationGroups,
+        wiredPortMap.get(dev.id),
+        euroblockMode
+      );
+      if (best) {
+        const list = map.get(best.id);
+        if (list) list.push(dev);
+      }
+    }
+    return map;
+  }, [locationGroups, devices, wiredPortMap, euroblockMode]);
+
+  const memberCountByZoneId = useMemo(() => {
+    const counts = new Map<string, number>();
+    enclosedDevicesByZoneId.forEach((list, id) => counts.set(id, list.length));
+    return counts;
+  }, [enclosedDevicesByZoneId]);
+
+  const draftZoneRect = useMemo(() => {
+    if (!draftZone) return null;
+    const x = Math.min(draftZone.start.x, draftZone.current.x);
+    const y = Math.min(draftZone.start.y, draftZone.current.y);
+    const width = Math.max(20, Math.abs(draftZone.current.x - draftZone.start.x));
+    const height = Math.max(20, Math.abs(draftZone.current.y - draftZone.start.y));
+    return { x, y, width, height };
+  }, [draftZone]);
 
   // Precompute orthogonal routes and vertical segments via shared two-pass routing engine
   const { cableRouteMap, allVerticalSegments, allRoutedSegments } = useMemo(
-    () => computeSheetCableRoutes(cables, obstacles, getPortCoordinates),
+    () => computeSheetCableRoutes(cables, obstacles, getPortCoordinates, getPortSide),
     [cables, devices, obstacles, wiredPortMap, euroblockMode]
   );
 
@@ -1584,7 +1995,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           ? 'cursor-grabbing'
           : isPanLocked
           ? 'cursor-grab'
-          : currentTool === 'wire' || currentTool === 'symbol'
+          : currentTool === 'wire' || currentTool === 'symbol' || currentTool === 'zone'
           ? 'cursor-crosshair'
           : currentTool === 'annotate'
           ? 'cursor-cell'
@@ -1734,10 +2145,26 @@ export const Canvas: React.FC<CanvasProps> = ({
           )}
         </div>
 
+        {/* AVIXA Location Boundary Zones Layer (rendered behind cables and devices) */}
+        {showLocationZones && (
+          <LocationZoneLayer
+            zones={locationGroups}
+            memberCountByZoneId={memberCountByZoneId}
+            selectedZoneId={selectedLocationGroupId}
+            dropTargetZoneId={dropTargetZoneId}
+            draftRect={draftZoneRect}
+            isCommissionMode={isCommissionMode}
+            isPanSurfaceLocked={isPanLocked}
+            onSelectZone={(zoneId) => onSelectElement('location', zoneId)}
+            onStartDragZone={handleStartDragLocationZone}
+            onStartResizeZone={handleStartResizeLocationZone}
+          />
+        )}
+
         {/* SVG Plane for Cables, Wires, and Signal Waves */}
         <svg
           className="absolute inset-0 pointer-events-none overflow-visible"
-          style={{ width: '6000px', height: '4500px' }}
+          style={{ width: '6000px', height: '4500px', zIndex: 5 }}
         >
           <defs>
             <linearGradient id="signalPulse" x1="0%" y1="0%" x2="100%" y2="0%">
@@ -2319,9 +2746,10 @@ export const Canvas: React.FC<CanvasProps> = ({
             const routeData = cableRouteMap.get(cable.id);
             if (!routeData) return null;
 
-            const { pathResult } = routeData;
+            const { pathResult, fromDirection, toDirection } = routeData;
             const isSelected = selectedCableId === cable.id;
             const isTraced = tracedCableIds.has(cable.id);
+            const isBidirCable = isCableBidirectional(cable, devices);
             const cableIssues = validationIssues.filter((i) => i.cableId === cable.id);
             const hasError = cableIssues.some((i) => i.severity === 'error');
             const hasWarning = cableIssues.some((i) => i.severity === 'warning');
@@ -2335,13 +2763,20 @@ export const Canvas: React.FC<CanvasProps> = ({
               ? '#ef4444'
               : cable.color;
 
-            // Short runs or tight S-patterns (<180px) where two badges would collide: use a single badge (except wireless which always shows both port arrows)
-            const isSameHorizontal = Math.abs(p1.y - p2.y) < 2 && p2.x > p1.x;
+            // Short runs or tight S-patterns (<180px) where two badges would collide: use a single badge (except wireless or same-side/bidirectional wrap runs)
+            const isFacingForward = fromDirection === 'right' && toDirection === 'left';
+            const isSameHorizontal = isFacingForward && Math.abs(p1.y - p2.y) < 2 && p2.x > p1.x;
             const horizontalDist = p2.x - p1.x;
             const isShortCable =
+              isFacingForward &&
               cable.lineStyle !== 'wireless' &&
               ((isSameHorizontal && horizontalDist < 260) ||
-              (p2.x > p1.x && horizontalDist < 180));
+                (p2.x > p1.x && horizontalDist < 180));
+
+            const sourceBadgeX =
+              fromDirection === 'right' ? p1.x + 20 : p1.x - 20 - badgeWidth;
+            const destBadgeX =
+              toDirection === 'left' ? p2.x - 20 - badgeWidth : p2.x + 20;
 
             const statusMarkerW = commOverlay
               ? Math.max(46, commOverlay.label.length * 5.2 + 10)
@@ -2420,13 +2855,14 @@ export const Canvas: React.FC<CanvasProps> = ({
                   <>
                     {/* Cable Tag Label Badge at SOURCE / OUT PORT */}
                     <g
-                      transform={`translate(${p1.x + 20}, ${p1.y})`}
+                      transform={`translate(${sourceBadgeX}, ${p1.y})`}
                       className="cursor-pointer"
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelectElement('cable', cable.id);
                       }}
                     >
+                      <title>{isBidirCable ? `${cable.cableIdTag} · Bidirectional I/O Link` : cable.cableIdTag}</title>
                       {/* Label pill background and border */}
                       <rect
                         x="0"
@@ -2468,13 +2904,14 @@ export const Canvas: React.FC<CanvasProps> = ({
 
                     {/* Cable Tag Label Badge at DESTINATION / IN PORT */}
                     <g
-                      transform={`translate(${p2.x - 20 - badgeWidth}, ${p2.y})`}
+                      transform={`translate(${destBadgeX}, ${p2.y})`}
                       className="cursor-pointer"
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelectElement('cable', cable.id);
                       }}
                     >
+                      <title>{isBidirCable ? `${cable.cableIdTag} · Bidirectional I/O Link` : cable.cableIdTag}</title>
                       {/* Label pill background and border */}
                       <rect
                         x="0"
@@ -2523,13 +2960,13 @@ export const Canvas: React.FC<CanvasProps> = ({
                       const sTop = rawY - 9;
                       const sBottom = rawY + 9;
                       const overlapsSrc =
-                        sRight > p1.x + 18 &&
-                        sLeft < p1.x + 22 + badgeWidth &&
+                        sRight > sourceBadgeX - 2 &&
+                        sLeft < sourceBadgeX + badgeWidth + 2 &&
                         sBottom > p1.y - 11 &&
                         sTop < p1.y + 11;
                       const overlapsDst =
-                        sRight > p2.x - 22 - badgeWidth &&
-                        sLeft < p2.x - 18 &&
+                        sRight > destBadgeX - 2 &&
+                        sLeft < destBadgeX + badgeWidth + 2 &&
                         sBottom > p2.y - 11 &&
                         sTop < p2.y + 11;
                       const markerY = overlapsSrc || overlapsDst ? rawY + 18 : rawY;
@@ -2703,6 +3140,15 @@ export const Canvas: React.FC<CanvasProps> = ({
                   if (targetCoords) p2 = targetCoords;
                 }
 
+                const previewFromDir: 'left' | 'right' = wiringStart.isOutput ? 'right' : 'left';
+                const previewToDir: 'left' | 'right' = hoveredTargetPort
+                  ? hoveredTargetPort.isOutput
+                    ? 'right'
+                    : 'left'
+                  : p2.x >= wiringStart.startPoint.x
+                  ? 'left'
+                  : 'right';
+
                 const pathResult =
                   routingStyle === 'orthogonal'
                     ? generateSmartOrthogonalPath(wiringStart.startPoint, p2, {
@@ -2711,6 +3157,8 @@ export const Canvas: React.FC<CanvasProps> = ({
                         toDeviceId: hoveredTargetPort?.deviceId,
                         signalCategory: wiringStart.port.signalCategory,
                         radius: 0,
+                        fromDirection: previewFromDir,
+                        toDirection: previewToDir,
                         stubLength: 100,
                         existingSegments: allRoutedSegments,
                       })
@@ -3405,6 +3853,56 @@ export const Canvas: React.FC<CanvasProps> = ({
         </Surface>
       )}
 
+      {/* Floating Bottom Location Zone HUD when Zone Tool (Z) is active */}
+      {!isCommissionMode && currentTool === 'zone' && !wiringStart && (
+        <Surface
+          data-testid="location-zone-tool-hud"
+          data-canvas-hud="true"
+          className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-surface/95 border border-accent/50 px-3 py-2 rounded-xl shadow-2xl flex items-center gap-2 z-40 backdrop-blur-md text-xs select-none max-w-[92%]"
+        >
+          <div className="flex items-center gap-1.5 text-sky-300 shrink-0">
+            <BoxSelect className="w-3.5 h-3.5 text-sky-400" />
+            <span className="font-medium whitespace-nowrap">
+              Drag on canvas to draw an AVIXA Location Zone
+            </span>
+          </div>
+          {onGenerateLocationZones && (
+            <>
+              <Separator orientation="vertical" className="h-4" />
+              <Button
+                size="sm"
+                variant="secondary"
+                onPress={onGenerateLocationZones}
+                className="h-6 px-2.5 text-[10.5px] rounded-md gap-1 whitespace-nowrap shrink-0"
+              >
+                <MapPin className="w-3 h-3 text-sky-400" />
+                <span>Generate from Locations</span>
+              </Button>
+            </>
+          )}
+          {onArrangeByLocation && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={onArrangeByLocation}
+              className="h-6 px-2.5 text-[10.5px] rounded-md gap-1 whitespace-nowrap shrink-0"
+            >
+              <Layers className="w-3 h-3 text-sky-400" />
+              <span>Arrange by Location</span>
+            </Button>
+          )}
+          <Separator orientation="vertical" className="h-4" />
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => onSelectTool?.('select')}
+            className="h-6 px-2 text-[10px] text-muted shrink-0"
+          >
+            Done
+          </Button>
+        </Surface>
+      )}
+
       {/* Floating Multi-Device Selection Action Bar (Design mode only) */}
       {!isCommissionMode && selectedIds.size > 1 && (
         <Surface data-canvas-hud="true" className="absolute top-4 left-1/2 -translate-x-1/2 bg-surface/95 border border-border px-3 py-1.5 rounded-xl shadow-2xl flex items-center gap-2 z-40 backdrop-blur-md text-xs select-none">
@@ -3425,7 +3923,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                 devices.map((d) => (selectedIds.has(d.id) ? { ...d, x: snapX } : d))
               );
             }}
-            className="h-7 px-2 text-xs"
+            className="h-7 px-2 text-xs whitespace-nowrap"
           >
             <AlignLeft className="w-3.5 h-3.5" /> Align Left
           </Button>
@@ -3441,10 +3939,43 @@ export const Canvas: React.FC<CanvasProps> = ({
                 devices.map((d) => (selectedIds.has(d.id) ? { ...d, y: snapY } : d))
               );
             }}
-            className="h-7 px-2 text-xs"
+            className="h-7 px-2 text-xs whitespace-nowrap"
           >
             <AlignStartVertical className="w-3.5 h-3.5" /> Align Top
           </Button>
+          {onUpdateLocationGroups && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => {
+                const selectedDevs = devices.filter((d) => selectedIds.has(d.id));
+                const bounds = computeBoundingRectForDevices(
+                  selectedDevs,
+                  wiredPortMap,
+                  euroblockMode
+                );
+                if (!bounds) return;
+                const commonLocs = new Set(
+                  selectedDevs
+                    .map((d) => normalizeBaseLocation(d.location))
+                    .filter((l): l is string => Boolean(l))
+                );
+                const zoneName =
+                  commonLocs.size === 1
+                    ? Array.from(commonLocs)[0]
+                    : `Location Zone ${locationGroups.length + 1}`;
+                const newZone = createLocationGroup({
+                  name: zoneName,
+                  ...bounds,
+                });
+                onUpdateLocationGroups([...locationGroups, newZone]);
+                onSelectElement('location', newZone.id);
+              }}
+              className="h-7 px-2.5 text-xs whitespace-nowrap gap-1.5 border border-border"
+            >
+              <BoxSelect className="w-3.5 h-3.5 text-sky-400" /> Group in Zone
+            </Button>
+          )}
           <Separator orientation="vertical" className="h-4" />
           <Button
             size="sm"
@@ -4364,6 +4895,57 @@ export const Canvas: React.FC<CanvasProps> = ({
         />
       )}
 
+      {/* Floating Selected Location Zone Inspector Panel (Design mode only) */}
+      {!isCommissionMode &&
+        selectedLocationGroup &&
+        !selectedCable &&
+        !selectedSymbol &&
+        selectedIds.size === 0 && (
+          <LocationZoneInspectorPanel
+            zone={selectedLocationGroup}
+            enclosedDevices={enclosedDevicesByZoneId.get(selectedLocationGroup.id) || []}
+            onUpdateZone={(id, updates, options) => {
+              if (!onUpdateLocationGroups) return;
+              onUpdateLocationGroups(
+                locationGroups.map((z) => (z.id === id ? { ...z, ...updates } : z))
+              );
+              if (
+                typeof updates.name === 'string' &&
+                updates.name.trim().length > 0 &&
+                options?.syncMemberLocations
+              ) {
+                const members = enclosedDevicesByZoneId.get(id) || [];
+                if (members.length > 0) {
+                  const memberIdSet = new Set(members.map((m) => m.id));
+                  onUpdateDevices(
+                    devices.map((d) =>
+                      memberIdSet.has(d.id)
+                        ? { ...d, location: mergeLocationWithRackSuffix(updates.name!, d.location) }
+                        : d
+                    )
+                  );
+                }
+              }
+            }}
+            onFitToEnclosed={(id) => {
+              if (!onUpdateLocationGroups) return;
+              const members = enclosedDevicesByZoneId.get(id) || [];
+              if (members.length === 0) return;
+              onUpdateLocationGroups(
+                locationGroups.map((z) =>
+                  z.id === id ? fitZoneToDevices(z, members, wiredPortMap, euroblockMode) : z
+                )
+              );
+            }}
+            onDeleteZone={(id) => {
+              onUpdateLocationGroups?.(locationGroups.filter((z) => z.id !== id));
+              onSelectElement(null, null);
+            }}
+            onSelectDevice={(deviceId) => onSelectElement('device', deviceId)}
+            onClose={() => onSelectElement(null, null)}
+          />
+        )}
+
       {/* Pending Annotation Modal */}
       <AppModal
         isOpen={Boolean(pendingAnnotationPos)}
@@ -4783,6 +5365,120 @@ export const Canvas: React.FC<CanvasProps> = ({
                     </div>
                   )}
                 </Card>
+              );
+            })()}
+
+            {/* Port Direction (IN / BI ↔ / OUT) & Block Edge (Left / Right) Editor */}
+            {(() => {
+              const allPorts = getDeviceAllPorts(editingDevice);
+              if (allPorts.length === 0) return null;
+
+              return (
+                <div className="space-y-2 pt-1 border-t border-border">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-[10px] text-cyan-400 font-mono uppercase tracking-wider flex items-center gap-1.5">
+                      <ArrowLeftRight className="w-3 h-3" />
+                      <span>Port Direction &amp; Edge ({allPorts.length})</span>
+                    </Label>
+                    <span className="text-[9.5px] font-mono text-muted">
+                      Set USB-C / data ports to BI ↔ or flip side
+                    </span>
+                  </div>
+
+                  <div className="space-y-1 max-h-48 overflow-y-auto pr-1">
+                    {allPorts.map(({ port, side }) => {
+                      const isPwrInlet = isPowerPort(port) && port.direction === 'input';
+                      return (
+                        <div
+                          key={port.id}
+                          className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-surface/80 border border-border text-[10.5px]"
+                        >
+                          <div className="min-w-0 flex items-center gap-1.5">
+                            <span className="font-mono font-semibold text-foreground truncate">
+                              {port.name}
+                            </span>
+                            <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-background border border-border text-muted shrink-0">
+                              {port.connectorType}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {/* Direction Segmented Control: IN / BI / OUT */}
+                            <div
+                              className="inline-flex rounded border border-border bg-background overflow-hidden"
+                              role="group"
+                              aria-label={`${port.name} direction`}
+                            >
+                              {(
+                                [
+                                  { value: 'input', label: 'IN' },
+                                  { value: 'bidirectional', label: 'BI ↔' },
+                                  { value: 'output', label: 'OUT' },
+                                ] as const
+                              ).map((opt) => {
+                                const active = port.direction === opt.value;
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    aria-label={`Set ${port.name} direction to ${opt.value}`}
+                                    aria-pressed={active}
+                                    onClick={() =>
+                                      setEditingDevice(
+                                        setPortDirectionOnDevice(
+                                          editingDevice,
+                                          port.id,
+                                          opt.value
+                                        )
+                                      )
+                                    }
+                                    className={`px-1.5 py-0.5 font-mono text-[9px] font-semibold transition-colors cursor-pointer ${
+                                      active
+                                        ? opt.value === 'bidirectional'
+                                          ? 'bg-cyan-500/25 text-cyan-300'
+                                          : 'bg-sky-500/25 text-sky-300'
+                                        : 'text-muted hover:text-foreground hover:bg-surface'
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {/* Side Flip Button: Left <-> Right */}
+                            <button
+                              type="button"
+                              disabled={isPwrInlet}
+                              aria-label={`Move ${port.name} to ${side === 'left' ? 'right' : 'left'} edge`}
+                              title={
+                                isPwrInlet
+                                  ? 'Power inlets stay on the left edge'
+                                  : `Currently on ${side} edge — click to move to ${side === 'left' ? 'right' : 'left'}`
+                              }
+                              onClick={() =>
+                                setEditingDevice(
+                                  movePortSideOnDevice(
+                                    editingDevice,
+                                    port.id,
+                                    side === 'left' ? 'right' : 'left'
+                                  )
+                                )
+                              }
+                              className={`px-1.5 py-0.5 rounded border font-mono text-[9px] font-semibold transition-colors ${
+                                isPwrInlet
+                                  ? 'border-border/50 text-muted/40 cursor-not-allowed'
+                                  : 'border-border bg-background text-slate-300 hover:border-cyan-400/70 hover:text-cyan-300 cursor-pointer'
+                              }`}
+                            >
+                              {side === 'left' ? 'L → R' : 'L ← R'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               );
             })()}
 

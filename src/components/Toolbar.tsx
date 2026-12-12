@@ -23,6 +23,9 @@ import {
   SlidersHorizontal,
   ChevronDown,
   Smartphone,
+  BoxSelect,
+  MapPin,
+  Layers,
 } from 'lucide-react';
 import {
   Button,
@@ -36,7 +39,7 @@ import { CABLE_COLOR_STANDARDS } from '../data/defaultComponents';
 import { EuroblockDisplayMode, WorkspaceMode } from '../types/cad';
 import { AppSelect } from './ui/HeroHelpers';
 
-export type ToolMode = 'select' | 'wire' | 'symbol' | 'tracer' | 'annotate' | 'pan';
+export type ToolMode = 'select' | 'wire' | 'symbol' | 'zone' | 'tracer' | 'annotate' | 'pan';
 
 interface ToolbarProps {
   workspaceMode: WorkspaceMode;
@@ -55,6 +58,10 @@ interface ToolbarProps {
   onToggleSignalSimulation: () => void;
   snapToGrid: boolean;
   onToggleSnapToGrid: () => void;
+  showLocationZones?: boolean;
+  onToggleShowLocationZones?: () => void;
+  onGenerateLocationZones?: () => void;
+  onArrangeByLocation?: () => void;
   selectedElementCount: number;
   onDeleteSelected: () => void;
   onClearSheet: () => void;
@@ -79,6 +86,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onToggleSignalSimulation,
   snapToGrid,
   onToggleSnapToGrid,
+  showLocationZones = true,
+  onToggleShowLocationZones,
+  onGenerateLocationZones,
+  onArrangeByLocation,
   selectedElementCount,
   onDeleteSelected,
   onClearSheet,
@@ -272,6 +283,17 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             >
               <Shapes className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden lg:inline">Symbol</span>
+            </ToggleButton>
+          )}
+
+          {!isCommissionMode && (
+            <ToggleButton
+              id="zone"
+              aria-label="Draw AVIXA Location Boundary Zone (Z)"
+              className="h-6.5 px-2.5 text-[11px] gap-1.5 whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(2,132,199,0.22)] [--toggle-button-bg-selected-hover:rgba(2,132,199,0.3)] [--toggle-button-fg-selected:#7dd3fc]"
+            >
+              <BoxSelect className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Zone</span>
             </ToggleButton>
           )}
 
@@ -470,29 +492,78 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 />
               </div>
 
-              {/* Snap to Grid (Design mode) */}
-              {!isCommissionMode && (
-                <div className="flex items-center justify-between pt-2 border-t border-separator">
-                  <div className="flex items-center gap-2">
-                    <Grid className="w-3.5 h-3.5 text-muted shrink-0" />
-                    <span className="text-xs text-foreground">Snap to Grid (20px)</span>
+              {/* Snap to Grid (Design mode) & Location Zone Visibility */}
+              <div className="pt-2 border-t border-separator space-y-2">
+                {!isCommissionMode && (
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Grid className="w-3.5 h-3.5 text-muted shrink-0" />
+                      <span className="text-xs text-foreground">Snap to Grid (20px)</span>
+                    </div>
+                    <Switch
+                      isSelected={snapToGrid}
+                      onChange={onToggleSnapToGrid}
+                      aria-label="Toggle Grid Snapping (20px)"
+                      size="sm"
+                    >
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                    </Switch>
                   </div>
-                  <Switch
-                    isSelected={snapToGrid}
-                    onChange={onToggleSnapToGrid}
-                    aria-label="Toggle Grid Snapping (20px)"
-                    size="sm"
-                  >
-                    <Switch.Control>
-                      <Switch.Thumb />
-                    </Switch.Control>
-                  </Switch>
-                </div>
-              )}
+                )}
 
-              {/* Sheet Layout & Reset Actions (Design mode) */}
+                {onToggleShowLocationZones && (
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <BoxSelect className="w-3.5 h-3.5 text-muted shrink-0" />
+                      <span className="text-xs text-foreground">Show Location Zones</span>
+                    </div>
+                    <Switch
+                      isSelected={showLocationZones}
+                      onChange={onToggleShowLocationZones}
+                      aria-label="Toggle Location Boundary Zones Visibility"
+                      size="sm"
+                    >
+                      <Switch.Control>
+                        <Switch.Thumb />
+                      </Switch.Control>
+                    </Switch>
+                  </div>
+                )}
+              </div>
+
+              {/* Sheet Layout, Location Grouping & Reset Actions (Design mode) */}
               {!isCommissionMode && (
                 <div className="pt-2.5 border-t border-separator space-y-1.5">
+                  {onGenerateLocationZones && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      fullWidth
+                      onPress={onGenerateLocationZones}
+                      aria-label="Generate Location Zones from Device Locations"
+                      className="h-8 text-xs font-medium rounded-lg border border-border bg-background hover:bg-surface-tertiary justify-start px-2.5 gap-2"
+                    >
+                      <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <span>Generate Location Zones</span>
+                    </Button>
+                  )}
+
+                  {onArrangeByLocation && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      fullWidth
+                      onPress={onArrangeByLocation}
+                      aria-label="Arrange Devices by Location preserving Signal Flow"
+                      className="h-8 text-xs font-medium rounded-lg border border-border bg-background hover:bg-surface-tertiary justify-start px-2.5 gap-2"
+                    >
+                      <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <span>Arrange by Location</span>
+                    </Button>
+                  )}
+
                   {onAutoSpaceLayout && (
                     <Button
                       size="sm"

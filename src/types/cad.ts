@@ -250,6 +250,41 @@ export interface CanvasSymbol {
   flipped?: boolean;
 }
 
+export type LocationZoneKind =
+  | 'rack'
+  | 'room'
+  | 'lectern'
+  | 'ceiling'
+  | 'wall'
+  | 'custom';
+
+export type LocationZoneBorderStyle = 'dashed' | 'dash-dot' | 'dotted' | 'solid';
+
+export interface LocationGroup {
+  id: string;
+  /** Canonical physical location name shown in header tab (e.g. "AV Rack 01", "Instructor Lectern") */
+  name: string;
+  /** Optional room, floor, or IDF reference (e.g. "IDF Room 104B") */
+  subtitle?: string;
+  /** Architectural equipment location category */
+  kind: LocationZoneKind;
+  /** Grid-snapped world coordinates and dimensions */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Optional custom drafting accent color (defaults to architectural slate) */
+  color?: string;
+  /** AVIXA boundary line pattern (defaults to 'dashed') */
+  borderStyle?: LocationZoneBorderStyle;
+  /** Render subtle translucent tint behind enclosed devices (default true) */
+  showFill?: boolean;
+  /** Prevent accidental move/resize of the boundary box (default false) */
+  locked?: boolean;
+  /** Automatically update device.location when dropped inside this zone (default true) */
+  autoAssignOnDrop?: boolean;
+}
+
 export interface CanvasSheet {
   id: string;
   name: string;
@@ -259,6 +294,7 @@ export interface CanvasSheet {
   cables: CableConnection[];
   annotations: AnnotationPin[];
   symbols?: CanvasSymbol[];
+  locationGroups?: LocationGroup[];
 }
 
 export interface RevisionEntry {

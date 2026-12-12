@@ -200,20 +200,44 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
           viewBox="0 0 12 12"
           className="overflow-visible pointer-events-none rounded-full"
         >
-          <circle
-            cx="6"
-            cy="6"
-            r="4.5"
-            fill={isHovered ? catColor : isValidTarget ? '#064e3b' : '#090d16'}
-            stroke={isHovered ? '#38bdf8' : isValidTarget ? '#34d399' : catColor}
-            strokeWidth={isHovered || isValidTarget ? '1.8' : '1.5'}
-          />
-          <circle
-            cx="6"
-            cy="6"
-            r="1.8"
-            fill={isHovered ? '#ffffff' : isValidTarget ? '#34d399' : catColor}
-          />
+          {port.direction === 'bidirectional' ? (
+            <>
+              <rect
+                x="1.8"
+                y="1.8"
+                width="8.4"
+                height="8.4"
+                rx="1.5"
+                transform="rotate(45 6 6)"
+                fill={isHovered ? catColor : isValidTarget ? '#064e3b' : '#090d16'}
+                stroke={isHovered ? '#38bdf8' : isValidTarget ? '#34d399' : catColor}
+                strokeWidth={isHovered || isValidTarget ? '1.8' : '1.5'}
+              />
+              <circle
+                cx="6"
+                cy="6"
+                r="1.7"
+                fill={isHovered ? '#ffffff' : isValidTarget ? '#34d399' : catColor}
+              />
+            </>
+          ) : (
+            <>
+              <circle
+                cx="6"
+                cy="6"
+                r="4.5"
+                fill={isHovered ? catColor : isValidTarget ? '#064e3b' : '#090d16'}
+                stroke={isHovered ? '#38bdf8' : isValidTarget ? '#34d399' : catColor}
+                strokeWidth={isHovered || isValidTarget ? '1.8' : '1.5'}
+              />
+              <circle
+                cx="6"
+                cy="6"
+                r="1.8"
+                fill={isHovered ? '#ffffff' : isValidTarget ? '#34d399' : catColor}
+              />
+            </>
+          )}
         </svg>
       </div>
     );
@@ -539,10 +563,20 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
     const connectorTag = getShortConnectorTag(port);
     const isEuroblock = isEuroblockPort(port);
 
+    const isBidirectional = port.direction === 'bidirectional';
+    const dirLabel =
+      port.direction === 'bidirectional'
+        ? 'Bidirectional I/O'
+        : port.direction === 'output'
+        ? 'Output'
+        : 'Input';
+
     return (
       <div
         key={port.id}
         data-port-id={port.id}
+        data-port-side={isOutput ? 'right' : 'left'}
+        data-port-direction={port.direction}
         data-port-expanded="false"
         onMouseDown={(e) => {
           e.stopPropagation();
@@ -636,7 +670,7 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
           isHovered,
           isValidTarget,
           isPower ? '#94a3b8' : catColor,
-          `${cleanLabel} (${connectorTag}) - ${isPower ? 'Mains Power Inlet' : port.signalCategory}`
+          `${cleanLabel} (${connectorTag}) · ${dirLabel} · ${isPower ? 'Mains Power Inlet' : port.signalCategory}`
         )}
 
         {/* Clean Inner Signal Name (Zero redundant connector suffixes) */}
@@ -666,6 +700,15 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
             </span>
           )}
 
+          {isOutput && isBidirectional && (
+            <span
+              className="font-mono text-[8.5px] font-bold text-cyan-400 shrink-0 leading-none"
+              title="Bidirectional I/O port (can send & receive)"
+            >
+              ↔
+            </span>
+          )}
+
           {isPower && <Zap className="w-2.5 h-2.5 text-amber-400 shrink-0" />}
 
           <span
@@ -680,10 +723,19 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
                 ? 'text-emerald-300 font-semibold'
                 : 'text-slate-100 group-hover/port:text-sky-300'
             }`}
-            title={`${cleanLabel} (${connectorTag})`}
+            title={`${cleanLabel} (${connectorTag} · ${dirLabel})`}
           >
             {cleanLabel}
           </span>
+
+          {!isOutput && isBidirectional && (
+            <span
+              className="font-mono text-[8.5px] font-bold text-cyan-400 shrink-0 leading-none"
+              title="Bidirectional I/O port (can send & receive)"
+            >
+              ↔
+            </span>
+          )}
 
           {!isOutput && isValidTarget && (
             <span className="text-[7px] px-1 py-0.2 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 rounded font-semibold">

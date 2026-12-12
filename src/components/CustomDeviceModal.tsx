@@ -17,6 +17,7 @@ import {
   Zap,
   ArrowUp,
   ArrowDown,
+  ArrowLeftRight,
   SlidersHorizontal,
 } from 'lucide-react';
 import {
@@ -30,6 +31,7 @@ import {
 } from '@heroui/react';
 import { getDeviceLayout } from '../utils/cadLayout';
 import { getShortConnectorTag, isEuroblockPort } from '../utils/euroblock';
+import { isNaturallyBidirectionalConnector } from '../utils/portUtils';
 import { EuroblockPinoutEditor } from './EuroblockPinoutEditor';
 import { AppModal, AppSelect } from './ui/HeroHelpers';
 
@@ -227,6 +229,20 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
     }
     if (direction === 'input') setInputs(workingList);
     else setOutputs(workingList);
+  };
+
+  const flipPortSide = (fromSide: 'left' | 'right', idx: number) => {
+    if (fromSide === 'left') {
+      const target = inputs[idx];
+      if (!target) return;
+      setInputs(inputs.filter((_, i) => i !== idx));
+      setOutputs([...outputs, target]);
+    } else {
+      const target = outputs[idx];
+      if (!target) return;
+      setOutputs(outputs.filter((_, i) => i !== idx));
+      setInputs([...inputs, target]);
+    }
   };
 
   const handleSave = () => {
@@ -467,7 +483,7 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
           {/* Input Ports Card */}
           <Card variant="secondary" className="bg-background/70 p-3 rounded-xl border border-border space-y-2.5 shadow-none">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-foreground">Input Ports</span>
+              <span className="text-xs font-semibold text-foreground">Left Edge Ports (Inputs / I/O)</span>
               <div className="flex items-center gap-1.5">
                 <Input
                   type="number"
@@ -542,8 +558,21 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
                           ariaLabel={`Input ${idx + 1} connector`}
                           value={port.connectorType}
                           onChange={(val) => {
+                            const nextConn = val as ConnectorType;
                             const updated = [...inputs];
-                            updated[idx] = { ...updated[idx], connectorType: val as ConnectorType };
+                            const nextCat: SignalCategory =
+                              nextConn === 'USB-C' && port.signalCategory !== 'power' && port.signalCategory !== 'video'
+                                ? 'usb'
+                                : port.signalCategory;
+                            const nextDir = isNaturallyBidirectionalConnector(nextConn, nextCat)
+                              ? 'bidirectional'
+                              : port.direction;
+                            updated[idx] = {
+                              ...updated[idx],
+                              connectorType: nextConn,
+                              signalCategory: nextCat,
+                              direction: nextDir,
+                            };
                             setInputs(updated);
                           }}
                           options={CONNECTOR_OPTIONS}
@@ -556,8 +585,18 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
                           ariaLabel={`Input ${idx + 1} signal category`}
                           value={port.signalCategory}
                           onChange={(val) => {
+                            const nextCat = val as SignalCategory;
                             const updated = [...inputs];
-                            updated[idx] = { ...updated[idx], signalCategory: val as SignalCategory };
+                            updated[idx] = {
+                              ...updated[idx],
+                              signalCategory: nextCat,
+                              direction:
+                                nextCat === 'power'
+                                  ? 'input'
+                                  : isNaturallyBidirectionalConnector(port.connectorType, nextCat)
+                                  ? 'bidirectional'
+                                  : port.direction,
+                            };
                             setInputs(updated);
                           }}
                           options={SIGNAL_CATEGORY_OPTIONS}
@@ -618,6 +657,61 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
                       </div>
                     </div>
 
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50">
+                      <div
+                        className="inline-flex rounded border border-border bg-background overflow-hidden"
+                        role="group"
+                        aria-label={`${port.name} direction`}
+                      >
+                        {(
+                          [
+                            { value: 'input', label: 'IN' },
+                            { value: 'bidirectional', label: 'BI ↔' },
+                            { value: 'output', label: 'OUT' },
+                          ] as const
+                        ).map((opt) => {
+                          const active = port.direction === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              aria-label={`Set ${port.name} direction to ${opt.value}`}
+                              aria-pressed={active}
+                              onClick={() => {
+                                const updated = [...inputs];
+                                updated[idx] = { ...updated[idx], direction: opt.value };
+                                setInputs(updated);
+                              }}
+                              className={`px-1.5 py-0.5 font-mono text-[9px] font-semibold transition-colors cursor-pointer ${
+                                active
+                                  ? opt.value === 'bidirectional'
+                                    ? 'bg-cyan-500/25 text-cyan-300'
+                                    : 'bg-sky-500/25 text-sky-300'
+                                  : 'text-muted hover:text-foreground hover:bg-surface'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={port.signalCategory === 'power' && port.direction === 'input'}
+                        aria-label={`Move ${port.name} to right edge`}
+                        onClick={() => flipPortSide('left', idx)}
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono text-[9px] transition-colors ${
+                          port.signalCategory === 'power' && port.direction === 'input'
+                            ? 'border-border/40 text-muted/40 cursor-not-allowed'
+                            : 'border-border bg-background text-muted hover:text-cyan-300 hover:border-cyan-400/60 cursor-pointer'
+                        }`}
+                      >
+                        <ArrowLeftRight className="w-2.5 h-2.5" />
+                        <span>Move Right</span>
+                      </button>
+                    </div>
+
                     {isEuro && isPinOpen && (
                       <EuroblockPinoutEditor
                         compact
@@ -638,7 +732,7 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
           {/* Output Ports Card */}
           <Card variant="secondary" className="bg-background/70 p-3 rounded-xl border border-border space-y-2.5 shadow-none">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-foreground">Output Ports</span>
+              <span className="text-xs font-semibold text-foreground">Right Edge Ports (Outputs / I/O)</span>
               <div className="flex items-center gap-1.5">
                 <Input
                   type="number"
@@ -689,8 +783,21 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
                           ariaLabel={`Output ${idx + 1} connector`}
                           value={port.connectorType}
                           onChange={(val) => {
+                            const nextConn = val as ConnectorType;
                             const updated = [...outputs];
-                            updated[idx] = { ...updated[idx], connectorType: val as ConnectorType };
+                            const nextCat: SignalCategory =
+                              nextConn === 'USB-C' && port.signalCategory !== 'power' && port.signalCategory !== 'video'
+                                ? 'usb'
+                                : port.signalCategory;
+                            const nextDir = isNaturallyBidirectionalConnector(nextConn, nextCat)
+                              ? 'bidirectional'
+                              : port.direction;
+                            updated[idx] = {
+                              ...updated[idx],
+                              connectorType: nextConn,
+                              signalCategory: nextCat,
+                              direction: nextDir,
+                            };
                             setOutputs(updated);
                           }}
                           options={CONNECTOR_OPTIONS}
@@ -703,8 +810,18 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
                           ariaLabel={`Output ${idx + 1} signal category`}
                           value={port.signalCategory}
                           onChange={(val) => {
+                            const nextCat = val as SignalCategory;
                             const updated = [...outputs];
-                            updated[idx] = { ...updated[idx], signalCategory: val as SignalCategory };
+                            updated[idx] = {
+                              ...updated[idx],
+                              signalCategory: nextCat,
+                              direction:
+                                nextCat === 'power'
+                                  ? 'output'
+                                  : isNaturallyBidirectionalConnector(port.connectorType, nextCat)
+                                  ? 'bidirectional'
+                                  : port.direction,
+                            };
                             setOutputs(updated);
                           }}
                           options={SIGNAL_CATEGORY_OPTIONS}
@@ -763,6 +880,56 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
                           <Trash2 className="w-3 h-3" />
                         </Button>
                       </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/50">
+                      <div
+                        className="inline-flex rounded border border-border bg-background overflow-hidden"
+                        role="group"
+                        aria-label={`${port.name} direction`}
+                      >
+                        {(
+                          [
+                            { value: 'input', label: 'IN' },
+                            { value: 'bidirectional', label: 'BI ↔' },
+                            { value: 'output', label: 'OUT' },
+                          ] as const
+                        ).map((opt) => {
+                          const active = port.direction === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              aria-label={`Set ${port.name} direction to ${opt.value}`}
+                              aria-pressed={active}
+                              onClick={() => {
+                                const updated = [...outputs];
+                                updated[idx] = { ...updated[idx], direction: opt.value };
+                                setOutputs(updated);
+                              }}
+                              className={`px-1.5 py-0.5 font-mono text-[9px] font-semibold transition-colors cursor-pointer ${
+                                active
+                                  ? opt.value === 'bidirectional'
+                                    ? 'bg-cyan-500/25 text-cyan-300'
+                                    : 'bg-sky-500/25 text-sky-300'
+                                  : 'text-muted hover:text-foreground hover:bg-surface'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <button
+                        type="button"
+                        aria-label={`Move ${port.name} to left edge`}
+                        onClick={() => flipPortSide('right', idx)}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-border bg-background font-mono text-[9px] text-muted hover:text-cyan-300 hover:border-cyan-400/60 transition-colors cursor-pointer"
+                      >
+                        <ArrowLeftRight className="w-2.5 h-2.5" />
+                        <span>Move Left</span>
+                      </button>
                     </div>
 
                     {isEuro && isPinOpen && (

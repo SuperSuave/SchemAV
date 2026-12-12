@@ -3,6 +3,7 @@ import {
   CableConnection,
   CanvasSheet,
   CanvasSymbol,
+  LocationGroup,
   PlacedDevice,
   ProjectMetadata,
   RevisionEntry,
@@ -123,6 +124,7 @@ function normalizeSheet(raw: CanvasSheet): CanvasSheet {
     cables: Array.isArray(raw.cables) ? deepClone(raw.cables) : [],
     annotations: Array.isArray(raw.annotations) ? deepClone(raw.annotations) : [],
     symbols: Array.isArray(raw.symbols) ? deepClone(raw.symbols) : [],
+    locationGroups: Array.isArray(raw.locationGroups) ? deepClone(raw.locationGroups) : [],
   };
 }
 
@@ -343,6 +345,7 @@ export function analyzeProjectMerge(
       const devDiff = compareById(cur.devices, inc.devices);
       const cabDiff = compareById(cur.cables, inc.cables);
       const symDiff = compareById(cur.symbols || [], inc.symbols || []);
+      const locDiff = compareById(cur.locationGroups || [], inc.locationGroups || []);
       const annDiff = compareAnnotations(cur.annotations, inc.annotations);
       const sheetMetaChanged =
         cur.name !== inc.name ||
@@ -356,6 +359,8 @@ export function analyzeProjectMerge(
         cabDiff.updated > 0 ||
         symDiff.added > 0 ||
         symDiff.updated > 0 ||
+        locDiff.added > 0 ||
+        locDiff.updated > 0 ||
         sheetMetaChanged;
 
       const hasIncomingChanges =
@@ -363,7 +368,10 @@ export function analyzeProjectMerge(
 
       const hasRemovalsOnly =
         !hasIncomingChanges &&
-        (devDiff.onlyInCurrent > 0 || cabDiff.onlyInCurrent > 0 || symDiff.onlyInCurrent > 0);
+        (devDiff.onlyInCurrent > 0 ||
+          cabDiff.onlyInCurrent > 0 ||
+          symDiff.onlyInCurrent > 0 ||
+          locDiff.onlyInCurrent > 0);
 
       const status: SheetMergeDiff['status'] =
         hasIncomingChanges || hasRemovalsOnly ? 'modified' : 'unchanged';
@@ -689,6 +697,20 @@ export function applyProjectMerge(
       }
     }
 
+    const mergedLocationGroups: LocationGroup[] = deepClone(curSheet.locationGroups || []);
+    const locationIndexById = new Map(mergedLocationGroups.map((loc, i) => [loc.id, i]));
+
+    for (const incLoc of inc.locationGroups || []) {
+      const clonedLoc = deepClone(incLoc);
+      const existingLocIdx = locationIndexById.get(clonedLoc.id);
+      if (existingLocIdx === undefined) {
+        mergedLocationGroups.push(clonedLoc);
+        locationIndexById.set(clonedLoc.id, mergedLocationGroups.length - 1);
+      } else if (!stableEqual(mergedLocationGroups[existingLocIdx], clonedLoc)) {
+        mergedLocationGroups[existingLocIdx] = clonedLoc;
+      }
+    }
+
     const annMerge = mergeAnnotationsList(curSheet.annotations, inc.annotations);
     summary.annotationsAdded += annMerge.added;
     summary.annotationsUpdated += annMerge.updated;
@@ -697,6 +719,7 @@ export function applyProjectMerge(
       ...curSheet,
       devices: mergedDevices,
       symbols: mergedSymbols,
+      locationGroups: mergedLocationGroups,
       annotations: annMerge.merged,
     };
 

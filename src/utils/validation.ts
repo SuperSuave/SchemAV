@@ -510,9 +510,18 @@ export function checkPortCompatibility(
     );
   }
 
-  // USB ports (USB-C, USB-A, USB-B can interconnect via standard USB cables)
+  // USB ports (USB-C, USB-A, USB-B can interconnect via standard USB cables;
+  // USB-C also supports DisplayPort Alt-Mode video <-> USB-C AV data links)
   if (fromPort.signalCategory === 'usb' || toPort.signalCategory === 'usb') {
-    return fromPort.signalCategory === 'usb' && toPort.signalCategory === 'usb';
+    if (fromPort.signalCategory === 'usb' && toPort.signalCategory === 'usb') {
+      return true;
+    }
+    const isUsbCAltModeVideo =
+      fromPort.connectorType === 'USB-C' &&
+      toPort.connectorType === 'USB-C' &&
+      ((fromPort.signalCategory === 'usb' && toPort.signalCategory === 'video') ||
+        (fromPort.signalCategory === 'video' && toPort.signalCategory === 'usb'));
+    return isUsbCAltModeVideo;
   }
 
   // Speakon to Speakon only (speaker level)

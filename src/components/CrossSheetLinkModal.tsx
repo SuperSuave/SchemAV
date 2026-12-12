@@ -5,6 +5,7 @@ import {
   CableConnection,
 } from '../types/cad';
 import { checkPortCompatibility } from '../utils/validation';
+import { getDeviceAllPorts, isTargetPortCandidate } from '../utils/portUtils';
 import { generateSmartCableTag } from '../utils/cableLabeling';
 import {
   Link2,
@@ -89,10 +90,9 @@ export const CrossSheetLinkModal: React.FC<CrossSheetLinkModalProps> = ({
 
   useEffect(() => {
     if (targetDevices.length > 0) {
-      const compatibleDev = targetDevices.find((dev) => {
-        const candidatePorts = isOutput ? dev.inputs : dev.outputs;
-        return candidatePorts.some((p) => checkPortCompatibility(sourcePort, p));
-      });
+      const compatibleDev = targetDevices.find((dev) =>
+        getDeviceAllPorts(dev).some(({ port }) => isTargetPortCandidate(sourcePort, port))
+      );
       setSelectedTargetDeviceId(compatibleDev?.id || targetDevices[0].id);
     } else {
       setSelectedTargetDeviceId('');
@@ -106,8 +106,15 @@ export const CrossSheetLinkModal: React.FC<CrossSheetLinkModalProps> = ({
 
   const candidateTargetPorts = useMemo(() => {
     if (!selectedTargetDevice) return [];
+    const allPorts = getDeviceAllPorts(selectedTargetDevice).map((e) => e.port);
+    if (
+      sourcePort.direction === 'bidirectional' ||
+      allPorts.some((p) => p.direction === 'bidirectional')
+    ) {
+      return allPorts;
+    }
     return isOutput ? selectedTargetDevice.inputs : selectedTargetDevice.outputs;
-  }, [selectedTargetDevice, isOutput]);
+  }, [selectedTargetDevice, isOutput, sourcePort.direction]);
 
   const [selectedTargetPortId, setSelectedTargetPortId] = useState<string>('');
 

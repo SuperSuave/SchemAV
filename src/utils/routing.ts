@@ -1672,6 +1672,8 @@ export interface SheetCableRouteEntry {
   p2: Point;
   points: Point[];
   laneOffset: number;
+  fromDirection: 'left' | 'right';
+  toDirection: 'left' | 'right';
 }
 
 export interface SheetCableRoutingResult {
@@ -1688,7 +1690,8 @@ export interface SheetCableRoutingResult {
 export function computeSheetCableRoutes(
   cables: CableConnection[],
   obstacles: ObstacleBox[],
-  getPortCoordinates: (deviceId: string, portId: string, isOutput: boolean) => Point | null
+  getPortCoordinates: (deviceId: string, portId: string, isOutput: boolean) => Point | null,
+  getPortSide?: (deviceId: string, portId: string) => 'left' | 'right' | null
 ): SheetCableRoutingResult {
   const routeMap = new Map<string, SheetCableRouteEntry>();
   const vSegs: VerticalSegment[] = [];
@@ -1702,6 +1705,11 @@ export function computeSheetCableRoutes(
     const p1 = getPortCoordinates(cable.fromDeviceId, cable.fromPortId, true);
     const p2 = getPortCoordinates(cable.toDeviceId, cable.toPortId, false);
     if (!p1 || !p2) return;
+
+    const fromDirection: 'left' | 'right' =
+      getPortSide?.(cable.fromDeviceId, cable.fromPortId) ?? 'right';
+    const toDirection: 'left' | 'right' =
+      getPortSide?.(cable.toDeviceId, cable.toPortId) ?? 'left';
 
     const lineStyle = cable.lineStyle || 'orthogonal';
     const stubLength = getCableStubLength(cable.cableIdTag);
@@ -1734,16 +1742,20 @@ export function computeSheetCableRoutes(
         signalCategory: cable.signalCategory,
         waypoints: cable.waypoints,
         radius: 0,
+        fromDirection,
+        toDirection,
         stubLength,
         existingSegments: routedSegs,
       });
     } else if (lineStyle === 'curved') {
       pathResult = generateCurvedPath(p1, p2, laneOffset);
     } else if (lineStyle === 'wireless') {
+      const p1StubX = fromDirection === 'right' ? p1.x + 20 : p1.x - 20;
+      const p2StubX = toDirection === 'left' ? p2.x - 20 : p2.x + 20;
       pathResult = {
-        pathD: `M ${p1.x} ${p1.y} L ${p1.x + 20} ${p1.y} M ${p2.x - 20} ${p2.y} L ${p2.x} ${p2.y}`,
+        pathD: `M ${p1.x} ${p1.y} L ${p1StubX} ${p1.y} M ${p2StubX} ${p2.y} L ${p2.x} ${p2.y}`,
         midPoint: { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 },
-        points: [p1, { x: p1.x + 20, y: p1.y }, { x: p2.x - 20, y: p2.y }, p2],
+        points: [p1, { x: p1StubX, y: p1.y }, { x: p2StubX, y: p2.y }, p2],
         lengthEstimate: 0,
       };
     } else {
@@ -1751,7 +1763,15 @@ export function computeSheetCableRoutes(
     }
 
     const points = pathResult.points || [p1, p2];
-    routeMap.set(cable.id, { pathResult, p1, p2, points, laneOffset });
+    routeMap.set(cable.id, {
+      pathResult,
+      p1,
+      p2,
+      points,
+      laneOffset,
+      fromDirection,
+      toDirection,
+    });
 
     if (lineStyle === 'orthogonal' && points.length >= 2) {
       vSegs.push(...extractVerticalSegments(cable.id, points));
@@ -1799,6 +1819,8 @@ export function computeSheetCableRoutes(
         signalCategory: cable.signalCategory,
         waypoints: cable.waypoints,
         radius: 0,
+        fromDirection: currentEntry.fromDirection,
+        toDirection: currentEntry.toDirection,
         stubLength,
         existingSegments: otherSegments,
       });
@@ -1813,6 +1835,8 @@ export function computeSheetCableRoutes(
           p2,
           points: refinedPoints,
           laneOffset: currentEntry.laneOffset,
+          fromDirection: currentEntry.fromDirection,
+          toDirection: currentEntry.toDirection,
         });
         routedSegs = [
           ...otherSegments,
@@ -1865,14 +1889,18 @@ export function computeIntraSheetCableBadges(
   cable: Pick<CableConnection, 'cableIdTag' | 'lineStyle'>,
   p1: Point,
   p2: Point,
-  midPoint: Point
+  midPoint: Point,
+  fromDirection: 'left' | 'right' = 'right',
+  toDirection: 'left' | 'right' = 'left'
 ): CableBadgePlacement[] {
   const badgeWidth = getCableBadgeWidth(cable.cableIdTag);
   const badgeHeight = 18;
   const lineStyle = cable.lineStyle || 'orthogonal';
-  const isSameHorizontal = Math.abs(p1.y - p2.y) < 2 && p2.x > p1.x;
+  const isFacingForward = fromDirection === 'right' && toDirection === 'left';
+  const isSameHorizontal = isFacingForward && Math.abs(p1.y - p2.y) < 2 && p2.x > p1.x;
   const horizontalDist = p2.x - p1.x;
   const isShortCable =
+    isFacingForward &&
     lineStyle !== 'wireless' &&
     ((isSameHorizontal && horizontalDist < 260) ||
       (p2.x > p1.x && horizontalDist < 180));
@@ -1892,9 +1920,14 @@ export function computeIntraSheetCableBadges(
     ];
   }
 
+  const sourceBadgeX =
+    fromDirection === 'right' ? p1.x + LABEL_OFFSET : p1.x - LABEL_OFFSET - badgeWidth;
+  const destBadgeX =
+    toDirection === 'left' ? p2.x - LABEL_OFFSET - badgeWidth : p2.x + LABEL_OFFSET;
+
   return [
     {
-      x: p1.x + LABEL_OFFSET,
+      x: sourceBadgeX,
       y: p1.y,
       width: badgeWidth,
       height: badgeHeight,
@@ -1903,7 +1936,7 @@ export function computeIntraSheetCableBadges(
       wirelessArrow: lineStyle === 'wireless' ? 'source' : undefined,
     },
     {
-      x: p2.x - LABEL_OFFSET - badgeWidth,
+      x: destBadgeX,
       y: p2.y,
       width: badgeWidth,
       height: badgeHeight,

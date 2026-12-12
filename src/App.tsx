@@ -11,6 +11,7 @@ import {
   CableConnection,
   AnnotationPin,
   CanvasSymbol,
+  LocationGroup,
   DeviceTemplate,
   SignalCategory,
   EuroblockDisplayMode,
@@ -49,6 +50,12 @@ import {
   traceSignalPath,
 } from './utils/validation';
 import { calculateDeviceHeight, autoSpaceSheetDevices, getDeviceLayout, constrainDevicePosition } from './utils/cadLayout';
+import {
+  arrangeDevicesByLocation,
+  findBestEnclosingZone,
+  generateLocationGroupsFromSheet,
+  mergeLocationWithRackSuffix,
+} from './utils/locationGroups';
 
 import { Header } from './components/Header';
 import { Toolbar, ToolMode } from './components/Toolbar';
@@ -195,6 +202,17 @@ export default function App() {
   const [selectedColorStandardId, setSelectedColorStandardId] = useState<string>('avixa-standard');
   const [isSimulatingSignal, setIsSimulatingSignal] = useState(false);
   const [snapToGrid, setSnapToGrid] = useState(true);
+  const [showLocationZones, setShowLocationZones] = useState(true);
+  const [zoneNotice, setZoneNotice] = useState<{
+    message: string;
+    suggestArrange?: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!zoneNotice) return;
+    const timer = window.setTimeout(() => setZoneNotice(null), 5500);
+    return () => window.clearTimeout(timer);
+  }, [zoneNotice]);
 
   // Canvas Viewport Transforms (framed for the default Extron IN1608 xi MA 70 schematic)
   const [zoom, setZoom] = useState(0.65);
@@ -204,6 +222,7 @@ export default function App() {
   const [selectedDeviceIds, setSelectedDeviceIds] = useState<Set<string>>(new Set());
   const [selectedCableId, setSelectedCableId] = useState<string | null>(null);
   const [selectedSymbolId, setSelectedSymbolId] = useState<string | null>(null);
+  const [selectedLocationGroupId, setSelectedLocationGroupId] = useState<string | null>(null);
   const [activeSymbolPreset, setActiveSymbolPreset] = useState<SymbolPreset>(SYMBOL_PRESETS[0]);
 
   const selectedDeviceId = useMemo(() => {
@@ -497,9 +516,12 @@ export default function App() {
     setWorkspaceMode(mode);
     if (mode === 'commission') {
       setCurrentTool((prev) =>
-        prev === 'wire' || prev === 'symbol' || prev === 'annotate' ? 'select' : prev
+        prev === 'wire' || prev === 'symbol' || prev === 'zone' || prev === 'annotate'
+          ? 'select'
+          : prev
       );
       setSelectedSymbolId(null);
+      setSelectedLocationGroupId(null);
       setSelectedDeviceIds((prev) => {
         if (prev.size <= 1) return prev;
         const first = prev.values().next().value;
@@ -798,33 +820,42 @@ export default function App() {
     [getVisibleCanvasSize, zoom, pan]
   );
 
-  // Frame all placed devices on the active sheet cleanly inside the visible viewport
+  // Frame all placed devices and visible location zones on the active sheet cleanly inside the visible viewport
   const handleFitToView = useCallback(() => {
     const { width, height } = getVisibleCanvasSize();
-    if (!currentSheet || currentSheet.devices.length === 0) {
+    const visibleZones = showLocationZones ? currentSheet?.locationGroups || [] : [];
+    if (!currentSheet || (currentSheet.devices.length === 0 && visibleZones.length === 0)) {
       setZoom(0.75);
       setPan({ x: 24, y: 24 });
       return;
     }
 
     const wiredMap = buildWiredPortMap(currentSheet.cables);
-    const rects = currentSheet.devices.map((d) => {
-      const layout = getDeviceLayout(d, {
-        wiredPortIds: wiredMap.get(d.id),
-        euroblockMode,
-      });
-      return {
-        x: d.x,
-        y: d.y,
-        width: layout.deviceWidth,
-        height: layout.totalHeight,
-      };
-    });
+    const rects = [
+      ...currentSheet.devices.map((d) => {
+        const layout = getDeviceLayout(d, {
+          wiredPortIds: wiredMap.get(d.id),
+          euroblockMode,
+        });
+        return {
+          x: d.x,
+          y: d.y,
+          width: layout.deviceWidth,
+          height: layout.totalHeight,
+        };
+      }),
+      ...visibleZones.map((z) => ({
+        x: z.x,
+        y: Math.max(0, z.y - 20),
+        width: z.width,
+        height: z.height + 20,
+      })),
+    ];
 
     const next = computeFitToContentViewport(rects, width, height);
     setZoom(next.zoom);
     setPan(next.pan);
-  }, [currentSheet, euroblockMode, getVisibleCanvasSize]);
+  }, [currentSheet, euroblockMode, getVisibleCanvasSize, showLocationZones]);
 
   const handleFocusDevice = useCallback(
     (deviceId: string, sheetId: string) => {
@@ -1006,6 +1037,101 @@ export default function App() {
     [activeSheetId]
   );
 
+  // Update AVIXA Location Boundary Zones on active sheet
+  const handleUpdateLocationGroups = useCallback(
+    (newGroups: LocationGroup[]) => {
+      setSheets((prev) =>
+        prev.map((s) => (s.id === activeSheetId ? { ...s, locationGroups: newGroups } : s))
+      );
+    },
+    [activeSheetId]
+  );
+
+  // Auto-generate Location Boundary Zones from existing device location fields on active sheet
+  const handleGenerateLocationZones = useCallback(() => {
+    if (!currentSheet || workspaceMode === 'commission') return;
+    setShowLocationZones(true);
+    const result = generateLocationGroupsFromSheet(
+      currentSheet.devices,
+      currentSheet.cables,
+      currentSheet.locationGroups || [],
+      euroblockMode
+    );
+    if (result.groups.length === 0) {
+      setZoneNotice({
+        message:
+          'No assigned device locations found on this sheet. Assign locations or draw a manual Zone (Z).',
+      });
+      return;
+    }
+    handleUpdateLocationGroups(result.groups);
+    if (result.scatteredLocations.length > 0) {
+      setZoneNotice({
+        message: `Generated ${result.groups.length} location zones. ${result.scatteredLocations.join(', ')} has scattered devices.`,
+        suggestArrange: true,
+      });
+    } else {
+      const detail =
+        result.createdCount > 0
+          ? `Created ${result.createdCount} and updated ${result.updatedCount} location zones.`
+          : `Updated ${result.updatedCount} location zones from device locations.`;
+      setZoneNotice({ message: detail });
+    }
+  }, [currentSheet, workspaceMode, euroblockMode, handleUpdateLocationGroups]);
+
+  // Cluster co-located devices into clean left-to-right AVIXA Location Boundary Zones preserving signal flow
+  const handleArrangeByLocation = useCallback(() => {
+    if (!currentSheet || workspaceMode === 'commission') return;
+    setShowLocationZones(true);
+    const result = arrangeDevicesByLocation(
+      currentSheet.devices,
+      currentSheet.cables,
+      currentSheet.locationGroups || [],
+      euroblockMode
+    );
+    setSheets((prev) =>
+      prev.map((s) =>
+        s.id === activeSheetId
+          ? {
+              ...s,
+              devices: result.devices,
+              locationGroups: result.locationGroups,
+            }
+          : s
+      )
+    );
+    setZoneNotice({
+      message:
+        result.groupCount > 0
+          ? `Arranged devices into ${result.groupCount} location ${result.groupCount === 1 ? 'zone' : 'zones'} preserving signal flow.`
+          : 'Arranged devices on sheet. Assign device locations to wrap them in zones.',
+    });
+
+    // Frame arranged layout cleanly inside the viewport
+    const { width, height } = getVisibleCanvasSize();
+    const wiredMap = buildWiredPortMap(currentSheet.cables);
+    const rects = [
+      ...result.devices.map((d) => {
+        const layout = getDeviceLayout(d, {
+          wiredPortIds: wiredMap.get(d.id),
+          euroblockMode,
+        });
+        return { x: d.x, y: d.y, width: layout.deviceWidth, height: layout.totalHeight };
+      }),
+      ...result.locationGroups.map((z) => ({
+        x: z.x,
+        y: Math.max(0, z.y - 20),
+        width: z.width,
+        height: z.height + 20,
+      })),
+    ];
+    if (rects.length > 0) {
+      const nextVp = computeFitToContentViewport(rects, width, height);
+      setZoom(nextVp.zoom);
+      setPan(nextVp.pan);
+    }
+  }, [currentSheet, workspaceMode, euroblockMode, activeSheetId, getVisibleCanvasSize]);
+
   // Add a symbol from sidebar preset (attaches to selected cable if one is selected, otherwise places cleanly)
   const handleAddSymbolFromSidebar = useCallback(
     (preset: SymbolPreset) => {
@@ -1096,12 +1222,22 @@ export default function App() {
       };
 
       if (currentSheet) {
+        // Auto-assign location if dropped inside a visible Location Boundary Zone
+        const activeZones = showLocationZones ? currentSheet.locationGroups || [] : [];
+        if (activeZones.length > 0) {
+          const dropZone = findBestEnclosingZone(newDev, activeZones, undefined, euroblockMode);
+          if (dropZone && dropZone.autoAssignOnDrop !== false) {
+            newDev.location = mergeLocationWithRackSuffix(dropZone.name, newDev.location);
+          }
+        }
         handleUpdateDevices([...currentSheet.devices, newDev]);
         setSelectedDeviceId(newDev.id);
         setSelectedCableId(null);
+        setSelectedSymbolId(null);
+        setSelectedLocationGroupId(null);
       }
     },
-    [currentSheet, handleUpdateDevices]
+    [currentSheet, handleUpdateDevices, showLocationZones, euroblockMode]
   );
 
   // Auto-space current sheet devices maintaining 20px vertical space minimum and cable-type-aware horizontal raceways
@@ -1123,6 +1259,7 @@ export default function App() {
       cables: [],
       annotations: [],
       symbols: [],
+      locationGroups: [],
     };
     setSheets([...sheets, newSheet]);
     setActiveSheetId(newSheet.id);
@@ -1148,7 +1285,7 @@ export default function App() {
 
   // Selection handler supporting single and multi-selection
   const handleSelectElement = (
-    type: 'device' | 'cable' | 'symbol' | null,
+    type: 'device' | 'cable' | 'symbol' | 'location' | null,
     id: string | null,
     isMulti: boolean = false
   ) => {
@@ -1170,18 +1307,27 @@ export default function App() {
       }
       setSelectedCableId(null);
       setSelectedSymbolId(null);
+      setSelectedLocationGroupId(null);
     } else if (type === 'cable') {
       setSelectedCableId(id);
       setSelectedDeviceIds(new Set());
       setSelectedSymbolId(null);
+      setSelectedLocationGroupId(null);
     } else if (type === 'symbol') {
       setSelectedSymbolId(id);
       setSelectedDeviceIds(new Set());
       setSelectedCableId(null);
+      setSelectedLocationGroupId(null);
+    } else if (type === 'location') {
+      setSelectedLocationGroupId(id);
+      setSelectedDeviceIds(new Set());
+      setSelectedCableId(null);
+      setSelectedSymbolId(null);
     } else {
       setSelectedDeviceIds(new Set());
       setSelectedCableId(null);
       setSelectedSymbolId(null);
+      setSelectedLocationGroupId(null);
     }
   };
 
@@ -1193,6 +1339,7 @@ export default function App() {
     });
     setSelectedCableId(null);
     setSelectedSymbolId(null);
+    setSelectedLocationGroupId(null);
   }, []);
 
   // Delete selected item or items (locked in Commission mode)
@@ -1213,6 +1360,11 @@ export default function App() {
     } else if (selectedSymbolId) {
       handleUpdateSymbols((currentSheet.symbols || []).filter((s) => s.id !== selectedSymbolId));
       setSelectedSymbolId(null);
+    } else if (selectedLocationGroupId) {
+      handleUpdateLocationGroups(
+        (currentSheet.locationGroups || []).filter((g) => g.id !== selectedLocationGroupId)
+      );
+      setSelectedLocationGroupId(null);
     }
   }, [
     currentSheet,
@@ -1220,9 +1372,11 @@ export default function App() {
     selectedDeviceIds,
     selectedCableId,
     selectedSymbolId,
+    selectedLocationGroupId,
     handleUpdateDevices,
     handleUpdateCables,
     handleUpdateSymbols,
+    handleUpdateLocationGroups,
   ]);
 
   // Keyboard Shortcuts
@@ -1280,6 +1434,7 @@ export default function App() {
         if (keyLower === 'h') setCurrentTool('pan');
         if (workspaceMode !== 'commission' && keyLower === 'w') setCurrentTool('wire');
         if (workspaceMode !== 'commission' && keyLower === 's') setCurrentTool('symbol');
+        if (workspaceMode !== 'commission' && keyLower === 'z') setCurrentTool('zone');
         if (keyLower === 't') setCurrentTool('tracer');
         if (workspaceMode !== 'commission' && keyLower === 'c') setCurrentTool('annotate');
       }
@@ -1297,6 +1452,7 @@ export default function App() {
         setSelectedDeviceIds(new Set());
         setSelectedCableId(null);
         setSelectedSymbolId(null);
+        setSelectedLocationGroupId(null);
       }
     };
 
@@ -1436,10 +1592,14 @@ export default function App() {
             onToggleSignalSimulation={() => setIsSimulatingSignal(!isSimulatingSignal)}
             snapToGrid={snapToGrid}
             onToggleSnapToGrid={() => setSnapToGrid(!snapToGrid)}
+            showLocationZones={showLocationZones}
+            onToggleShowLocationZones={() => setShowLocationZones((prev) => !prev)}
+            onGenerateLocationZones={handleGenerateLocationZones}
+            onArrangeByLocation={handleArrangeByLocation}
             selectedElementCount={
               selectedDeviceIds.size > 0
                 ? selectedDeviceIds.size
-                : selectedCableId || selectedSymbolId
+                : selectedCableId || selectedSymbolId || selectedLocationGroupId
                 ? 1
                 : 0
             }
@@ -1449,7 +1609,9 @@ export default function App() {
               handleUpdateDevices([]);
               handleUpdateCables([]);
               handleUpdateSymbols([]);
+              handleUpdateLocationGroups([]);
               setSelectedSymbolId(null);
+              setSelectedLocationGroupId(null);
             }}
             onAutoSpaceLayout={handleAutoSpaceCurrentSheet}
             onOpenFieldView={openFieldView}
@@ -1509,6 +1671,8 @@ export default function App() {
               cables={currentSheet?.cables || []}
               annotations={currentSheet?.annotations || []}
               symbols={currentSheet?.symbols || []}
+              locationGroups={currentSheet?.locationGroups || []}
+              showLocationZones={showLocationZones}
               currentTool={currentTool}
               onSelectTool={setCurrentTool}
               activeSymbolPreset={activeSymbolPreset}
@@ -1527,6 +1691,9 @@ export default function App() {
               onUpdateCables={handleUpdateCables}
               onUpdateAnnotations={handleUpdateAnnotations}
               onUpdateSymbols={handleUpdateSymbols}
+              onUpdateLocationGroups={handleUpdateLocationGroups}
+              onGenerateLocationZones={handleGenerateLocationZones}
+              onArrangeByLocation={handleArrangeByLocation}
               onPanChange={setPan}
               onSelectElement={(type, id, isMulti) => {
                 handleSelectElement(type, id, isMulti);
@@ -1540,6 +1707,7 @@ export default function App() {
               onSelectMultipleDevices={handleSelectMultipleDevices}
               selectedCableId={selectedCableId}
               selectedSymbolId={selectedSymbolId}
+              selectedLocationGroupId={selectedLocationGroupId}
               onAddDeviceFromTemplate={handleAddDeviceFromTemplate}
               sheets={sheets}
               currentSheetId={activeSheetId}
@@ -1554,6 +1722,36 @@ export default function App() {
               onOpenProjectMetadata={() => setIsProjectMetadataOpen(true)}
               onOpenSheetManager={() => setIsSheetManagerOpen(true)}
             />
+
+            {/* Non-blocking Location Zone Feedback Toast */}
+            {zoneNotice && (
+              <div
+                data-testid="location-zone-toast"
+                data-canvas-hud="true"
+                className="absolute top-4 left-1/2 -translate-x-1/2 z-45 bg-surface/95 border border-border rounded-xl px-3.5 py-2 shadow-2xl backdrop-blur-md flex items-center gap-3 text-xs text-foreground max-w-[90%]"
+              >
+                <span className="truncate">{zoneNotice.message}</span>
+                {zoneNotice.suggestArrange && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setZoneNotice(null);
+                      handleArrangeByLocation();
+                    }}
+                    className="px-2.5 py-1 rounded-md bg-accent/20 hover:bg-accent/30 text-sky-300 font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    Arrange by Location
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setZoneNotice(null)}
+                  className="text-muted hover:text-foreground text-xs whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
 
             {/* Floating Bottom-Right Canvas Zoom Control */}
             <CanvasZoomControl
