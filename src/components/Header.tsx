@@ -1,6 +1,11 @@
 import React from 'react';
 import {
   FileDown,
+  FilePlus2,
+  FolderOpen,
+  Save,
+  SaveAll,
+  Check,
   Layers,
   FolderGit2,
   SlidersHorizontal,
@@ -14,12 +19,28 @@ import {
   Tag,
   ClipboardCheck,
   Wrench,
+  Minus,
+  Square,
+  Copy,
+  X,
 } from 'lucide-react';
 import { Dropdown, Separator } from '@heroui/react';
 import { ProjectMetadata } from '../types/cad';
 
 interface HeaderProps {
   metadata: ProjectMetadata;
+  hasUnsavedChanges: boolean;
+  justSaved: boolean;
+  savedProjectsCount: number;
+  isElectron: boolean;
+  isWindowMaximized: boolean;
+  onMinimizeWindow: () => void;
+  onToggleMaximizeWindow: () => void;
+  onCloseApp: () => void;
+  onNewProject: () => void;
+  onOpenProject: () => void;
+  onSaveProject: () => void;
+  onSaveProjectAs: () => void;
   onOpenProjectMetadata: () => void;
   onOpenSheetManager: () => void;
   onOpenPdfModal: () => void;
@@ -36,13 +57,25 @@ interface HeaderProps {
 }
 
 const MENU_POPOVER_CLASS =
-  'bg-overlay border border-border rounded-xl shadow-2xl p-1.5 min-w-[240px] z-50';
+  'bg-overlay border border-border rounded-xl shadow-2xl p-1.5 min-w-[260px] z-50';
 
 const MENU_ITEM_CLASS =
   'flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg text-xs text-foreground cursor-pointer outline-none transition-colors data-[hovered]:bg-default data-[focused]:bg-default';
 
 export const Header: React.FC<HeaderProps> = ({
   metadata,
+  hasUnsavedChanges,
+  justSaved,
+  savedProjectsCount,
+  isElectron,
+  isWindowMaximized,
+  onMinimizeWindow,
+  onToggleMaximizeWindow,
+  onCloseApp,
+  onNewProject,
+  onOpenProject,
+  onSaveProject,
+  onSaveProjectAs,
   onOpenProjectMetadata,
   onOpenSheetManager,
   onOpenPdfModal,
@@ -59,6 +92,18 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const handleProjectAction = (key: React.Key) => {
     switch (String(key)) {
+      case 'new-project':
+        onNewProject();
+        break;
+      case 'open-project':
+        onOpenProject();
+        break;
+      case 'save-project':
+        onSaveProject();
+        break;
+      case 'save-project-as':
+        onSaveProjectAs();
+        break;
       case 'project-info':
         onOpenProjectMetadata();
         break;
@@ -107,7 +152,7 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="h-11 sm:h-12 bg-surface border-b border-border px-2.5 sm:px-4 flex items-center justify-between gap-2 md:grid md:grid-cols-[1fr_auto_1fr] md:gap-4 select-none text-foreground z-30 shrink-0 overflow-hidden">
+    <header className="app-drag-region h-11 sm:h-12 bg-surface border-b border-border pl-2.5 sm:pl-4 pr-0 flex items-center justify-between gap-2 md:grid md:grid-cols-[1fr_auto_1fr] md:gap-3 select-none text-foreground z-30 shrink-0 overflow-hidden">
       {/* Left: Brand Wordmark + Project & Engineering Menus */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 md:min-w-0 md:justify-self-start">
         <div className="flex items-center gap-2 shrink-0">
@@ -139,7 +184,7 @@ export const Header: React.FC<HeaderProps> = ({
 
         <Separator orientation="vertical" className="hidden sm:block h-4 mx-1.5 shrink-0" />
 
-        <nav aria-label="Workspace Menus" className="flex items-center gap-0.5 sm:gap-2 shrink-0">
+        <nav aria-label="Workspace Menus" className="app-no-drag flex items-center gap-0.5 sm:gap-2 shrink-0">
           {/* Project Menu (includes Export actions) */}
           <Dropdown>
             <Dropdown.Trigger
@@ -155,6 +200,69 @@ export const Header: React.FC<HeaderProps> = ({
                 onAction={handleProjectAction}
                 className="outline-none flex flex-col gap-0.5"
               >
+                <Dropdown.Item
+                  id="new-project"
+                  textValue="New Project"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FilePlus2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">New Project...</div>
+                      <div className="text-[10px] text-muted truncate">Blank schematic or AV template</div>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-mono text-muted shrink-0">Alt+N</span>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="open-project"
+                  textValue="Open Project"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FolderOpen className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">
+                        Open Project...{savedProjectsCount > 0 ? ` (${savedProjectsCount})` : ''}
+                      </div>
+                      <div className="text-[10px] text-muted truncate">Saved library or .schemav.json file</div>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-mono text-muted shrink-0">Ctrl+O</span>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="save-project"
+                  textValue="Save Project"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Save className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Save Project</div>
+                      <div className="text-[10px] text-muted truncate">
+                        {hasUnsavedChanges ? 'Save latest edits to library' : 'All changes saved'}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-mono text-muted shrink-0">Ctrl+S</span>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="save-project-as"
+                  textValue="Save Project As or Download File"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <SaveAll className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Save As / Download File...</div>
+                      <div className="text-[10px] text-muted truncate">Save named copy or export .schemav.json</div>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-mono text-muted shrink-0">⇧Ctrl+S</span>
+                </Dropdown.Item>
+
+                <Separator className="my-1" />
+
                 <Dropdown.Item
                   id="project-info"
                   textValue="Project Info and Revisions"
@@ -368,13 +476,13 @@ export const Header: React.FC<HeaderProps> = ({
         </nav>
       </div>
 
-      {/* Center: Project Title & Quiet Revision */}
-      <div className="flex items-center justify-end md:justify-center min-w-0 flex-1 md:flex-initial md:justify-self-center">
+      {/* Center: Project Title, Quiet Revision & Save State */}
+      <div className="flex items-center justify-center min-w-0 flex-1 md:flex-initial md:justify-self-center">
         <button
           type="button"
           onClick={onOpenProjectMetadata}
           aria-label="Edit Project Information, Title Block and Revision History"
-          className="inline-flex items-center gap-1.5 min-w-0 max-w-full md:max-w-[360px] lg:max-w-[440px] text-xs text-muted hover:text-foreground transition-colors rounded-md px-1.5 sm:px-2 py-1 hover:bg-default/50 focus-visible:outline-2 focus-visible:outline-focus cursor-pointer"
+          className="app-no-drag inline-flex items-center gap-1.5 min-w-0 max-w-full md:max-w-[300px] lg:max-w-[420px] xl:max-w-[520px] text-xs text-muted hover:text-foreground transition-colors rounded-md px-1.5 sm:px-2 py-1 hover:bg-default/50 focus-visible:outline-2 focus-visible:outline-focus cursor-pointer"
         >
           <span className="truncate font-medium text-foreground/95">
             {metadata.name}
@@ -389,11 +497,73 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             </>
           )}
+          {justSaved ? (
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400 shrink-0 ml-1">
+              <Check className="w-3 h-3 shrink-0" />
+              <span className="hidden sm:inline">Saved</span>
+            </span>
+          ) : (
+            hasUnsavedChanges && (
+              <span
+                title="Unsaved changes (save via Project → Save Project or Ctrl+S)"
+                aria-label="Unsaved changes"
+                className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0 ml-0.5"
+              />
+            )
+          )}
         </button>
       </div>
 
-      {/* Right: Balanced Spacer (desktop 3-column grid only) */}
-      <div aria-hidden="true" className="hidden md:block justify-self-end" />
+      {/* Right: PC Desktop Window Controls (Minimize / Maximize / Close) */}
+      <div
+        role="group"
+        aria-label="Window Controls"
+        className="app-no-drag flex items-stretch h-full shrink-0 md:justify-self-end"
+      >
+        {isElectron && (
+          <button
+            type="button"
+            onClick={onMinimizeWindow}
+            aria-label="Minimize Window"
+            title="Minimize"
+            className="inline-flex items-center justify-center w-10 sm:w-11 h-full text-muted hover:text-foreground hover:bg-default/70 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-focus"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onToggleMaximizeWindow}
+          aria-label={isWindowMaximized ? 'Restore Window' : 'Maximize Window'}
+          title={
+            isElectron
+              ? isWindowMaximized
+                ? 'Restore Down'
+                : 'Maximize'
+              : isWindowMaximized
+              ? 'Exit Fullscreen'
+              : 'Fullscreen'
+          }
+          className="hidden sm:inline-flex items-center justify-center w-10 sm:w-11 h-full text-muted hover:text-foreground hover:bg-default/70 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-focus"
+        >
+          {isWindowMaximized ? (
+            <Copy className="w-3 h-3" />
+          ) : (
+            <Square className="w-3 h-3" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onCloseApp}
+          aria-label="Close Application"
+          title="Close SchemAV"
+          className="inline-flex items-center justify-center w-11 sm:w-12 h-full text-muted hover:text-white hover:bg-red-600 active:bg-red-700 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-focus"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
     </header>
   );
 };

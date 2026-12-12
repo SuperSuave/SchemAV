@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   CanvasSheet,
   ProjectMetadata,
@@ -24,10 +24,21 @@ import {
   mergeCableCommissioning,
   savePersistedProject,
 } from './utils/commissioning';
+import {
+  cloneTemplateAsNewProject,
+  createProjectSnapshotHash,
+  deleteSavedProject,
+  duplicateSavedProject,
+  loadSavedProjects,
+  persistSavedProjects,
+  ProjectStatePayload,
+  SavedProjectRecord,
+  saveProjectAsCopy,
+  upsertSavedProject,
+} from './utils/projectLibrary';
 import { SYMBOL_PRESETS, SymbolPreset, createSymbolFromPreset } from './utils/cableSymbols';
 import {
   PROJECT_TEMPLATES,
-  ProjectTemplate,
 } from './data/templates';
 import {
   DEFAULT_DEVICE_TEMPLATES,
@@ -56,6 +67,18 @@ import { PdfExportModal } from './components/PdfExportModal';
 import { CollaborationModal } from './components/CollaborationModal';
 import { ProjectMetadataModal } from './components/ProjectMetadataModal';
 import { SheetManagerModal } from './components/SheetManagerModal';
+import { NewProjectModal } from './components/NewProjectModal';
+import { OpenProjectModal } from './components/OpenProjectModal';
+import { SaveProjectAsModal } from './components/SaveProjectAsModal';
+import { CloseAppModal } from './components/CloseAppModal';
+import {
+  getDesktopBridge,
+  isElectronDesktop,
+  requestCloseWindow,
+  requestMinimizeWindow,
+  requestToggleMaximizeWindow,
+  resolveWindowCloseAction,
+} from './utils/desktopWindow';
 import {
   CommissioningSidebar,
   CommissioningEntityTab,
@@ -209,6 +232,12 @@ export default function App() {
   } | null>(null);
   const [isProjectMetadataOpen, setIsProjectMetadataOpen] = useState(false);
   const [isSheetManagerOpen, setIsSheetManagerOpen] = useState(false);
+  const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
+  const [isOpenProjectModalOpen, setIsOpenProjectModalOpen] = useState(false);
+  const [isSaveAsModalOpen, setIsSaveAsModalOpen] = useState(false);
+  const [isCloseAppModalOpen, setIsCloseAppModalOpen] = useState(false);
+  const [isWindowMaximized, setIsWindowMaximized] = useState(false);
+  const isElectron = useMemo(() => isElectronDesktop(), []);
   const [isWireLabelStudioOpen, setIsWireLabelStudioOpen] = useState(false);
   const [wireLabelFocusCableId, setWireLabelFocusCableId] = useState<string | null>(null);
   const [isAsBuiltReportOpen, setIsAsBuiltReportOpen] = useState(false);
@@ -219,6 +248,82 @@ export default function App() {
   const [terminationContextCable, setTerminationContextCable] =
     useState<TerminationContextCable | null>(null);
 
+  // Saved Projects Library (localStorage-backed multi-project workspace)
+  const [savedProjects, setSavedProjects] = useState<SavedProjectRecord[]>(() =>
+    loadSavedProjects()
+  );
+  const [justSaved, setJustSaved] = useState(false);
+  const savedFeedbackTimerRef = useRef<number | null>(null);
+
+  const flashSavedIndicator = useCallback(() => {
+    setJustSaved(true);
+    if (savedFeedbackTimerRef.current !== null) {
+      window.clearTimeout(savedFeedbackTimerRef.current);
+    }
+    savedFeedbackTimerRef.current = window.setTimeout(() => {
+      setJustSaved(false);
+      savedFeedbackTimerRef.current = null;
+    }, 2400);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (savedFeedbackTimerRef.current !== null) {
+        window.clearTimeout(savedFeedbackTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Keep Maximize / Restore window icon synced with Electron or browser fullscreen state
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (bridge?.isElectron) {
+      let active = true;
+      bridge
+        .isWindowMaximized?.()
+        .then((maximized) => {
+          if (active) setIsWindowMaximized(Boolean(maximized));
+        })
+        .catch(() => {});
+      const unsubscribe = bridge.onMaximizedChange?.((maximized) => {
+        setIsWindowMaximized(Boolean(maximized));
+      });
+      return () => {
+        active = false;
+        unsubscribe?.();
+      };
+    }
+
+    const handleFullscreenChange = () => {
+      setIsWindowMaximized(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    };
+  }, []);
+
+  // Track whether active project differs from its saved library entry
+  const currentSnapshotHash = useMemo(
+    () => createProjectSnapshotHash(metadata, sheets),
+    [metadata, sheets]
+  );
+
+  const savedRecordForCurrent = useMemo(
+    () => savedProjects.find((p) => p.id === metadata.id) || null,
+    [savedProjects, metadata.id]
+  );
+
+  const savedRecordHash = useMemo(
+    () =>
+      savedRecordForCurrent
+        ? createProjectSnapshotHash(savedRecordForCurrent.metadata, savedRecordForCurrent.sheets)
+        : null,
+    [savedRecordForCurrent]
+  );
+
+  const hasUnsavedChanges = savedRecordHash === null || savedRecordHash !== currentSnapshotHash;
+
   // Auto-persist active project sheets + metadata (including commissioning records) to localStorage
   useEffect(() => {
     savePersistedProject(metadata, sheets, activeSheetId);
@@ -228,6 +333,165 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('av_custom_templates', JSON.stringify(customTemplates));
   }, [customTemplates]);
+
+  const applyLoadedProjectPayload = useCallback((payload: ProjectStatePayload) => {
+    setMetadata(payload.metadata);
+    setSheets(payload.sheets);
+    setActiveSheetId(payload.activeSheetId || payload.sheets[0]?.id || '');
+    setSelectedDeviceIds(new Set());
+    setSelectedCableId(null);
+    setSelectedSymbolId(null);
+    setLastImportUndo(null);
+    const firstSheet =
+      payload.sheets.find((s) => s.id === payload.activeSheetId) || payload.sheets[0];
+    if (firstSheet && firstSheet.devices.length === 0) {
+      setZoom(0.85);
+      setPan({ x: 24, y: 24 });
+    } else {
+      setZoom(0.65);
+      setPan({ x: 12, y: 12 });
+    }
+  }, []);
+
+  const handleSaveCurrentProject = useCallback(() => {
+    let savedId = metadata.id;
+    setSavedProjects((prev) => {
+      const result = upsertSavedProject(prev, {
+        id: metadata.id,
+        metadata,
+        sheets,
+        activeSheetId,
+      });
+      savedId = result.savedRecord.id;
+      persistSavedProjects(result.projects);
+      return result.projects;
+    });
+    if (savedId && savedId !== metadata.id) {
+      setMetadata((prev) => ({ ...prev, id: savedId }));
+    }
+    flashSavedIndicator();
+  }, [metadata, sheets, activeSheetId, flashSavedIndicator]);
+
+  const handleSaveProjectAsCopy = useCallback(
+    (newName: string, newRevision: string) => {
+      let nextRecord: SavedProjectRecord | null = null;
+      setSavedProjects((prev) => {
+        const result = saveProjectAsCopy(prev, {
+          newName,
+          newRevision,
+          metadata,
+          sheets,
+          activeSheetId,
+        });
+        nextRecord = result.savedRecord;
+        persistSavedProjects(result.projects);
+        return result.projects;
+      });
+      if (nextRecord) {
+        const created = nextRecord as SavedProjectRecord;
+        setMetadata(created.metadata);
+      }
+      flashSavedIndicator();
+    },
+    [metadata, sheets, activeSheetId, flashSavedIndicator]
+  );
+
+  const handleCreateNewProject = useCallback(
+    (payload: ProjectStatePayload, options: { saveCurrentFirst: boolean }) => {
+      setSavedProjects((prev) => {
+        let nextList = prev;
+        if (options.saveCurrentFirst) {
+          nextList = upsertSavedProject(nextList, {
+            id: metadata.id,
+            metadata,
+            sheets,
+            activeSheetId,
+          }).projects;
+        }
+        nextList = upsertSavedProject(nextList, {
+          id: payload.metadata.id,
+          metadata: payload.metadata,
+          sheets: payload.sheets,
+          activeSheetId: payload.activeSheetId,
+        }).projects;
+        persistSavedProjects(nextList);
+        return nextList;
+      });
+      applyLoadedProjectPayload(payload);
+    },
+    [metadata, sheets, activeSheetId, applyLoadedProjectPayload]
+  );
+
+  const handleOpenSavedProject = useCallback(
+    (record: SavedProjectRecord, options: { saveCurrentFirst: boolean }) => {
+      if (options.saveCurrentFirst) {
+        setSavedProjects((prev) => {
+          const next = upsertSavedProject(prev, {
+            id: metadata.id,
+            metadata,
+            sheets,
+            activeSheetId,
+          }).projects;
+          persistSavedProjects(next);
+          return next;
+        });
+      }
+      const cloned: ProjectStatePayload = {
+        metadata: JSON.parse(JSON.stringify(record.metadata)),
+        sheets: JSON.parse(JSON.stringify(record.sheets)),
+        activeSheetId: record.activeSheetId,
+      };
+      applyLoadedProjectPayload(cloned);
+    },
+    [metadata, sheets, activeSheetId, applyLoadedProjectPayload]
+  );
+
+  const handleOpenProjectFromFile = useCallback(
+    (
+      payload: ProjectStatePayload,
+      options: { saveCurrentFirst: boolean; saveOpenedToLibrary: boolean }
+    ) => {
+      setSavedProjects((prev) => {
+        let nextList = prev;
+        if (options.saveCurrentFirst) {
+          nextList = upsertSavedProject(nextList, {
+            id: metadata.id,
+            metadata,
+            sheets,
+            activeSheetId,
+          }).projects;
+        }
+        if (options.saveOpenedToLibrary) {
+          nextList = upsertSavedProject(nextList, {
+            id: payload.metadata.id,
+            metadata: payload.metadata,
+            sheets: payload.sheets,
+            activeSheetId: payload.activeSheetId,
+          }).projects;
+        }
+        persistSavedProjects(nextList);
+        return nextList;
+      });
+      applyLoadedProjectPayload(payload);
+    },
+    [metadata, sheets, activeSheetId, applyLoadedProjectPayload]
+  );
+
+  const handleDuplicateSavedProject = useCallback((projectId: string) => {
+    setSavedProjects((prev) => {
+      const { projects } = duplicateSavedProject(prev, projectId);
+      persistSavedProjects(projects);
+      return projects;
+    });
+  }, []);
+
+  const handleDeleteSavedProject = useCallback((projectId: string) => {
+    setSavedProjects((prev) => {
+      const next = deleteSavedProject(prev, projectId);
+      persistSavedProjects(next);
+      return next;
+    });
+  }, []);
 
   const handleChangeWorkspaceMode = useCallback((mode: WorkspaceMode) => {
     setWorkspaceMode(mode);
@@ -964,18 +1228,45 @@ export default function App() {
   // Keyboard Shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if typing in form controls or when a dialog is open
+      const hasModifier = e.ctrlKey || e.metaKey;
+      const keyLower = e.key.toLowerCase();
+
+      // Project file shortcuts work anywhere outside open dialogs
+      const dialogOpen = Boolean(document.querySelector('[role="dialog"]'));
+      if (!dialogOpen) {
+        if (hasModifier && keyLower === 's') {
+          e.preventDefault();
+          if (e.shiftKey) {
+            setIsSaveAsModalOpen(true);
+          } else {
+            handleSaveCurrentProject();
+          }
+          return;
+        }
+        if (hasModifier && keyLower === 'o') {
+          e.preventDefault();
+          setIsOpenProjectModalOpen(true);
+          return;
+        }
+        if (e.altKey && !hasModifier && keyLower === 'n') {
+          e.preventDefault();
+          setIsNewProjectModalOpen(true);
+          return;
+        }
+      }
+
+      // Ignore canvas shortcuts if typing in form controls or when a dialog is open
       const target = e.target as HTMLElement | null;
       if (
         !target ||
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
         target.isContentEditable ||
-        document.querySelector('[role="dialog"]')
+        dialogOpen
       ) {
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A')) {
+      if (hasModifier && keyLower === 'a') {
         if (workspaceMode === 'commission') return;
         e.preventDefault();
         if (currentSheet) {
@@ -984,12 +1275,14 @@ export default function App() {
         return;
       }
 
-      if (e.key === 'v' || e.key === 'V') setCurrentTool('select');
-      if (e.key === 'h' || e.key === 'H') setCurrentTool('pan');
-      if (workspaceMode !== 'commission' && (e.key === 'w' || e.key === 'W')) setCurrentTool('wire');
-      if (workspaceMode !== 'commission' && (e.key === 's' || e.key === 'S')) setCurrentTool('symbol');
-      if (e.key === 't' || e.key === 'T') setCurrentTool('tracer');
-      if (workspaceMode !== 'commission' && (e.key === 'c' || e.key === 'C')) setCurrentTool('annotate');
+      if (!hasModifier && !e.altKey) {
+        if (keyLower === 'v') setCurrentTool('select');
+        if (keyLower === 'h') setCurrentTool('pan');
+        if (workspaceMode !== 'commission' && keyLower === 'w') setCurrentTool('wire');
+        if (workspaceMode !== 'commission' && keyLower === 's') setCurrentTool('symbol');
+        if (keyLower === 't') setCurrentTool('tracer');
+        if (workspaceMode !== 'commission' && keyLower === 'c') setCurrentTool('annotate');
+      }
       if (e.shiftKey && (e.key === '!' || e.code === 'Digit1')) {
         e.preventDefault();
         handleFitToView();
@@ -1009,7 +1302,15 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [currentSheet, workspaceMode, handleSelectMultipleDevices, handleDeleteSelected, handleToggleSidebar, handleFitToView]);
+  }, [
+    currentSheet,
+    workspaceMode,
+    handleSelectMultipleDevices,
+    handleDeleteSelected,
+    handleToggleSidebar,
+    handleFitToView,
+    handleSaveCurrentProject,
+  ]);
 
   // Calculate live 70V / 100V overload status across project sheets
   const has70vOverload = useMemo(() => {
@@ -1066,12 +1367,42 @@ export default function App() {
           onOpenAsBuiltReport={() => setIsAsBuiltReportOpen(true)}
           onOpenTemplatesModal={() => setIsTemplatesModalOpen(true)}
           onOpenTerminationLibrary={handleOpenTerminationLibrary}
+          onNewProject={() => setIsNewProjectModalOpen(true)}
+          onOpenProject={() => setIsOpenProjectModalOpen(true)}
+          onSaveProject={handleSaveCurrentProject}
+          justSaved={justSaved}
         />
       ) : (
         <>
-          {/* 3-Zone Clean Top Bar */}
+          {/* 3-Zone Clean PC Top Menu Bar */}
           <Header
             metadata={metadata}
+            hasUnsavedChanges={hasUnsavedChanges}
+            justSaved={justSaved}
+            savedProjectsCount={savedProjects.length}
+            isElectron={isElectron}
+            isWindowMaximized={isWindowMaximized}
+            onMinimizeWindow={() => requestMinimizeWindow()}
+            onToggleMaximizeWindow={() => {
+              void requestToggleMaximizeWindow();
+            }}
+            onCloseApp={() => {
+              const action = resolveWindowCloseAction({ isElectron, hasUnsavedChanges });
+              if (action === 'close-native') {
+                requestCloseWindow();
+                return;
+              }
+              if (action === 'browser-close-notice') {
+                requestCloseWindow();
+                setIsCloseAppModalOpen(true);
+                return;
+              }
+              setIsCloseAppModalOpen(true);
+            }}
+            onNewProject={() => setIsNewProjectModalOpen(true)}
+            onOpenProject={() => setIsOpenProjectModalOpen(true)}
+            onSaveProject={handleSaveCurrentProject}
+            onSaveProjectAs={() => setIsSaveAsModalOpen(true)}
             onOpenProjectMetadata={() => setIsProjectMetadataOpen(true)}
             onOpenSheetManager={() => setIsSheetManagerOpen(true)}
             onOpenPdfModal={() => setIsPdfModalOpen(true)}
@@ -1355,11 +1686,8 @@ export default function App() {
         isOpen={isTemplatesModalOpen}
         onClose={() => setIsTemplatesModalOpen(false)}
         onSelectTemplate={(template) => {
-          setMetadata(template.metadata);
-          setSheets(template.sheets);
-          setActiveSheetId(template.sheets[0].id);
-          setSelectedDeviceId(null);
-          setSelectedCableId(null);
+          const cloned = cloneTemplateAsNewProject(template);
+          applyLoadedProjectPayload(cloned);
         }}
       />
 
@@ -1472,6 +1800,64 @@ export default function App() {
         initialDetailId={terminationInitialDetailId}
         contextCable={terminationContextCable}
         onAssignDetailToCableEnd={handleAssignCableTerminationDetail}
+      />
+
+      {/* Start a New Project Modal */}
+      <NewProjectModal
+        isOpen={isNewProjectModalOpen}
+        onClose={() => setIsNewProjectModalOpen(false)}
+        currentMetadata={metadata}
+        hasUnsavedChanges={hasUnsavedChanges}
+        onCreateProject={handleCreateNewProject}
+      />
+
+      {/* Open Saved Project / .schemav.json File Modal */}
+      <OpenProjectModal
+        isOpen={isOpenProjectModalOpen}
+        onClose={() => setIsOpenProjectModalOpen(false)}
+        savedProjects={savedProjects}
+        currentMetadata={metadata}
+        hasUnsavedChanges={hasUnsavedChanges}
+        onOpenSavedProject={handleOpenSavedProject}
+        onOpenFromFile={handleOpenProjectFromFile}
+        onSaveCurrentProject={handleSaveCurrentProject}
+        onDuplicateSavedProject={handleDuplicateSavedProject}
+        onDeleteSavedProject={handleDeleteSavedProject}
+        onRequestNewProject={() => setIsNewProjectModalOpen(true)}
+      />
+
+      {/* Save Project As / Download .schemav.json File Modal */}
+      <SaveProjectAsModal
+        isOpen={isSaveAsModalOpen}
+        onClose={() => setIsSaveAsModalOpen(false)}
+        metadata={metadata}
+        sheets={sheets}
+        activeSheetId={activeSheetId}
+        onSaveAsCopy={handleSaveProjectAsCopy}
+      />
+
+      {/* Close PC Application / Unsaved Changes Guard Modal */}
+      <CloseAppModal
+        isOpen={isCloseAppModalOpen}
+        onCancel={() => setIsCloseAppModalOpen(false)}
+        projectName={metadata.name}
+        hasUnsavedChanges={hasUnsavedChanges}
+        isElectron={isElectron}
+        onSaveAndClose={() => {
+          handleSaveCurrentProject();
+          const result = requestCloseWindow();
+          if (result === 'electron') {
+            setIsCloseAppModalOpen(false);
+          }
+        }}
+        onCloseWithoutSaving={() => {
+          const result = requestCloseWindow();
+          if (result === 'electron') {
+            setIsCloseAppModalOpen(false);
+          } else {
+            setIsCloseAppModalOpen(false);
+          }
+        }}
       />
     </div>
   );

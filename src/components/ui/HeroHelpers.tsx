@@ -16,6 +16,7 @@ export interface AppModalProps {
   headerExtra?: React.ReactNode;
   footer?: React.ReactNode;
   maxWidthClass?: string;
+  containerSize?: 'xs' | 'sm' | 'md' | 'lg' | 'cover' | 'full';
   dialogClassName?: string;
   bodyClassName?: string;
   children: React.ReactNode;
@@ -34,6 +35,7 @@ export const AppModal: React.FC<AppModalProps> = ({
   headerExtra,
   footer,
   maxWidthClass = 'max-w-3xl',
+  containerSize = 'cover',
   dialogClassName = 'max-h-[90vh]',
   bodyClassName = 'p-5',
   children,
@@ -43,7 +45,7 @@ export const AppModal: React.FC<AppModalProps> = ({
   return (
     <Modal isOpen={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
       <Modal.Backdrop variant="blur" isDismissable>
-        <Modal.Container size="cover" scroll="inside" placement="center" className="p-4">
+        <Modal.Container size={containerSize} scroll="inside" placement="center" className="p-4">
           <Modal.Dialog
             className={`w-full ${maxWidthClass} ${dialogClassName} flex flex-col overflow-hidden bg-surface border border-border rounded-xl shadow-2xl p-0`}
           >

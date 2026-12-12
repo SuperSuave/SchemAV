@@ -8,12 +8,15 @@ import {
   ChevronRight,
   ClipboardCheck,
   Cpu,
+  FilePlus2,
   FileSpreadsheet,
+  FolderOpen,
   Layers,
   LayoutGrid,
   LayoutTemplate,
   MapPin,
   Monitor,
+  Save,
   Search,
   Server,
   SlidersHorizontal,
@@ -72,6 +75,10 @@ interface MobileFieldViewProps {
   onOpenAsBuiltReport: () => void;
   onOpenTemplatesModal: () => void;
   onOpenTerminationLibrary: (detailId?: string, context?: TerminationContextCable) => void;
+  onNewProject: () => void;
+  onOpenProject: () => void;
+  onSaveProject: () => void;
+  justSaved: boolean;
 }
 
 export const MobileFieldView: React.FC<MobileFieldViewProps> = ({
@@ -94,6 +101,10 @@ export const MobileFieldView: React.FC<MobileFieldViewProps> = ({
   onOpenAsBuiltReport,
   onOpenTemplatesModal,
   onOpenTerminationLibrary,
+  onNewProject,
+  onOpenProject,
+  onSaveProject,
+  justSaved,
 }) => {
   const [activeTab, setActiveTab] = useState<MobileBottomTab>('devices');
   const [scopeAllSheets, setScopeAllSheets] = useState(false);
@@ -833,6 +844,41 @@ export const MobileFieldView: React.FC<MobileFieldViewProps> = ({
                   {opt.label}
                 </button>
               ))}
+            </div>
+          </section>
+
+          {/* Project Files (New / Open / Save) */}
+          <section className="space-y-2">
+            <h2 className="text-xs font-semibold text-muted px-1">Project Files</h2>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={onNewProject}
+                className="min-h-[52px] px-2.5 py-2 rounded-2xl bg-surface border border-border hover:bg-surface-secondary/70 flex flex-col items-center justify-center gap-1 text-xs font-medium text-foreground cursor-pointer transition-colors"
+              >
+                <FilePlus2 className="w-4 h-4 text-sky-400" />
+                <span>New</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenProject}
+                className="min-h-[52px] px-2.5 py-2 rounded-2xl bg-surface border border-border hover:bg-surface-secondary/70 flex flex-col items-center justify-center gap-1 text-xs font-medium text-foreground cursor-pointer transition-colors"
+              >
+                <FolderOpen className="w-4 h-4 text-sky-400" />
+                <span>Open</span>
+              </button>
+              <button
+                type="button"
+                onClick={onSaveProject}
+                className={`min-h-[52px] px-2.5 py-2 rounded-2xl border flex flex-col items-center justify-center gap-1 text-xs font-medium cursor-pointer transition-colors ${
+                  justSaved
+                    ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300'
+                    : 'bg-surface border-border hover:bg-surface-secondary/70 text-foreground'
+                }`}
+              >
+                <Save className={`w-4 h-4 ${justSaved ? 'text-emerald-400' : 'text-sky-400'}`} />
+                <span>{justSaved ? 'Saved' : 'Save'}</span>
+              </button>
             </div>
           </section>
 

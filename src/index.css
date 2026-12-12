@@ -84,3 +84,14 @@
 .animate-signal-flow {
   animation: signalFlow 0.8s linear infinite;
 }
+
+/* Frameless Electron PC window drag regions */
+.app-drag-region {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
