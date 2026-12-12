@@ -16,6 +16,7 @@ export interface AppModalProps {
   headerExtra?: React.ReactNode;
   footer?: React.ReactNode;
   maxWidthClass?: string;
+  dialogClassName?: string;
   bodyClassName?: string;
   children: React.ReactNode;
 }
@@ -33,6 +34,7 @@ export const AppModal: React.FC<AppModalProps> = ({
   headerExtra,
   footer,
   maxWidthClass = 'max-w-3xl',
+  dialogClassName = 'max-h-[90vh]',
   bodyClassName = 'p-5',
   children,
 }) => {
@@ -43,7 +45,7 @@ export const AppModal: React.FC<AppModalProps> = ({
       <Modal.Backdrop variant="blur" isDismissable>
         <Modal.Container size="cover" scroll="inside" placement="center" className="p-4">
           <Modal.Dialog
-            className={`w-full ${maxWidthClass} max-h-[90vh] flex flex-col overflow-hidden bg-surface border border-border rounded-xl shadow-2xl p-0`}
+            className={`w-full ${maxWidthClass} ${dialogClassName} flex flex-col overflow-hidden bg-surface border border-border rounded-xl shadow-2xl p-0`}
           >
             <Modal.Header className="flex-row items-center justify-between gap-3 px-5 py-3.5 border-b border-separator bg-surface-secondary/70 shrink-0 mb-0">
               <div className="flex items-center gap-3 min-w-0">
@@ -70,7 +72,7 @@ export const AppModal: React.FC<AppModalProps> = ({
               </div>
             </Modal.Header>
 
-            <Modal.Body className={`flex-1 overflow-y-auto text-foreground ${bodyClassName}`}>
+            <Modal.Body className={`flex-1 min-h-0 overflow-y-auto text-foreground ${bodyClassName}`}>
               {children}
             </Modal.Body>
 

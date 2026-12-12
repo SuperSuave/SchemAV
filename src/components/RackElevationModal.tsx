@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { CanvasSheet, PlacedDevice, RackAccessory, RackAccessoryType } from '../types/cad';
+import { DEFAULT_DEVICE_TEMPLATES } from '../data/defaultComponents';
 import {
   Server,
   ArrowUp,
@@ -12,21 +13,37 @@ import {
   Sparkles,
   CheckCircle2,
   Layers,
-  HelpCircle,
-  Maximize2,
+  Gauge,
+  X,
+  GripVertical,
   Minimize2,
+  Zap,
+  Flame,
 } from 'lucide-react';
 import {
   Alert,
   Button,
   ButtonGroup,
   Card,
-  Chip,
   Input,
   Separator,
   Tabs,
 } from '@heroui/react';
 import { AppModal, AppSelect } from './ui/HeroHelpers';
+import { RackCabinetView, DragPayload } from './RackCabinetView';
+import {
+  MountedRackItem,
+  RackItemWidth,
+  RackViewMode,
+  autoArrangeAvixa,
+  clampRackHeight,
+  computeInitialPlacements,
+  computeRackMetrics,
+  computeSlotOccupancy,
+  findNextFreeSlot,
+  getDeviceRackUnits,
+  normalizeHorizontalPosition,
+} from '../utils/rackLayout';
 
 interface RackElevationModalProps {
   isOpen: boolean;
@@ -37,38 +54,23 @@ interface RackElevationModalProps {
   onUpdateDeviceAcrossSheets?: (device: PlacedDevice) => void;
 }
 
-interface MountedItem {
-  id: string;
-  kind: 'device' | 'accessory';
-  name: string;
-  subtitle: string;
-  uStart: number;
-  uHeight: number;
-  category?: string;
-  accessoryType?: RackAccessoryType;
-  deviceRef?: PlacedDevice;
-  accessoryRef?: RackAccessory;
-}
-
-const STANDARD_RACK_HEIGHTS = [12, 16, 18, 21, 24, 32, 36, 42, 48];
+const QUICK_RACK_PRESETS = [12, 18, 24, 32, 36, 42, 48] as const;
 
 export const RackElevationModal: React.FC<RackElevationModalProps> = ({
   isOpen,
   onClose,
   sheets,
-  activeSheetId,
   onUpdateDevices,
   onUpdateDeviceAcrossSheets,
 }) => {
   // 1. Rack Height state (stored in localStorage)
   const [rackHeight, setRackHeight] = useState<number>(() => {
     const saved = localStorage.getItem('av_rack_height');
-    return saved ? Math.min(54, Math.max(4, parseInt(saved, 10))) : 24;
+    return saved ? clampRackHeight(parseInt(saved, 10)) : 24;
   });
 
-  // Save rack height changes
   const handleSetRackHeight = (newH: number) => {
-    const clamped = Math.min(54, Math.max(4, newH));
+    const clamped = clampRackHeight(newH);
     setRackHeight(clamped);
     localStorage.setItem('av_rack_height', String(clamped));
   };
@@ -81,7 +83,6 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     } catch (e) {
       console.error('Failed to load rack accessories', e);
     }
-    // Default initial blanks/shelves if empty
     return [
       {
         id: 'acc-blank-v01',
@@ -102,100 +103,26 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     ];
   });
 
-  // Persist accessories
   useEffect(() => {
     localStorage.setItem('av_rack_accessories', JSON.stringify(accessories));
   }, [accessories]);
 
-  // 3. Device Placements map (deviceId -> uStart)
-  const allDevices = useMemo(() => {
-    return sheets.flatMap((s) => s.devices);
-  }, [sheets]);
-
-  // Two-pass collision-free placement helper for rackmount devices
-  const computePlacementsFromDevices = (
-    devices: PlacedDevice[],
-    maxHeight: number,
-    accList: RackAccessory[],
-    existingPlacements?: Record<string, number>,
-    onlyAddIds?: Set<string>
-  ): Record<string, number> => {
-    const placements: Record<string, number> = {};
-    const occupied = new Set<number>();
-
-    const markOccupied = (uStart: number, uHeight: number) => {
-      for (let u = uStart; u < uStart + uHeight; u++) {
-        occupied.add(u);
-      }
-    };
-
-    // Reserve accessory slots so auto-placed devices avoid colliding with them
-    accList.forEach((acc) => markOccupied(acc.uStart, acc.rackUnits));
-
-    // Preserve existing placements for devices still present
-    if (existingPlacements) {
-      devices.forEach((dev) => {
-        const prevU = existingPlacements[dev.id];
-        const ru = dev.rackUnits || (dev.location?.includes('Rack') ? 1 : 0);
-        if (prevU && ru > 0) {
-          placements[dev.id] = Math.min(maxHeight - ru + 1, Math.max(1, prevU));
-          markOccupied(placements[dev.id], ru);
-        }
-      });
-    }
-
-    const unplaced: Array<{ dev: PlacedDevice; ru: number }> = [];
-
-    // Pass 1: Explicit rackUnitPosition or U## in location
-    devices.forEach((dev) => {
-      if (placements[dev.id] !== undefined) return;
-      if (onlyAddIds && !onlyAddIds.has(dev.id)) return;
-      const ru = dev.rackUnits || (dev.location?.includes('Rack') ? 1 : 0);
-      if (ru <= 0) return;
-
-      if (dev.rackUnitPosition && dev.rackUnitPosition > 0) {
-        const u = Math.min(maxHeight - ru + 1, Math.max(1, dev.rackUnitPosition));
-        placements[dev.id] = u;
-        markOccupied(u, ru);
-      } else {
-        const match = dev.location?.match(/\bU(\d{1,2})\b/i);
-        if (match) {
-          const u = Math.min(maxHeight - ru + 1, Math.max(1, parseInt(match[1], 10)));
-          placements[dev.id] = u;
-          markOccupied(u, ru);
-        } else {
-          unplaced.push({ dev, ru });
-        }
+  // Lookup table for template power ratings when placed devices omit explicit wattage
+  const templatePowerMap = useMemo(() => {
+    const map = new Map<string, number>();
+    DEFAULT_DEVICE_TEMPLATES.forEach((tpl) => {
+      if (typeof tpl.powerConsumptionWatts === 'number') {
+        map.set(tpl.id, tpl.powerConsumptionWatts);
       }
     });
+    return map;
+  }, []);
 
-    // Pass 2: Place remaining rackmount devices into the first free non-overlapping contiguous range
-    unplaced.forEach(({ dev, ru }) => {
-      let assigned: number | null = null;
-      for (let u = 1; u <= maxHeight - ru + 1; u++) {
-        let free = true;
-        for (let check = u; check < u + ru; check++) {
-          if (occupied.has(check)) {
-            free = false;
-            break;
-          }
-        }
-        if (free) {
-          assigned = u;
-          break;
-        }
-      }
-      if (assigned !== null) {
-        placements[dev.id] = assigned;
-        markOccupied(assigned, ru);
-      }
-    });
-
-    return placements;
-  };
+  // 3. All devices across project sheets
+  const allDevices = useMemo(() => sheets.flatMap((s) => s.devices), [sheets]);
 
   const [devicePlacements, setDevicePlacements] = useState<Record<string, number>>(() =>
-    computePlacementsFromDevices(allDevices, rackHeight, accessories)
+    computeInitialPlacements(allDevices, rackHeight, accessories)
   );
 
   // Keep rack placements synced when devices are added/removed or templates switch
@@ -217,14 +144,28 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
 
     if (addedIds.size > 0 || removedAny) {
       setDevicePlacements((prev) =>
-        computePlacementsFromDevices(allDevices, rackHeight, accessories, prev, addedIds)
+        computeInitialPlacements(allDevices, rackHeight, accessories, prev, addedIds)
       );
       knownDeviceIdsRef.current = currentIds;
     }
   }, [allDevices, rackHeight, accessories]);
 
-  // Sync back to devices when placements change
-  const saveDevicePlacement = (deviceId: string, newUStart: number | null) => {
+  const persistDeviceUpdate = (updated: PlacedDevice) => {
+    if (onUpdateDeviceAcrossSheets) {
+      onUpdateDeviceAcrossSheets(updated);
+    } else if (onUpdateDevices) {
+      const sheet = sheets.find((s) => s.devices.some((d) => d.id === updated.id));
+      onUpdateDevices(
+        sheet?.devices.map((d) => (d.id === updated.id ? updated : d)) || [updated]
+      );
+    }
+  };
+
+  const saveDevicePlacement = (
+    deviceId: string,
+    newUStart: number | null,
+    overrideHorizPos?: number
+  ) => {
     setDevicePlacements((prev) => {
       const next = { ...prev };
       if (newUStart === null) {
@@ -237,88 +178,95 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
 
     const dev = allDevices.find((d) => d.id === deviceId);
     if (dev) {
-      const updated = {
+      const updated: PlacedDevice = {
         ...dev,
         rackUnitPosition: newUStart === null ? undefined : newUStart,
+        rackHorizontalPosition:
+          overrideHorizPos !== undefined ? overrideHorizPos : dev.rackHorizontalPosition,
         location:
           newUStart === null
             ? 'Unassigned'
             : `AV Rack 01 / U${String(newUStart).padStart(2, '0')}`,
       };
-      if (onUpdateDeviceAcrossSheets) {
-        onUpdateDeviceAcrossSheets(updated);
-      } else if (onUpdateDevices) {
-        onUpdateDevices(
-          sheets
-            .find((s) => s.devices.some((d) => d.id === deviceId))
-            ?.devices.map((d) => (d.id === deviceId ? updated : d)) || [updated]
-        );
-      }
+      persistDeviceUpdate(updated);
     }
   };
 
-  // Update a device's horizontal rack width fraction and slot index
   const saveDeviceWidthProps = (
     deviceId: string,
-    rackWidth: 'full' | 'half' | 'quarter',
+    rackWidth: RackItemWidth,
     rackHorizontalPosition: number
   ) => {
     const dev = allDevices.find((d) => d.id === deviceId);
-    if (dev) {
-      const updated = {
-        ...dev,
-        rackWidth,
-        rackHorizontalPosition,
-      };
-      if (onUpdateDeviceAcrossSheets) {
-        onUpdateDeviceAcrossSheets(updated);
-      } else if (onUpdateDevices) {
-        onUpdateDevices(
-          sheets
-            .find((s) => s.devices.some((d) => d.id === deviceId))
-            ?.devices.map((d) => (d.id === deviceId ? updated : d)) || [updated]
-        );
-      }
-    }
+    if (!dev) return;
+    persistDeviceUpdate({
+      ...dev,
+      rackWidth,
+      rackHorizontalPosition: normalizeHorizontalPosition(rackWidth, rackHorizontalPosition),
+    });
   };
 
-  // Active right sidebar tab: 'accessories' | 'staging' | 'guidelines'
+  const saveDeviceRackUnits = (deviceId: string, newRu: number) => {
+    const dev = allDevices.find((d) => d.id === deviceId);
+    if (!dev) return;
+    const clampedRu = Math.min(8, Math.max(1, newRu));
+    const currentU = devicePlacements[deviceId];
+    const adjustedU =
+      currentU !== undefined
+        ? Math.min(Math.max(1, rackHeight - clampedRu + 1), currentU)
+        : undefined;
+
+    if (adjustedU !== undefined && adjustedU !== currentU) {
+      setDevicePlacements((prev) => ({ ...prev, [deviceId]: adjustedU }));
+    }
+
+    persistDeviceUpdate({
+      ...dev,
+      rackUnits: clampedRu,
+      rackUnitPosition: adjustedU,
+    });
+  };
+
+  // UI state
   const [activeTab, setActiveTab] = useState<'accessories' | 'staging' | 'guidelines'>('accessories');
-
-  // Selected item in the rack
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [targetSlotU, setTargetSlotU] = useState<number | null>(null);
+  const [viewMode, setViewMode] = useState<RackViewMode>('standard');
+  const [activeDrag, setActiveDrag] = useState<DragPayload | null>(null);
+  const [scrollToURequest, setScrollToURequest] = useState<{ u: number; nonce: number } | null>(
+    null
+  );
 
-  // Compact vs Standard view scale
-  const [isCompactView, setIsCompactView] = useState(false);
-  const uRowHeight = isCompactView ? 20 : 26;
+  // Build unified mounted items list
+  const mountedItems: MountedRackItem[] = useMemo(() => {
+    const list: MountedRackItem[] = [];
 
-  // Drag and Drop state
-  const [draggedItemId, setDraggedItemId] = useState<string | null>(null);
-  const [dragOverU, setDragOverU] = useState<number | null>(null);
-
-  // Compute mounted items
-  const mountedItems: MountedItem[] = useMemo(() => {
-    const list: MountedItem[] = [];
-
-    // Hardware devices
     allDevices.forEach((dev) => {
       const uStart = devicePlacements[dev.id];
-      const ru = dev.rackUnits || (dev.location?.includes('Rack') ? 1 : 0);
+      const ru = getDeviceRackUnits(dev);
       if (uStart && ru > 0) {
+        const watts =
+          typeof dev.powerConsumptionWatts === 'number'
+            ? dev.powerConsumptionWatts
+            : templatePowerMap.get(dev.templateId) ?? 0;
+
         list.push({
           id: dev.id,
           kind: 'device',
           name: dev.customName || dev.productName || dev.model,
-          subtitle: `${dev.manufacturer} (${ru}RU)`,
+          subtitle: `${dev.manufacturer} · ${dev.model}`,
+          deviceTag: dev.deviceTag,
           uStart,
           uHeight: ru,
+          rackWidth: dev.rackWidth || 'full',
+          rackHorizontalPosition: dev.rackHorizontalPosition || 0,
           category: dev.category,
+          powerWatts: watts,
           deviceRef: dev,
         });
       }
     });
 
-    // Accessories
     accessories.forEach((acc) => {
       list.push({
         id: acc.id,
@@ -327,112 +275,45 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
         subtitle: acc.notes || `${acc.rackUnits}RU Accessory`,
         uStart: acc.uStart,
         uHeight: acc.rackUnits,
+        rackWidth: 'full',
+        rackHorizontalPosition: 0,
         accessoryType: acc.type,
+        powerWatts: 0,
         accessoryRef: acc,
       });
     });
 
     return list.sort((a, b) => b.uStart - a.uStart);
-  }, [allDevices, devicePlacements, accessories]);
+  }, [allDevices, devicePlacements, accessories, templatePowerMap]);
 
-  // Unassigned hardware devices that have rack mount sizes
-  const unassignedDevices = useMemo(() => {
-    return allDevices.filter((dev) => {
-      const isPlaced = Boolean(devicePlacements[dev.id]);
-      const ru = dev.rackUnits || (dev.location?.includes('Rack') ? 1 : 0);
-      return !isPlaced && ru > 0;
-    });
-  }, [allDevices, devicePlacements]);
+  // Unassigned rackmount devices
+  const unassignedDevices = useMemo(
+    () =>
+      allDevices.filter((dev) => {
+        const isPlaced = Boolean(devicePlacements[dev.id]);
+        return !isPlaced && getDeviceRackUnits(dev) > 0;
+      }),
+    [allDevices, devicePlacements]
+  );
 
-  // Helper to determine horizontal style positions for full, half, and quarter-space units
-  const getHorizontalStyle = (rackWidth?: 'full' | 'half' | 'quarter', horizontalPos = 0) => {
-    if (rackWidth === 'half') {
-      if (horizontalPos === 1) {
-        return { left: 'calc(50% + 4px)', right: '4px' };
-      }
-      return { left: '4px', right: 'calc(50% + 4px)' };
-    }
-    if (rackWidth === 'quarter') {
-      const slot = horizontalPos % 4;
-      switch (slot) {
-        case 0:
-          return { left: '4px', right: 'calc(75% + 6px)' };
-        case 1:
-          return { left: 'calc(25% + 4px)', right: 'calc(50% + 5px)' };
-        case 2:
-          return { left: 'calc(50% + 4px)', right: 'calc(25% + 5px)' };
-        case 3:
-        default:
-          return { left: 'calc(75% + 4px)', right: '4px' };
-      }
-    }
-    return { left: '4px', right: '4px' };
-  };
+  // Compute slot occupancy, conflicts, out-of-bounds items, and real power/thermal metrics
+  const occupancy = useMemo(
+    () => computeSlotOccupancy(mountedItems, rackHeight),
+    [mountedItems, rackHeight]
+  );
 
-  // Calculate used RU slots and identify overlaps cleanly with support for ganged horizontal columns
-  const { occupiedSlots, conflictingSlots, totalUsedRu } = useMemo(() => {
-    // Map of row number -> array of columns [col0_itemId, col1_itemId, col2_itemId, col3_itemId]
-    const slotMatrix = new Map<number, (string | null)[]>();
-    const conflicts = new Set<number>();
+  const metrics = useMemo(
+    () => computeRackMetrics(mountedItems, rackHeight, occupancy),
+    [mountedItems, rackHeight, occupancy]
+  );
 
-    mountedItems.forEach((item) => {
-      const isDev = item.kind === 'device';
-      const devWidth = isDev ? (item.deviceRef?.rackWidth || 'full') : 'full';
-      const devPos = isDev ? (item.deviceRef?.rackHorizontalPosition || 0) : 0;
+  const selectedItem = useMemo(
+    () => (selectedItemId ? mountedItems.find((i) => i.id === selectedItemId) ?? null : null),
+    [mountedItems, selectedItemId]
+  );
 
-      // Determine columns covered (0 to 3)
-      let coveredCols: number[] = [0, 1, 2, 3];
-      if (devWidth === 'half') {
-        coveredCols = devPos === 1 ? [2, 3] : [0, 1];
-      } else if (devWidth === 'quarter') {
-        coveredCols = [devPos % 4];
-      }
-
-      for (let u = item.uStart; u < item.uStart + item.uHeight; u++) {
-        if (u <= rackHeight) {
-          const rowCols = slotMatrix.get(u) || [null, null, null, null];
-          
-          coveredCols.forEach((col) => {
-            if (rowCols[col] !== null) {
-              // Collision in this column!
-              conflicts.add(u);
-            } else {
-              rowCols[col] = item.id;
-            }
-          });
-
-          slotMatrix.set(u, rowCols);
-        }
-      }
-    });
-
-    const occupiedRows = new Set<number>();
-    slotMatrix.forEach((cols, u) => {
-      if (cols.some((id) => id !== null)) {
-        occupiedRows.add(u);
-      }
-    });
-
-    return {
-      occupiedSlots: occupiedRows,
-      conflictingSlots: conflicts,
-      totalUsedRu: occupiedRows.size,
-    };
-  }, [mountedItems, rackHeight]);
-
-  // Helper to find the lowest available contiguous free slots
-  const findNextFreeSlot = (ruNeeded: number): number => {
-    for (let u = 1; u <= rackHeight - ruNeeded + 1; u++) {
-      let isFree = true;
-      for (let check = u; check < u + ruNeeded; check++) {
-        if (occupiedSlots.has(check)) {
-          isFree = false;
-          break;
-        }
-      }
-      if (isFree) return u;
-    }
-    return 1;
+  const jumpToSlotU = (u: number) => {
+    setScrollToURequest({ u, nonce: Date.now() });
   };
 
   // Re-order handlers
@@ -440,7 +321,7 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     const item = mountedItems.find((i) => i.id === itemId);
     if (!item) return;
 
-    const newU = Math.min(rackHeight - item.uHeight + 1, Math.max(1, item.uStart + delta));
+    const newU = Math.min(Math.max(1, rackHeight - item.uHeight + 1), Math.max(1, item.uStart + delta));
     if (newU === item.uStart) return;
 
     if (item.kind === 'device') {
@@ -456,7 +337,7 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     const item = mountedItems.find((i) => i.id === itemId);
     if (!item) return;
 
-    const clampedU = Math.min(rackHeight - item.uHeight + 1, Math.max(1, targetU));
+    const clampedU = Math.min(Math.max(1, rackHeight - item.uHeight + 1), Math.max(1, targetU));
     if (item.kind === 'device') {
       saveDevicePlacement(item.id, clampedU);
     } else {
@@ -466,17 +347,35 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     }
   };
 
-  // Add accessory (supports inserting at a specific U slot when clicked on a row)
+  const handleDropAtSlot = (payload: DragPayload, targetU: number) => {
+    const clampedU = Math.min(Math.max(1, rackHeight - payload.uHeight + 1), Math.max(1, targetU));
+    if (payload.source === 'staged') {
+      saveDevicePlacement(payload.id, clampedU, payload.horizontalPos);
+      setSelectedItemId(payload.id);
+    } else {
+      handleSetItemU(payload.id, clampedU);
+      setSelectedItemId(payload.id);
+    }
+    setTargetSlotU(null);
+    setActiveDrag(null);
+  };
+
+  // Add accessory at explicit U, currently selected empty slot, or lowest free slot
   const handleAddAccessory = (
     type: RackAccessoryType,
     ru: number,
     label: string,
-    targetU?: number
+    explicitTargetU?: number
   ) => {
-    const chosenU =
-      targetU !== undefined
-        ? Math.min(rackHeight - ru + 1, Math.max(1, targetU))
-        : findNextFreeSlot(ru);
+    const preferredU = explicitTargetU ?? targetSlotU ?? undefined;
+    let chosenU: number;
+    if (preferredU !== undefined) {
+      chosenU = Math.min(Math.max(1, rackHeight - ru + 1), Math.max(1, preferredU));
+    } else {
+      const free = findNextFreeSlot(mountedItems, rackHeight, ru, 'full', 0);
+      chosenU = free ? free.uStart : 1;
+    }
+
     const newAcc: RackAccessory = {
       id: `acc-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
       name: label,
@@ -495,121 +394,101 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
 
     setAccessories((prev) => [...prev, newAcc]);
     setSelectedItemId(newAcc.id);
+    setTargetSlotU(null);
+    jumpToSlotU(chosenU);
   };
 
-  // Remove accessory
+  const handleUpdateAccessory = (accId: string, patch: Partial<RackAccessory>) => {
+    setAccessories((prev) => prev.map((a) => (a.id === accId ? { ...a, ...patch } : a)));
+  };
+
   const handleDeleteAccessory = (accId: string) => {
     setAccessories((prev) => prev.filter((a) => a.id !== accId));
     if (selectedItemId === accId) setSelectedItemId(null);
   };
 
-  // Unmount hardware device
   const handleUnmountDevice = (deviceId: string) => {
     saveDevicePlacement(deviceId, null);
     if (selectedItemId === deviceId) setSelectedItemId(null);
   };
 
-  // Mount device from unassigned list
   const handleMountDevice = (dev: PlacedDevice) => {
-    const ru = dev.rackUnits || 1;
-    const freeU = findNextFreeSlot(ru);
-    saveDevicePlacement(dev.id, freeU);
+    const ru = getDeviceRackUnits(dev) || 1;
+    const width: RackItemWidth = dev.rackWidth || 'full';
+    const prefPos = dev.rackHorizontalPosition || 0;
+
+    let chosenU: number;
+    let chosenH = prefPos;
+
+    if (targetSlotU !== null) {
+      chosenU = Math.min(Math.max(1, rackHeight - ru + 1), Math.max(1, targetSlotU));
+    } else {
+      const free = findNextFreeSlot(mountedItems, rackHeight, ru, width, prefPos);
+      if (free) {
+        chosenU = free.uStart;
+        chosenH = free.horizontalPos;
+      } else {
+        chosenU = 1;
+      }
+    }
+
+    saveDevicePlacement(dev.id, chosenU, chosenH);
     setSelectedItemId(dev.id);
+    setTargetSlotU(null);
+    jumpToSlotU(chosenU);
   };
 
-  // Auto-Arrange according to AVIXA Standard Best Practices
+  // AVIXA F502.01 Auto-Arrange (collision-free, ganged half/quarter aware)
   const handleAutoArrangeAvixa = () => {
-    // 1. Heavy power amplifiers and power conditioners at bottom (U1+)
-    // 2. Audio DSP & switches in lower-middle
-    // 3. Video matrix switchers in center
-    // 4. Vented blanks between heat-generating processors
-    // 5. Network switches and patch panels at top
-    const priorityOrder: Record<string, number> = {
-      power: 1,
-      amplifier: 2,
-      speaker: 3,
-      dsp: 4,
-      'audio-source': 5,
-      'video-switch': 6,
-      'video-source': 7,
-      conferencing: 8,
-      control: 9,
-      network: 10,
-    };
+    const arranged = autoArrangeAvixa(allDevices, accessories, rackHeight);
 
-    const sortedDevices = [...allDevices]
-      .filter((d) => (d.rackUnits || 0) > 0)
-      .sort((a, b) => {
-        const pa = priorityOrder[a.category] || 5;
-        const pb = priorityOrder[b.category] || 5;
-        return pa - pb;
-      });
-
-    const newPlacements: Record<string, number> = {};
-    let currentU = 1;
-
-    sortedDevices.forEach((dev) => {
-      const ru = dev.rackUnits || 1;
-      if (currentU + ru - 1 <= rackHeight) {
-        newPlacements[dev.id] = currentU;
-        currentU += ru;
-      }
+    const nextPlacements: Record<string, number> = {};
+    Object.entries(arranged.devicePlacements).forEach(([id, pos]) => {
+      nextPlacements[id] = pos.uStart;
     });
+    setDevicePlacements(nextPlacements);
+    setAccessories(arranged.accessories);
 
-    setDevicePlacements(newPlacements);
-
-    // Persist auto-arranged rack positions back to project devices
-    sortedDevices.forEach((dev) => {
-      const assignedU = newPlacements[dev.id];
-      const updated: PlacedDevice = {
+    allDevices.forEach((dev) => {
+      if (getDeviceRackUnits(dev) <= 0) return;
+      const assigned = arranged.devicePlacements[dev.id];
+      persistDeviceUpdate({
         ...dev,
-        rackUnitPosition: assignedU ?? undefined,
-        location: assignedU
-          ? `AV Rack 01 / U${String(assignedU).padStart(2, '0')}`
+        rackUnitPosition: assigned ? assigned.uStart : undefined,
+        rackHorizontalPosition: assigned
+          ? assigned.horizontalPos
+          : dev.rackHorizontalPosition,
+        location: assigned
+          ? `AV Rack 01 / U${String(assigned.uStart).padStart(2, '0')}`
           : 'Unassigned',
-      };
-      if (onUpdateDeviceAcrossSheets) {
-        onUpdateDeviceAcrossSheets(updated);
-      }
+      });
     });
-
-    // Reposition any existing accessories in upper slots
-    let accCursor = Math.min(rackHeight, currentU);
-    setAccessories((prev) =>
-      prev.map((acc) => {
-        const u = Math.min(rackHeight - acc.rackUnits + 1, accCursor);
-        accCursor = Math.min(rackHeight, accCursor + acc.rackUnits);
-        return { ...acc, uStart: u };
-      })
-    );
   };
 
-  // Clear all placements back to staging and persist to project devices
   const handleClearRack = () => {
     const previouslyPlacedIds = Object.keys(devicePlacements);
     setDevicePlacements({});
     setAccessories([]);
     setSelectedItemId(null);
+    setTargetSlotU(null);
 
-    if (onUpdateDeviceAcrossSheets) {
-      previouslyPlacedIds.forEach((devId) => {
-        const dev = allDevices.find((d) => d.id === devId);
-        if (dev) {
-          onUpdateDeviceAcrossSheets({
-            ...dev,
-            rackUnitPosition: undefined,
-            location: 'Unassigned',
-          });
-        }
-      });
-    }
+    previouslyPlacedIds.forEach((devId) => {
+      const dev = allDevices.find((d) => d.id === devId);
+      if (dev) {
+        persistDeviceUpdate({
+          ...dev,
+          rackUnitPosition: undefined,
+          location: 'Unassigned',
+        });
+      }
+    });
   };
 
   const headerExtra = (
     <div className="flex items-center gap-2">
-      {/* Rack Height Controls */}
-      <div className="flex items-center gap-1.5 bg-surface border border-border rounded-lg px-2 py-1 text-xs">
-        <span className="text-[10px] text-muted font-mono uppercase">Height</span>
+      {/* Rack Height Stepper + Quick Standard Presets */}
+      <div className="flex items-center gap-1.5 bg-background border border-border rounded-lg px-2 py-1 text-xs">
+        <span className="text-[10px] text-muted font-mono whitespace-nowrap">Rack Size</span>
         <div className="flex items-center gap-0.5">
           <Button
             isIconOnly
@@ -629,7 +508,7 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
             aria-label="Rack height in U"
             value={String(rackHeight)}
             onChange={(e) => handleSetRackHeight(parseInt(e.target.value, 10) || 24)}
-            className="w-11 h-6 text-center bg-field-background border border-field-border rounded-md text-foreground font-mono text-xs font-semibold px-1 py-0"
+            className="w-11 h-6 text-center bg-field-background border border-field-border rounded-md text-foreground font-mono tabular-nums text-xs font-semibold px-1 py-0"
           />
           <Button
             isIconOnly
@@ -644,51 +523,41 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
           </Button>
         </div>
 
-        {/* Standard Height Quick Presets */}
         <div className="hidden lg:flex items-center gap-0.5 ml-1 border-l border-separator pl-1.5">
-          {STANDARD_RACK_HEIGHTS.map((h) => (
+          {QUICK_RACK_PRESETS.map((h) => (
             <Button
               key={h}
               size="sm"
               variant={rackHeight === h ? 'primary' : 'ghost'}
               onPress={() => handleSetRackHeight(h)}
-              className="h-6 min-w-0 px-1.5 text-[10px] font-mono rounded-md"
+              className="h-6 min-w-0 px-1.5 text-[10px] font-mono tabular-nums rounded-md whitespace-nowrap shrink-0"
             >
               {h}U
             </Button>
           ))}
         </div>
       </div>
-
-      {/* View scale toggle */}
-      <Button
-        isIconOnly
-        size="sm"
-        variant="secondary"
-        onPress={() => setIsCompactView(!isCompactView)}
-        aria-label={isCompactView ? 'Switch to Standard Detail' : 'Switch to Compact View'}
-        className="h-8 w-8 min-w-8"
-      >
-        {isCompactView ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
-      </Button>
     </div>
   );
 
   const footer = (
     <>
-      <div className="flex items-center gap-3.5 text-xs text-muted flex-wrap">
-        <span className="flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full bg-emerald-400" />
-          Active Hardware ({mountedItems.filter((i) => i.kind === 'device').length})
+      <div className="flex items-center gap-2 text-xs text-muted font-mono tabular-nums flex-wrap">
+        <span className="text-foreground font-medium">
+          {metrics.hardwareCount} hardware
         </span>
-        <span className="flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full bg-sky-400" />
-          Airflow Vented Panels ({accessories.filter((a) => a.type === 'blank-vented').length})
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="w-2 h-2 rounded-full bg-amber-400" />
-          Shelves ({accessories.filter((a) => a.type === 'shelf').length})
-        </span>
+        <span aria-hidden="true">·</span>
+        <span>{metrics.ventedBlankCount} vented</span>
+        <span aria-hidden="true">·</span>
+        <span>{metrics.shelfCount} shelves</span>
+        {metrics.totalWatts > 0 && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="text-sky-300">
+              {metrics.totalWatts} W ({metrics.btuPerHour} BTU/hr)
+            </span>
+          </>
+        )}
       </div>
 
       <Button size="sm" variant="secondary" onPress={onClose}>
@@ -697,40 +566,55 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     </>
   );
 
+  const sortedConflicts = Array.from(occupancy.conflictingSlots).sort((a, b) => b - a);
+
   return (
     <AppModal
       isOpen={isOpen}
       onClose={onClose}
       maxWidthClass="max-w-6xl"
+      dialogClassName="h-[90vh] max-h-[90vh]"
       bodyClassName="p-0 flex flex-col overflow-hidden select-none"
-      icon={<Server className="w-4 h-4 text-violet-400" />}
+      icon={<Server className="w-4 h-4 text-sky-400" />}
       title={
-        <div className="flex items-center gap-2">
-          <span>19-Inch EIA Equipment Rack Elevation</span>
-          <Chip size="sm" variant="soft" color="accent" className="font-mono text-[10px] h-5">
-            {rackHeight}U Headend Cabinet
-          </Chip>
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="truncate">19-Inch EIA Equipment Rack Elevation</span>
+          <span className="text-xs font-mono tabular-nums text-sky-300 whitespace-nowrap shrink-0">
+            · {rackHeight}U Headend Cabinet
+          </span>
         </div>
       }
-      subtitle="Designate rack height, manually re-arrange equipment slots, and insert blanks or shelves"
+      subtitle="Scroll, drag, and arrange rackmount gear, ganged shelves, and airflow panels"
       headerExtra={headerExtra}
       footer={footer}
     >
-      {/* Conflict Warning Banner if any overlaps occur */}
-      {conflictingSlots.size > 0 && (
-        <div className="px-4 py-2.5 border-b border-separator bg-surface-secondary/50 shrink-0">
+      {/* Conflict Warning Banner (clickable U jump chips + 1-click Auto-Resolve) */}
+      {sortedConflicts.length > 0 && (
+        <div className="px-4 py-2 border-b border-separator bg-surface-secondary/50 shrink-0">
           <Alert status="warning" className="py-2 px-3 items-center">
             <Alert.Indicator />
-            <Alert.Content className="flex-row items-center justify-between gap-3 flex-1">
-              <Alert.Description className="text-xs">
-                <strong>Slot Overlap Warning:</strong> Multiple items are occupying U slots{' '}
-                {Array.from(conflictingSlots).map((u) => `${u}U`).join(', ')}. Use the Move buttons or Auto-Arrange to separate them.
+            <Alert.Content className="flex-row items-center justify-between gap-3 flex-1 flex-wrap">
+              <Alert.Description className="text-xs flex items-center gap-1.5 flex-wrap">
+                <strong>Slot Overlap Warning:</strong>
+                <span>Multiple items occupy</span>
+                {sortedConflicts.map((u) => (
+                  <button
+                    key={u}
+                    type="button"
+                    onClick={() => jumpToSlotU(u)}
+                    className="px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 font-mono text-[10.5px] font-semibold cursor-pointer"
+                    title={`Scroll to slot U${u}`}
+                  >
+                    U{u}
+                  </button>
+                ))}
+                <span>— click a slot to inspect or auto-resolve.</span>
               </Alert.Description>
               <Button
                 size="sm"
                 variant="primary"
                 onPress={handleAutoArrangeAvixa}
-                className="shrink-0 h-7 text-[11px]"
+                className="shrink-0 h-7 text-[11px] whitespace-nowrap"
               >
                 Auto-Resolve Slots
               </Button>
@@ -739,381 +623,326 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
         </div>
       )}
 
-      {/* Content Body: Split into Interactive Rack Bay (Left) and Toolbox / Staging (Right) */}
-      <div className="flex-1 overflow-hidden flex flex-col md:flex-row min-h-0">
-        {/* LEFT: 19-INCH EIA RACK CABINET BAY */}
-        <div className="flex-1 bg-background p-4 overflow-y-auto flex flex-col items-center border-r border-separator">
-          {/* Rack Cabinet Frame */}
-          <div className="w-full max-w-lg bg-slate-925 border-2 border-slate-700 rounded-lg shadow-2xl flex flex-col overflow-hidden">
-            {/* Cabinet Top Roof with Airflow Exhaust Grille */}
-            <div className="bg-slate-900 border-b-2 border-slate-700 px-4 py-2 flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-400">
-                <Wind className="w-3 h-3 text-sky-400" />
-                <span>TOP EXHAUST CANOPY</span>
-              </div>
-              {/* Visual fan grille pattern */}
-              <div className="flex items-center gap-1 opacity-60">
-                {Array.from({ length: 12 }).map((_, i) => (
-                  <div key={i} className="w-1.5 h-2 bg-slate-700 rounded-xs" />
-                ))}
-              </div>
-              <span className="text-[10px] font-mono text-slate-400">19&quot; EIA-310-E</span>
-            </div>
-
-            {/* Main Rack Rails Area */}
-            <div className="flex bg-slate-950 relative">
-              {/* Left EIA Rack Rail with U labels & 3-hole pattern */}
-              <div className="w-10 bg-slate-900/90 border-r-2 border-slate-700 flex flex-col py-1 text-[9.5px] font-mono text-slate-400 select-none shrink-0">
-                {Array.from({ length: rackHeight }, (_, i) => rackHeight - i).map((u) => {
-                  const hasConflict = conflictingSlots.has(u);
-                  const isOccupied = occupiedSlots.has(u);
-
-                  return (
-                    <div
-                      key={u}
-                      style={{ height: `${uRowHeight}px` }}
-                      className={`flex items-center justify-between px-1.5 border-b border-slate-800/40 transition-colors ${
-                        hasConflict
-                          ? 'bg-amber-950/40 text-amber-300 font-bold'
-                          : isOccupied
-                          ? 'text-slate-200 font-semibold'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      <span>{u}</span>
-                      {/* 3-hole EIA pattern representation */}
-                      <div className="flex flex-col justify-between h-4 items-center">
-                        <div className="w-1 h-1 rounded-full bg-slate-700" />
-                        <div className="w-1 h-1 rounded-full bg-slate-700" />
-                        <div className="w-1 h-1 rounded-full bg-slate-700" />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* 19" Equipment Bay (Grid slots & Mounted Equipment) */}
-              <div
-                className="flex-1 bg-slate-950 relative flex flex-col justify-end"
-                style={{ minHeight: `${rackHeight * uRowHeight}px` }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'move';
-                }}
-              >
-                {/* Visual 1U grid slot rows */}
-                {Array.from({ length: rackHeight }, (_, i) => rackHeight - i).map((u) => {
-                  const isDragTarget = dragOverU === u;
-                  const hasConflict = conflictingSlots.has(u);
-
-                  return (
-                    <div
-                      key={u}
-                      style={{ height: `${uRowHeight}px` }}
-                      onDragOver={() => setDragOverU(u)}
-                      onDragLeave={() => setDragOverU(null)}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        const rawData = e.dataTransfer.getData('text/plain');
-                        if (rawData) {
-                          handleSetItemU(rawData, u);
-                        }
-                        setDragOverU(null);
-                      }}
-                      className={`w-full border-b border-slate-850 flex items-center justify-between px-2 text-[9px] font-mono group transition-colors ${
-                        isDragTarget
-                          ? 'bg-sky-500/20 border-sky-400'
-                          : hasConflict
-                          ? 'bg-amber-950/25 border-amber-600/50'
-                          : 'hover:bg-slate-900/50'
-                      }`}
-                    >
-                      <span className="opacity-0 group-hover:opacity-60 text-slate-500 text-[8.5px]">
-                        Slot U{u}
-                      </span>
-                      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button
-                          type="button"
-                          onClick={() => handleAddAccessory('blank-solid', 1, '1U Solid Blank Panel', u)}
-                          className="px-1 py-0.2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[8.5px]"
-                          title={`Insert 1U Blank Panel at U${u}`}
-                        >
-                          +Blank
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-
-                {/* Mounted Equipment & Accessories (Absolute layered cards) */}
-                {mountedItems.map((item) => {
-                  const bottomPx = (item.uStart - 1) * uRowHeight;
-                  const heightPx = item.uHeight * uRowHeight;
-                  const isSelected = selectedItemId === item.id;
-                  const hasConflict = Array.from(
-                    { length: item.uHeight },
-                    (_, idx) => item.uStart + idx
-                  ).some((u) => conflictingSlots.has(u));
-
-                  // Category styling
-                  const isDevice = item.kind === 'device';
-                  const isBlankSolid = item.accessoryType === 'blank-solid';
-                  const isBlankVented = item.accessoryType === 'blank-vented';
-                  const isShelf = item.accessoryType === 'shelf';
-                  const isCableManager = item.accessoryType === 'cable-manager';
-
-                  const dWidth = isDevice ? (item.deviceRef?.rackWidth || 'full') : 'full';
-                  const dPos = isDevice ? (item.deviceRef?.rackHorizontalPosition || 0) : 0;
-                  const hStyle = getHorizontalStyle(dWidth, dPos);
-
-                  const showLeftScrew = dWidth === 'full' || (dWidth === 'half' && dPos === 0) || (dWidth === 'quarter' && dPos === 0);
-                  const showRightScrew = dWidth === 'full' || (dWidth === 'half' && dPos === 1) || (dWidth === 'quarter' && dPos === 3);
-
-                  return (
-                    <div
-                      key={item.id}
-                      draggable
-                      onDragStart={(e) => {
-                        setDraggedItemId(item.id);
-                        e.dataTransfer.setData('text/plain', item.id);
-                      }}
-                      onDragEnd={() => setDraggedItemId(null)}
-                      onClick={() => setSelectedItemId(item.id)}
-                      style={{
-                        position: 'absolute',
-                        bottom: `${bottomPx}px`,
-                        height: `${heightPx - 1}px`,
-                        ...hStyle,
-                      }}
-                      className={`rounded-xs flex items-center justify-between px-2 cursor-pointer shadow-md select-none transition-all group z-10 ${
-                        isSelected
-                          ? 'ring-2 ring-sky-400 border-sky-400 shadow-sky-500/20 z-20'
-                          : hasConflict
-                          ? 'border border-amber-500 ring-1 ring-amber-500/40 bg-slate-900'
-                          : isBlankSolid
-                          ? 'bg-slate-925 border border-slate-750 hover:border-slate-600'
-                          : isBlankVented
-                          ? 'bg-slate-900 border border-sky-500/30 hover:border-sky-400/50'
-                          : isShelf
-                          ? 'bg-slate-900 border border-amber-500/30 hover:border-amber-400/50'
-                          : isCableManager
-                          ? 'bg-slate-925 border border-purple-500/30 hover:border-purple-400/50'
-                          : 'bg-slate-850 border border-slate-700 hover:border-slate-500'
-                      }`}
-                    >
-                      {/* Left Ear Mounting Screw */}
-                      {showLeftScrew ? (
-                        <div className="flex flex-col justify-around h-full py-1 shrink-0 mr-1.5">
-                          <div className="w-2 h-2 rounded-full bg-slate-300 border border-slate-950 flex items-center justify-center shadow-xs" title="Rack Rail Screw">
-                            <div className="w-1 h-0.5 bg-slate-700" />
-                          </div>
-                          {item.uHeight > 1 && (
-                            <div className="w-2 h-2 rounded-full bg-slate-300 border border-slate-950 flex items-center justify-center shadow-xs">
-                              <div className="w-1 h-0.5 bg-slate-700" />
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="w-2 shrink-0" />
-                      )}
-
-                      {/* Equipment / Accessory Faceplate Graphic */}
-                      <div className="flex items-center gap-2 min-w-0 px-2 flex-1">
-                        {/* Faceplate Status LED or Accessory Icon */}
-                        {isDevice ? (
-                          <div className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399] shrink-0" />
-                        ) : isBlankVented ? (
-                          <Wind className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                        ) : isShelf ? (
-                          <Box className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                        ) : isCableManager ? (
-                          <Sliders className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                        ) : (
-                          <div className="w-2 h-2 rounded-xs bg-slate-600 shrink-0" />
-                        )}
-
-                        {/* Item Identity */}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={`text-[11px] font-semibold truncate leading-tight ${
-                                isDevice
-                                  ? 'text-slate-100'
-                                  : isBlankVented
-                                  ? 'text-sky-200'
-                                  : isShelf
-                                  ? 'text-amber-200'
-                                  : 'text-slate-300'
-                              }`}
-                              title={item.name}
-                            >
-                              {item.name}
-                            </span>
-                            <span className="text-[9px] font-mono px-1 rounded bg-slate-950 text-slate-400 shrink-0">
-                              U{item.uStart}
-                              {item.uHeight > 1 && `–U${item.uStart + item.uHeight - 1}`}
-                            </span>
-                            {isDevice && dWidth !== 'full' && (
-                              <span className="text-[8px] font-mono px-1 rounded bg-sky-950 text-sky-300 shrink-0 font-semibold">
-                                {dWidth === 'half' ? '1/2' : '1/4'} W
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Second row: Subtitle / Perforation vents */}
-                          {isBlankVented ? (
-                            <div className="flex items-center gap-1 opacity-75 mt-0.5">
-                              {Array.from({ length: 8 }).map((_, vi) => (
-                                <div key={vi} className="w-1 h-1 bg-sky-400/40 rounded-full" />
-                              ))}
-                            </div>
-                          ) : (
-                            <span className="text-[9.5px] text-slate-400 truncate block leading-none">
-                              {item.subtitle}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Quick Re-ordering Controls on Hover */}
-                      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleMoveItem(item.id, 1);
-                          }}
-                          disabled={item.uStart + item.uHeight > rackHeight}
-                          className="p-0.5 rounded bg-slate-900 hover:bg-slate-750 text-slate-300 hover:text-white disabled:opacity-30"
-                          title="Move Up 1U"
-                        >
-                          <ArrowUp className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleMoveItem(item.id, -1);
-                          }}
-                          disabled={item.uStart <= 1}
-                          className="p-0.5 rounded bg-slate-900 hover:bg-slate-750 text-slate-300 hover:text-white disabled:opacity-30"
-                          title="Move Down 1U"
-                        >
-                          <ArrowDown className="w-3 h-3" />
-                        </button>
-                        {isDevice ? (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleUnmountDevice(item.id);
-                            }}
-                            className="p-0.5 rounded bg-slate-900 hover:bg-amber-950/60 text-amber-400"
-                            title="Unmount to Staging"
-                          >
-                            <Minimize2 className="w-3 h-3" />
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteAccessory(item.id);
-                            }}
-                            className="p-0.5 rounded bg-slate-900 hover:bg-rose-950/60 text-rose-400"
-                            title="Delete Accessory"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Right Ear Mounting Screw */}
-                      {showRightScrew ? (
-                        <div className="flex flex-col justify-around h-full py-1 shrink-0 ml-1.5">
-                          <div className="w-2 h-2 rounded-full bg-slate-300 border border-slate-950 flex items-center justify-center shadow-xs" title="Rack Rail Screw">
-                            <div className="w-1 h-0.5 bg-slate-700" />
-                          </div>
-                          {item.uHeight > 1 && (
-                            <div className="w-2 h-2 rounded-full bg-slate-300 border border-slate-950 flex items-center justify-center shadow-xs">
-                              <div className="w-1 h-0.5 bg-slate-700" />
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="w-2 shrink-0" />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Right EIA Rack Rail with U labels */}
-              <div className="w-10 bg-slate-900/90 border-l-2 border-slate-700 flex flex-col py-1 text-[9.5px] font-mono text-slate-400 select-none shrink-0">
-                {Array.from({ length: rackHeight }, (_, i) => rackHeight - i).map((u) => {
-                  const hasConflict = conflictingSlots.has(u);
-                  const isOccupied = occupiedSlots.has(u);
-
-                  return (
-                    <div
-                      key={u}
-                      style={{ height: `${uRowHeight}px` }}
-                      className={`flex items-center justify-between px-1.5 border-b border-slate-800/40 transition-colors ${
-                        hasConflict
-                          ? 'bg-amber-950/40 text-amber-300 font-bold'
-                          : isOccupied
-                          ? 'text-slate-200 font-semibold'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      {/* 3-hole pattern */}
-                      <div className="flex flex-col justify-between h-4 items-center">
-                        <div className="w-1 h-1 rounded-full bg-slate-700" />
-                        <div className="w-1 h-1 rounded-full bg-slate-700" />
-                        <div className="w-1 h-1 rounded-full bg-slate-700" />
-                      </div>
-                      <span>{u}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Cabinet Bottom Base with Heavy-Duty Casters */}
-            <div className="bg-slate-900 border-t-2 border-slate-700 px-4 py-2 flex items-center justify-between">
-              <span className="text-[10px] font-mono text-slate-400">HEAVY-DUTY BASE / CASTER LEVELLERS</span>
-              <div className="flex items-center gap-2">
-                <div className="w-4 h-2 bg-slate-700 rounded-xs" />
-                <div className="w-4 h-2 bg-slate-700 rounded-xs" />
-              </div>
-            </div>
-          </div>
+      {/* Out-of-Bounds Warning Banner when rack height is smaller than placed items */}
+      {occupancy.outOfBoundsIds.size > 0 && (
+        <div className="px-4 py-2 border-b border-separator bg-rose-950/30 shrink-0 flex items-center justify-between gap-3">
+          <p className="text-xs text-rose-200">
+            <strong>{occupancy.outOfBoundsIds.size} item(s)</strong> sit above the current{' '}
+            <span className="font-mono">{rackHeight}U</span> cabinet roof. Increase rack height or
+            reflow them inside the cabinet.
+          </p>
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={handleAutoArrangeAvixa}
+            className="shrink-0 h-7 text-[11px] whitespace-nowrap"
+          >
+            Fit Into {rackHeight}U
+          </Button>
         </div>
+      )}
 
-        {/* RIGHT: TOOLBOX, STAGING & METRICS SIDEBAR */}
-        <div className="w-full md:w-84 bg-surface/80 border-t md:border-t-0 md:border-l border-separator flex flex-col overflow-hidden shrink-0">
+      {/* Split Workspace: Scrollable Interactive Rack Bay (Left) + Inspector & Toolbox (Right) */}
+      <div className="flex-1 min-h-0 overflow-hidden flex flex-col md:flex-row">
+        {/* LEFT: 19-INCH EIA RACK CABINET BAY */}
+        <RackCabinetView
+          rackHeight={rackHeight}
+          mountedItems={mountedItems}
+          occupancy={occupancy}
+          metrics={metrics}
+          viewMode={viewMode}
+          onChangeViewMode={setViewMode}
+          selectedItemId={selectedItemId}
+          onSelectItem={setSelectedItemId}
+          targetSlotU={targetSlotU}
+          onSelectTargetSlotU={setTargetSlotU}
+          activeDrag={activeDrag}
+          onStartDragMounted={(item) =>
+            setActiveDrag({
+              source: 'mounted',
+              id: item.id,
+              uHeight: item.uHeight,
+              rackWidth: item.rackWidth,
+              horizontalPos: item.rackHorizontalPosition,
+            })
+          }
+          onEndDrag={() => setActiveDrag(null)}
+          onDropAtSlot={handleDropAtSlot}
+          onMoveItem={handleMoveItem}
+          onUnmountDevice={handleUnmountDevice}
+          onDeleteAccessory={handleDeleteAccessory}
+          onQuickAddAccessory={(type, ru, label, u) => handleAddAccessory(type, ru, label, u)}
+          scrollToURequest={scrollToURequest}
+        />
+
+        {/* RIGHT: PINNED INSPECTOR + TOOLBOX, STAGING & METRICS SIDEBAR */}
+        <div className="w-full md:w-[348px] bg-surface/90 border-t md:border-t-0 border-separator flex flex-col min-h-0 overflow-hidden shrink-0">
+          {/* Pinned Selected Item Inspector (always visible regardless of active tab) */}
+          {selectedItem && (
+            <div className="p-3 border-b border-separator bg-surface-secondary/70 shrink-0 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10.5px] font-mono text-sky-300 tabular-nums">
+                    {selectedItem.kind === 'device' ? 'Mounted Hardware' : 'Rack Accessory'} · U
+                    {selectedItem.uStart}
+                    {selectedItem.uHeight > 1
+                      ? `–U${selectedItem.uStart + selectedItem.uHeight - 1}`
+                      : ''}{' '}
+                    ({selectedItem.uHeight}RU)
+                  </div>
+                  <h4 className="font-semibold text-foreground text-xs truncate mt-0.5">
+                    {selectedItem.deviceTag ? `${selectedItem.deviceTag} — ` : ''}
+                    {selectedItem.name}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedItemId(null)}
+                  aria-label="Close item inspector"
+                  className="p-1 rounded-md text-muted hover:text-foreground hover:bg-default transition-colors cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* U Slot Picker + Quick Nudge */}
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-muted shrink-0">Slot</span>
+                <AppSelect
+                  ariaLabel="Move rack item to U slot"
+                  size="xs"
+                  value={String(selectedItem.uStart)}
+                  onChange={(val) => {
+                    const u = parseInt(val, 10);
+                    handleSetItemU(selectedItem.id, u);
+                    jumpToSlotU(u);
+                  }}
+                  options={Array.from(
+                    { length: Math.max(1, rackHeight - selectedItem.uHeight + 1) },
+                    (_, i) => i + 1
+                  ).map((u) => ({
+                    value: String(u),
+                    label: `U${u}${
+                      occupancy.occupiedSlots.has(u) && u !== selectedItem.uStart
+                        ? ' (occupied)'
+                        : ''
+                    }`,
+                  }))}
+                  className="flex-1"
+                />
+                <ButtonGroup size="sm" variant="secondary">
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="secondary"
+                    isDisabled={selectedItem.uStart + selectedItem.uHeight > rackHeight}
+                    onPress={() => handleMoveItem(selectedItem.id, 1)}
+                    aria-label="Move Up 1U"
+                    className="h-7 w-7 min-w-7 px-0"
+                  >
+                    <ArrowUp className="w-3 h-3" />
+                  </Button>
+                  <Button
+                    isIconOnly
+                    size="sm"
+                    variant="secondary"
+                    isDisabled={selectedItem.uStart <= 1}
+                    onPress={() => handleMoveItem(selectedItem.id, -1)}
+                    aria-label="Move Down 1U"
+                    className="h-7 w-7 min-w-7 px-0"
+                  >
+                    <ArrowDown className="w-3 h-3" />
+                  </Button>
+                </ButtonGroup>
+              </div>
+
+              {/* Hardware-specific width, horizontal slot, and RU height controls */}
+              {selectedItem.kind === 'device' ? (
+                <div className="space-y-2 pt-1.5 border-t border-separator/80">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <span className="text-[10px] text-muted block">Width</span>
+                      <AppSelect
+                        ariaLabel="Device rack width"
+                        size="xs"
+                        value={selectedItem.rackWidth}
+                        onChange={(val) =>
+                          saveDeviceWidthProps(selectedItem.id, val as RackItemWidth, 0)
+                        }
+                        options={[
+                          { value: 'full', label: 'Full (19")' },
+                          { value: 'half', label: '1/2 Rack' },
+                          { value: 'quarter', label: '1/4 Rack' },
+                        ]}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-[10px] text-muted block">Height (RU)</span>
+                      <AppSelect
+                        ariaLabel="Device rack height in U"
+                        size="xs"
+                        value={String(selectedItem.uHeight)}
+                        onChange={(val) => saveDeviceRackUnits(selectedItem.id, parseInt(val, 10))}
+                        options={[1, 2, 3, 4, 5, 6].map((ru) => ({
+                          value: String(ru),
+                          label: `${ru}U`,
+                        }))}
+                      />
+                    </div>
+                  </div>
+
+                  {selectedItem.rackWidth !== 'full' && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] text-muted shrink-0">Bay Position</span>
+                      <AppSelect
+                        ariaLabel="Horizontal rack position"
+                        size="xs"
+                        value={String(selectedItem.rackHorizontalPosition)}
+                        onChange={(val) =>
+                          saveDeviceWidthProps(
+                            selectedItem.id,
+                            selectedItem.rackWidth,
+                            parseInt(val, 10)
+                          )
+                        }
+                        options={
+                          selectedItem.rackWidth === 'half'
+                            ? [
+                                { value: '0', label: 'Left Half (1–2)' },
+                                { value: '1', label: 'Right Half (3–4)' },
+                              ]
+                            : [
+                                { value: '0', label: 'Slot 1 (Far Left)' },
+                                { value: '1', label: 'Slot 2 (Mid Left)' },
+                                { value: '2', label: 'Slot 3 (Mid Right)' },
+                                { value: '3', label: 'Slot 4 (Far Right)' },
+                              ]
+                        }
+                        className="w-44"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[10.5px] font-mono tabular-nums text-muted">
+                      {selectedItem.powerWatts > 0 ? `Load: ${selectedItem.powerWatts} W` : 'Passive / Unrated'}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onPress={() => handleUnmountDevice(selectedItem.id)}
+                      className="h-6 px-2 text-[11px] text-amber-300 hover:bg-amber-950/50"
+                    >
+                      <Minimize2 className="w-3 h-3" />
+                      Unmount
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                /* Accessory inline label & notes editor */
+                <div className="space-y-2 pt-1.5 border-t border-separator/80">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="rack-acc-name"
+                      className="text-[10px] text-muted block"
+                    >
+                      Panel Label
+                    </label>
+                    <Input
+                      id="rack-acc-name"
+                      value={selectedItem.accessoryRef?.name || ''}
+                      onChange={(e) =>
+                        handleUpdateAccessory(selectedItem.id, { name: e.target.value })
+                      }
+                      className="h-7 text-xs bg-field-background border border-field-border rounded-md px-2 text-foreground w-full"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="rack-acc-notes"
+                      className="text-[10px] text-muted block"
+                    >
+                      Notes / Mounted Gear
+                    </label>
+                    <Input
+                      id="rack-acc-notes"
+                      value={selectedItem.accessoryRef?.notes || ''}
+                      onChange={(e) =>
+                        handleUpdateAccessory(selectedItem.id, { notes: e.target.value })
+                      }
+                      placeholder="e.g., Apple TV 4K & ClickShare"
+                      className="h-7 text-xs bg-field-background border border-field-border rounded-md px-2 text-foreground w-full"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onPress={() => handleDeleteAccessory(selectedItem.id)}
+                      className="h-6 px-2 text-[11px] text-rose-400 hover:bg-rose-950/50"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Remove Panel
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Target Empty Slot Indicator */}
+          {targetSlotU !== null && !selectedItem && (
+            <div className="px-3.5 py-2 border-b border-separator bg-sky-950/35 shrink-0 flex items-center justify-between gap-2 text-xs">
+              <span className="text-sky-200 font-mono text-[11px]">
+                Target Slot: <strong>U{targetSlotU}</strong> — pick a panel or device below
+              </span>
+              <button
+                type="button"
+                onClick={() => setTargetSlotU(null)}
+                aria-label="Clear target slot"
+                className="text-sky-300/80 hover:text-sky-100 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Sidebar Tabs */}
-          <div className="px-3 pt-2.5 pb-2 border-b border-separator bg-surface-secondary/50 shrink-0">
+          <div className="px-3 pt-2.5 pb-2 border-b border-separator bg-surface-secondary/40 shrink-0">
             <Tabs
               selectedKey={activeTab}
-              onSelectionChange={(key) => setActiveTab(String(key) as 'accessories' | 'staging' | 'guidelines')}
+              onSelectionChange={(key) =>
+                setActiveTab(String(key) as 'accessories' | 'staging' | 'guidelines')
+              }
               className="w-full"
             >
               <Tabs.ListContainer>
-                <Tabs.List aria-label="Rack toolbox sections" className="w-full grid grid-cols-3 bg-background/80 p-0.5 rounded-lg border border-border">
-                  <Tabs.Tab id="accessories" className="text-[11px] font-medium py-1.5 px-1.5 flex items-center justify-center gap-1 rounded-md">
+                <Tabs.List
+                  aria-label="Rack toolbox sections"
+                  className="w-full grid grid-cols-3 bg-background/80 p-0.5 rounded-lg border border-border"
+                >
+                  <Tabs.Tab
+                    id="accessories"
+                    className="text-[11px] font-medium py-1.5 px-1.5 flex items-center justify-center gap-1 rounded-md whitespace-nowrap"
+                  >
                     <Plus className="w-3 h-3 shrink-0" />
-                    <span className="truncate">Panels</span>
+                    <span>Panels</span>
                     <Tabs.Indicator />
                   </Tabs.Tab>
-                  <Tabs.Tab id="staging" className="text-[11px] font-medium py-1.5 px-1.5 flex items-center justify-center gap-1 rounded-md">
+                  <Tabs.Tab
+                    id="staging"
+                    className="text-[11px] font-medium py-1.5 px-1.5 flex items-center justify-center gap-1 rounded-md whitespace-nowrap"
+                  >
                     <Layers className="w-3 h-3 shrink-0" />
-                    <span className="truncate">Staging ({unassignedDevices.length})</span>
+                    <span>Staging ({unassignedDevices.length})</span>
                     <Tabs.Indicator />
                   </Tabs.Tab>
-                  <Tabs.Tab id="guidelines" className="text-[11px] font-medium py-1.5 px-1.5 flex items-center justify-center gap-1 rounded-md">
-                    <HelpCircle className="w-3 h-3 shrink-0" />
-                    <span className="truncate">Metrics</span>
+                  <Tabs.Tab
+                    id="guidelines"
+                    className="text-[11px] font-medium py-1.5 px-1.5 flex items-center justify-center gap-1 rounded-md whitespace-nowrap"
+                  >
+                    <Gauge className="w-3 h-3 shrink-0" />
+                    <span>Metrics</span>
                     <Tabs.Indicator />
                   </Tabs.Tab>
                 </Tabs.List>
@@ -1121,139 +950,14 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
             </Tabs>
           </div>
 
-          {/* Sidebar Tab Content */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+          {/* Scrollable Sidebar Tab Content */}
+          <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 text-xs">
             {/* TAB 1: BLANKS, SHELVES & CABLE MANAGERS */}
             {activeTab === 'accessories' && (
               <div className="space-y-4">
-                {/* Selected Item Quick Inspector */}
-                {selectedItemId && (() => {
-                  const selItem = mountedItems.find((i) => i.id === selectedItemId);
-                  if (!selItem) return null;
-
-                  const uSlotOptions = Array.from(
-                    { length: rackHeight - selItem.uHeight + 1 },
-                    (_, i) => i + 1
-                  ).map((u) => ({
-                    value: String(u),
-                    label: `U${u}${occupiedSlots.has(u) && u !== selItem.uStart ? ' (occupied)' : ''}`,
-                  }));
-
-                  const widthOptions = [
-                    { value: 'full', label: 'Full Width (19")' },
-                    { value: 'half', label: '1/2 Width Shelf (ganged)' },
-                    { value: 'quarter', label: '1/4 Width Shelf (RSU)' },
-                  ];
-
-                  const horizOptions =
-                    selItem.deviceRef?.rackWidth === 'half'
-                      ? [
-                          { value: '0', label: 'Slot 1 (Left Half)' },
-                          { value: '1', label: 'Slot 2 (Right Half)' },
-                        ]
-                      : [
-                          { value: '0', label: 'Slot 1 (Far Left)' },
-                          { value: '1', label: 'Slot 2 (Mid Left)' },
-                          { value: '2', label: 'Slot 3 (Mid Right)' },
-                          { value: '3', label: 'Slot 4 (Far Right)' },
-                        ];
-
-                  return (
-                    <Card className="bg-background border border-accent/40 p-3 space-y-2.5 shadow-md">
-                      <div className="flex items-center justify-between gap-2">
-                        <Chip size="sm" variant="soft" color="accent" className="text-[10px] font-mono uppercase h-5">
-                          Selected {selItem.kind === 'device' ? 'Hardware' : 'Accessory'}
-                        </Chip>
-                        <span className="text-[10px] font-mono text-muted">
-                          Slot U{selItem.uStart} ({selItem.uHeight}RU)
-                        </span>
-                      </div>
-                      <h4 className="font-semibold text-foreground text-xs truncate">{selItem.name}</h4>
-                      <div className="flex items-center gap-2 pt-0.5">
-                        <span className="text-[10px] text-muted shrink-0">Move to U:</span>
-                        <AppSelect
-                          ariaLabel="Move rack item to U slot"
-                          size="xs"
-                          value={String(selItem.uStart)}
-                          onChange={(val) => handleSetItemU(selItem.id, parseInt(val, 10))}
-                          options={uSlotOptions}
-                          className="flex-1"
-                        />
-                        <ButtonGroup size="sm" variant="secondary">
-                          <Button
-                            isIconOnly
-                            size="sm"
-                            variant="secondary"
-                            isDisabled={selItem.uStart + selItem.uHeight > rackHeight}
-                            onPress={() => handleMoveItem(selItem.id, 1)}
-                            aria-label="Move Up 1U"
-                            className="h-7 w-7 min-w-7 px-0"
-                          >
-                            <ArrowUp className="w-3 h-3" />
-                          </Button>
-                          <Button
-                            isIconOnly
-                            size="sm"
-                            variant="secondary"
-                            isDisabled={selItem.uStart <= 1}
-                            onPress={() => handleMoveItem(selItem.id, -1)}
-                            aria-label="Move Down 1U"
-                            className="h-7 w-7 min-w-7 px-0"
-                          >
-                            <ArrowDown className="w-3 h-3" />
-                          </Button>
-                        </ButtonGroup>
-                      </div>
-
-                      {selItem.kind === 'device' && (
-                        <div className="space-y-2 pt-2 border-t border-separator">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] text-muted shrink-0">Rack Width:</span>
-                            <AppSelect
-                              ariaLabel="Device rack width"
-                              size="xs"
-                              value={selItem.deviceRef?.rackWidth || 'full'}
-                              onChange={(val) =>
-                                saveDeviceWidthProps(
-                                  selItem.id,
-                                  val as 'full' | 'half' | 'quarter',
-                                  0
-                                )
-                              }
-                              options={widthOptions}
-                              className="w-44"
-                            />
-                          </div>
-
-                          {selItem.deviceRef?.rackWidth && selItem.deviceRef.rackWidth !== 'full' && (
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[10px] text-muted shrink-0">Position:</span>
-                              <AppSelect
-                                ariaLabel="Horizontal rack position"
-                                size="xs"
-                                value={String(selItem.deviceRef?.rackHorizontalPosition || 0)}
-                                onChange={(val) =>
-                                  saveDeviceWidthProps(
-                                    selItem.id,
-                                    selItem.deviceRef?.rackWidth || 'half',
-                                    parseInt(val, 10)
-                                  )
-                                }
-                                options={horizOptions}
-                                className="w-44"
-                              />
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </Card>
-                  );
-                })()}
-
-                {/* Add Blank Panels Palette */}
                 <div>
-                  <span className="text-[10px] font-mono uppercase text-muted font-semibold block mb-2">
-                    Blank Filler Panels
+                  <span className="text-[11px] font-medium text-muted block mb-2">
+                    Blank &amp; Airflow Panels
                   </span>
                   <div className="grid grid-cols-2 gap-2">
                     <Button
@@ -1263,9 +967,11 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                     >
                       <div className="flex items-center justify-between w-full mb-0.5">
                         <span className="font-semibold text-foreground text-xs">1U Solid</span>
-                        <span className="text-[9.5px] font-mono text-muted">1RU</span>
+                        <span className="text-[10px] font-mono text-muted">1RU</span>
                       </div>
-                      <p className="text-[10px] text-muted font-normal whitespace-normal">Matte black dust cover</p>
+                      <p className="text-[10.5px] text-muted font-normal whitespace-normal">
+                        Matte black dust cover
+                      </p>
                     </Button>
 
                     <Button
@@ -1275,9 +981,11 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                     >
                       <div className="flex items-center justify-between w-full mb-0.5">
                         <span className="font-semibold text-foreground text-xs">2U Solid</span>
-                        <span className="text-[9.5px] font-mono text-muted">2RU</span>
+                        <span className="text-[10px] font-mono text-muted">2RU</span>
                       </div>
-                      <p className="text-[10px] text-muted font-normal whitespace-normal">Large area blank</p>
+                      <p className="text-[10.5px] text-muted font-normal whitespace-normal">
+                        Large area filler blank
+                      </p>
                     </Button>
 
                     <Button
@@ -1289,9 +997,11 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                         <span className="font-semibold text-sky-300 flex items-center gap-1 text-xs">
                           <Wind className="w-3 h-3" /> 1U Vented
                         </span>
-                        <span className="text-[9.5px] font-mono text-muted">1RU</span>
+                        <span className="text-[10px] font-mono text-muted">1RU</span>
                       </div>
-                      <p className="text-[10px] text-muted font-normal whitespace-normal">Passive airflow slot</p>
+                      <p className="text-[10.5px] text-muted font-normal whitespace-normal">
+                        Passive thermal airflow
+                      </p>
                     </Button>
 
                     <Button
@@ -1303,16 +1013,17 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                         <span className="font-semibold text-sky-300 flex items-center gap-1 text-xs">
                           <Wind className="w-3 h-3" /> 2U Vented
                         </span>
-                        <span className="text-[9.5px] font-mono text-muted">2RU</span>
+                        <span className="text-[10px] font-mono text-muted">2RU</span>
                       </div>
-                      <p className="text-[10px] text-muted font-normal whitespace-normal">High CFM thermal vent</p>
+                      <p className="text-[10.5px] text-muted font-normal whitespace-normal">
+                        High-CFM thermal vent
+                      </p>
                     </Button>
                   </div>
                 </div>
 
-                {/* Add Equipment Shelves Palette */}
                 <div>
-                  <span className="text-[10px] font-mono uppercase text-muted font-semibold block mb-2">
+                  <span className="text-[11px] font-medium text-muted block mb-2">
                     Equipment Shelves
                   </span>
                   <div className="space-y-2">
@@ -1325,13 +1036,15 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <Box className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                          <span className="font-semibold text-foreground text-xs">1U Cantilever Shelf</span>
+                          <span className="font-semibold text-foreground text-xs">
+                            1U Cantilever Shelf
+                          </span>
                         </div>
-                        <p className="text-[10px] text-muted font-normal mt-0.5 whitespace-normal">
-                          For non-rack devices (Apple TV, Mini PC, ClickShare, modems)
+                        <p className="text-[10.5px] text-muted font-normal mt-0.5 whitespace-normal">
+                          Non-rack gear (Apple TV, Mini PC, ClickShare)
                         </p>
                       </div>
-                      <Chip size="sm" variant="soft" className="font-mono text-[10px] shrink-0">1RU</Chip>
+                      <span className="font-mono text-[10px] text-muted shrink-0">1RU</span>
                     </Button>
 
                     <Button
@@ -1343,45 +1056,74 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <Box className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                          <span className="font-semibold text-foreground text-xs">2U Heavy-Duty Shelf</span>
+                          <span className="font-semibold text-foreground text-xs">
+                            2U Heavy-Duty Shelf
+                          </span>
                         </div>
-                        <p className="text-[10px] text-muted font-normal mt-0.5 whitespace-normal">
+                        <p className="text-[10.5px] text-muted font-normal mt-0.5 whitespace-normal">
                           Vented base with clamping tie-down bars
                         </p>
                       </div>
-                      <Chip size="sm" variant="soft" className="font-mono text-[10px] shrink-0">2RU</Chip>
+                      <span className="font-mono text-[10px] text-muted shrink-0">2RU</span>
                     </Button>
                   </div>
                 </div>
 
-                {/* Add Cable Management Palette */}
                 <div>
-                  <span className="text-[10px] font-mono uppercase text-muted font-semibold block mb-2">
+                  <span className="text-[11px] font-medium text-muted block mb-2">
                     Cable Management
                   </span>
-                  <Button
-                    variant="secondary"
-                    fullWidth
-                    onPress={() => handleAddAccessory('cable-manager', 1, '1U Brush Cable Pass-Through')}
-                    className="h-auto p-2.5 justify-between text-left rounded-lg border border-purple-500/25 hover:border-purple-500/50 bg-background hover:bg-surface-secondary"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <Sliders className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                        <span className="font-semibold text-foreground text-xs">1U Brush Cable Manager</span>
+                  <div className="space-y-2">
+                    <Button
+                      variant="secondary"
+                      fullWidth
+                      onPress={() =>
+                        handleAddAccessory('cable-manager', 1, '1U Brush Cable Pass-Through')
+                      }
+                      className="h-auto p-2.5 justify-between text-left rounded-lg border border-violet-500/25 hover:border-violet-500/50 bg-background hover:bg-surface-secondary"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <Sliders className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                          <span className="font-semibold text-foreground text-xs">
+                            1U Brush Cable Manager
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-muted font-normal mt-0.5 whitespace-normal">
+                          High-density bristle pass-through for patch cords
+                        </p>
                       </div>
-                      <p className="text-[10px] text-muted font-normal mt-0.5 whitespace-normal">
-                        High-density bristle pass-through for patch cords
-                      </p>
-                    </div>
-                    <Chip size="sm" variant="soft" className="font-mono text-[10px] shrink-0">1RU</Chip>
-                  </Button>
+                      <span className="font-mono text-[10px] text-muted shrink-0">1RU</span>
+                    </Button>
+
+                    <Button
+                      variant="secondary"
+                      fullWidth
+                      onPress={() =>
+                        handleAddAccessory('cable-manager', 2, '2U Horizontal D-Ring Manager')
+                      }
+                      className="h-auto p-2.5 justify-between text-left rounded-lg border border-violet-500/25 hover:border-violet-500/50 bg-background hover:bg-surface-secondary"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <Sliders className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                          <span className="font-semibold text-foreground text-xs">
+                            2U Horizontal D-Ring Bar
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-muted font-normal mt-0.5 whitespace-normal">
+                          High-capacity horizontal loom routing for switches
+                        </p>
+                      </div>
+                      <span className="font-mono text-[10px] text-muted shrink-0">2RU</span>
+                    </Button>
+                  </div>
                 </div>
 
-                {/* Preset Automation Actions */}
                 <Separator />
+
                 <div className="space-y-2">
-                  <span className="text-[10px] font-mono uppercase text-muted font-semibold block">
+                  <span className="text-[11px] font-medium text-muted block">
                     Arrangement Presets
                   </span>
                   <div className="flex gap-2">
@@ -1389,7 +1131,7 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                       size="sm"
                       variant="primary"
                       onPress={handleAutoArrangeAvixa}
-                      className="flex-1"
+                      className="flex-1 whitespace-nowrap"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       AVIXA Layout
@@ -1398,24 +1140,25 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                       size="sm"
                       variant="secondary"
                       onPress={handleClearRack}
+                      className="whitespace-nowrap"
                     >
-                      Clear
+                      Clear Rack
                     </Button>
                   </div>
                 </div>
               </div>
             )}
 
-            {/* TAB 2: STAGING / UNASSIGNED HARDWARE */}
+            {/* TAB 2: STAGING / UNASSIGNED HARDWARE (Click OR Drag directly onto rack) */}
             {activeTab === 'staging' && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-mono uppercase text-muted font-semibold">
+                  <span className="text-[11px] font-medium text-muted">
                     Unmounted Equipment
                   </span>
-                  <Chip size="sm" variant="soft" className="font-mono text-[10px]">
-                    {unassignedDevices.length} items
-                  </Chip>
+                  <span className="font-mono text-[10.5px] tabular-nums text-muted">
+                    {unassignedDevices.length} ready
+                  </span>
                 </div>
 
                 {unassignedDevices.length === 0 ? (
@@ -1423,111 +1166,189 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                     <CheckCircle2 className="w-6 h-6 text-emerald-400 mx-auto" />
                     <p className="font-medium text-xs text-foreground">All Equipment Mounted</p>
                     <p className="text-[11px] text-muted">
-                      Every hardware device in this project with a rack height is mounted in the rack cabinet.
+                      Every rackmount device in this project is placed in the cabinet. Unmount any
+                      unit to stage it here.
                     </p>
                   </Card>
                 ) : (
                   <div className="space-y-2">
-                    {unassignedDevices.map((dev) => (
-                      <Card
-                        key={dev.id}
-                        className="p-2.5 bg-background border border-border hover:border-accent/40 space-y-1.5 transition-colors"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-foreground truncate">
-                            {dev.customName || dev.productName || dev.model}
-                          </span>
-                          <Chip size="sm" variant="soft" color="accent" className="text-[9.5px] font-mono h-5 shrink-0">
-                            {dev.rackUnits || 1}RU
-                          </Chip>
-                        </div>
-                        <div className="flex items-center justify-between text-[10px] text-muted">
-                          <span>{dev.manufacturer}</span>
-                          <span className="capitalize">{dev.category}</span>
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          fullWidth
-                          onPress={() => handleMountDevice(dev)}
-                          className="mt-1 h-7 text-[11px]"
+                    <p className="text-[10.5px] text-muted">
+                      Drag any unit directly onto a U slot, or click Mount to place it automatically.
+                    </p>
+                    {unassignedDevices.map((dev) => {
+                      const ru = getDeviceRackUnits(dev) || 1;
+                      const width: RackItemWidth = dev.rackWidth || 'full';
+                      const hPos = dev.rackHorizontalPosition || 0;
+                      const watts =
+                        typeof dev.powerConsumptionWatts === 'number'
+                          ? dev.powerConsumptionWatts
+                          : templatePowerMap.get(dev.templateId) ?? 0;
+
+                      return (
+                        <div
+                          key={dev.id}
+                          draggable
+                          onDragStart={(e) => {
+                            const payload: DragPayload = {
+                              source: 'staged',
+                              id: dev.id,
+                              uHeight: ru,
+                              rackWidth: width,
+                              horizontalPos: hPos,
+                            };
+                            e.dataTransfer.setData(
+                              'application/x-schemav-rack',
+                              JSON.stringify(payload)
+                            );
+                            e.dataTransfer.setData('text/plain', dev.id);
+                            setActiveDrag(payload);
+                          }}
+                          onDragEnd={() => setActiveDrag(null)}
+                          className="p-2.5 rounded-lg bg-background border border-border hover:border-accent/50 space-y-2 transition-colors cursor-grab active:cursor-grabbing"
                         >
-                          <Plus className="w-3 h-3" /> Mount in Free Slot
-                        </Button>
-                      </Card>
-                    ))}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <GripVertical className="w-3.5 h-3.5 text-muted shrink-0" />
+                              <span className="font-semibold text-foreground truncate">
+                                {dev.deviceTag ? `${dev.deviceTag} · ` : ''}
+                                {dev.customName || dev.productName || dev.model}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-mono tabular-nums text-sky-300 shrink-0">
+                              {ru}RU
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-[10.5px] text-muted pl-5">
+                            <span className="truncate">
+                              {dev.manufacturer} · {dev.model}
+                            </span>
+                            {watts > 0 && (
+                              <span className="font-mono tabular-nums shrink-0">{watts}W</span>
+                            )}
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            fullWidth
+                            onPress={() => handleMountDevice(dev)}
+                            className="h-7 text-[11px]"
+                          >
+                            <Plus className="w-3 h-3" />
+                            {targetSlotU !== null
+                              ? `Mount at U${targetSlotU}`
+                              : 'Mount in Free Slot'}
+                          </Button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
             )}
 
-            {/* TAB 3: RACK METRICS & BEST PRACTICES */}
+            {/* TAB 3: RACK METRICS, POWER / THERMAL & AVIXA GUIDELINES */}
             {activeTab === 'guidelines' && (
               <div className="space-y-4">
-                {/* Capacity Bar */}
-                <Card className="bg-background p-3 border border-border space-y-2">
-                  <span className="text-[10px] text-muted uppercase font-mono block">
-                    Rack Space Capacity
-                  </span>
-                  <div className="flex items-center justify-between font-mono">
-                    <span className="text-muted">Space Used:</span>
-                    <strong className="text-foreground">
-                      {totalUsedRu} / {rackHeight} RU
+                {/* Space Capacity */}
+                <Card className="bg-background p-3.5 border border-border space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-muted">Rack Space Capacity</span>
+                    <strong className="font-mono tabular-nums text-foreground">
+                      {metrics.usedRu} / {rackHeight} RU
                     </strong>
                   </div>
                   <div className="w-full bg-surface-secondary rounded-full h-2 overflow-hidden">
                     <div
                       className={`h-full rounded-full transition-all ${
-                        totalUsedRu > rackHeight
+                        metrics.usedRu > rackHeight
                           ? 'bg-rose-500'
-                          : totalUsedRu / rackHeight > 0.85
+                          : metrics.utilizationPct > 85
                           ? 'bg-amber-500'
-                          : 'bg-violet-500'
+                          : 'bg-sky-500'
                       }`}
-                      style={{ width: `${Math.min(100, (totalUsedRu / rackHeight) * 100)}%` }}
+                      style={{ width: `${Math.min(100, metrics.utilizationPct)}%` }}
                     />
                   </div>
-                  <div className="flex items-center justify-between text-[10px] text-muted">
-                    <span>{Math.round((totalUsedRu / rackHeight) * 100)}% occupied</span>
-                    <span>{Math.max(0, rackHeight - totalUsedRu)} RU available</span>
+                  <div className="flex items-center justify-between text-[10.5px] font-mono tabular-nums text-muted">
+                    <span>{metrics.utilizationPct}% occupied</span>
+                    <span>{metrics.freeRu} RU available</span>
                   </div>
                 </Card>
 
-                {/* Summary Breakdown */}
-                <Card className="bg-background p-3 border border-border space-y-2 font-mono text-[11px]">
-                  <span className="text-[10px] text-muted uppercase block font-sans font-semibold">
+                {/* Power & Thermal Budget */}
+                <Card className="bg-background p-3.5 border border-border space-y-2.5">
+                  <span className="text-[11px] font-medium text-muted block">
+                    Power &amp; Thermal Load
+                  </span>
+                  <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
+                    <div className="p-2 rounded-md bg-surface-secondary/70 border border-separator">
+                      <div className="flex items-center gap-1 text-[10px] text-muted font-sans">
+                        <Zap className="w-3 h-3 text-sky-400" />
+                        Power
+                      </div>
+                      <div className="text-sm font-semibold text-foreground mt-0.5">
+                        {metrics.totalWatts} W
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-md bg-surface-secondary/70 border border-separator">
+                      <div className="flex items-center gap-1 text-[10px] text-muted font-sans">
+                        <Flame className="w-3 h-3 text-amber-400" />
+                        Thermal
+                      </div>
+                      <div className="text-sm font-semibold text-foreground mt-0.5">
+                        {metrics.btuPerHour}
+                      </div>
+                      <div className="text-[9.5px] text-muted">BTU/hr</div>
+                    </div>
+                    <div className="p-2 rounded-md bg-surface-secondary/70 border border-separator">
+                      <div className="text-[10px] text-muted font-sans">120V AC</div>
+                      <div className="text-sm font-semibold text-foreground mt-0.5">
+                        {metrics.amps120v} A
+                      </div>
+                      <div className="text-[9.5px] text-muted">est. draw</div>
+                    </div>
+                  </div>
+                </Card>
+
+                {/* Inventory Breakdown */}
+                <Card className="bg-background p-3.5 border border-border space-y-2 font-mono tabular-nums text-[11px]">
+                  <span className="text-[11px] text-muted block font-sans font-medium">
                     Inventory Breakdown
                   </span>
                   <div className="flex justify-between text-muted">
-                    <span>Hardware Gear:</span>
+                    <span>Mounted Hardware</span>
+                    <span className="text-foreground">{metrics.hardwareCount} units</span>
+                  </div>
+                  <div className="flex justify-between text-muted">
+                    <span>Vented Airflow Panels</span>
+                    <span className="text-foreground">{metrics.ventedBlankCount} panels</span>
+                  </div>
+                  <div className="flex justify-between text-muted">
+                    <span>Solid Filler Blanks</span>
+                    <span className="text-foreground">{metrics.solidBlankCount} panels</span>
+                  </div>
+                  <div className="flex justify-between text-muted">
+                    <span>Shelves &amp; Organizers</span>
                     <span className="text-foreground">
-                      {mountedItems.filter((i) => i.kind === 'device').length} units
+                      {metrics.shelfCount + metrics.cableManagerCount} items
                     </span>
                   </div>
                   <div className="flex justify-between text-muted">
-                    <span>Blank Panels:</span>
-                    <span className="text-foreground">
-                      {accessories.filter((a) => a.type.startsWith('blank')).length} panels
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-muted">
-                    <span>Shelves / Organizers:</span>
-                    <span className="text-foreground">
-                      {accessories.filter((a) => a.type === 'shelf' || a.type === 'cable-manager').length} items
-                    </span>
+                    <span>Unmounted in Staging</span>
+                    <span className="text-foreground">{unassignedDevices.length} units</span>
                   </div>
                 </Card>
 
                 {/* AVIXA Rack Standards Checklist */}
-                <Card className="bg-background p-3 border border-border space-y-2">
-                  <h5 className="font-semibold text-foreground uppercase text-[10px] font-mono">
-                    AVIXA F502.01 Rack Standards
+                <Card className="bg-background p-3.5 border border-border space-y-2">
+                  <h5 className="font-semibold text-foreground text-[11px]">
+                    AVIXA F502.01 Rack Guidelines
                   </h5>
-                  <ul className="space-y-1.5 text-muted text-[11px] list-disc list-inside">
-                    <li>Heavy amplifiers &amp; power distribution placed in bottom 6U for stability.</li>
-                    <li>High-heat matrix switchers &amp; DSP processors separated with 1U vented blanks.</li>
-                    <li>Dedicated rack shelves with tie-down anchors for non-rack utility devices.</li>
-                    <li>Horizontal cable management strips placed adjacent to high-density patch panels.</li>
+                  <ul className="space-y-1.5 text-muted text-[11px] list-disc list-inside leading-relaxed">
+                    <li>Place heavy power distribution and amplifiers in the bottom 6U for stability.</li>
+                    <li>Separate high-heat matrix switchers and DSPs with 1U vented blanks.</li>
+                    <li>Use clamping shelves for non-rackmount utility gear (Apple TV, mini PCs).</li>
+                    <li>Position horizontal cable managers adjacent to high-density switches.</li>
                   </ul>
                 </Card>
               </div>

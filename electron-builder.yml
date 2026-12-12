@@ -1,0 +1,39 @@
+appId: com.schemav.desktop
+productName: SchemAV
+copyright: Copyright © 2026 SchemAV
+
+directories:
+  buildResources: electron/assets
+  output: release
+
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+  - '!node_modules/**/*'
+  - '!**/*.map'
+  - '!electron/**/*.test.*'
+
+asar: true
+
+win:
+  icon: electron/assets/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: SchemAV
+  artifactName: ${productName}-Setup-${version}.${ext}
+
+portable:
+  artifactName: ${productName}-Portable-${version}.${ext}
