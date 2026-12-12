@@ -8,25 +8,23 @@ import {
   Server,
   Share2,
   AlertTriangle,
-  CheckCircle2,
-  Plus,
   Zap,
-  Edit2,
   LayoutTemplate,
+  ChevronDown,
+  Tag,
+  ClipboardCheck,
+  Wrench,
 } from 'lucide-react';
-import { Button, Chip, Separator, Surface } from '@heroui/react';
-import { CanvasSheet, ProjectMetadata, ValidationIssue } from '../types/cad';
+import { Dropdown, Separator } from '@heroui/react';
+import { ProjectMetadata } from '../types/cad';
 
 interface HeaderProps {
   metadata: ProjectMetadata;
-  sheets: CanvasSheet[];
-  activeSheetId: string;
-  onSelectSheet: (sheetId: string) => void;
-  onAddSheet: () => void;
-  onOpenSheetManager: () => void;
   onOpenProjectMetadata: () => void;
-  validationIssues: ValidationIssue[];
+  onOpenSheetManager: () => void;
   onOpenPdfModal: () => void;
+  onOpenAsBuiltReport: () => void;
+  onOpenWireLabelStudio: () => void;
   onOpenTemplatesModal: () => void;
   onOpenCableSchedule: () => void;
   onOpenSmartTap: () => void;
@@ -34,20 +32,22 @@ interface HeaderProps {
   onOpenBom: () => void;
   onOpenRack: () => void;
   onOpenCollab: () => void;
-  onToggleValidationDrawer: () => void;
-  isValidationDrawerOpen: boolean;
+  onOpenTerminationLibrary: () => void;
 }
+
+const MENU_POPOVER_CLASS =
+  'bg-overlay border border-border rounded-xl shadow-2xl p-1.5 min-w-[240px] z-50';
+
+const MENU_ITEM_CLASS =
+  'flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg text-xs text-foreground cursor-pointer outline-none transition-colors data-[hovered]:bg-default data-[focused]:bg-default';
 
 export const Header: React.FC<HeaderProps> = ({
   metadata,
-  sheets,
-  activeSheetId,
-  onSelectSheet,
-  onAddSheet,
-  onOpenSheetManager,
   onOpenProjectMetadata,
-  validationIssues,
+  onOpenSheetManager,
   onOpenPdfModal,
+  onOpenAsBuiltReport,
+  onOpenWireLabelStudio,
   onOpenTemplatesModal,
   onOpenCableSchedule,
   onOpenSmartTap,
@@ -55,23 +55,68 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenBom,
   onOpenRack,
   onOpenCollab,
-  onToggleValidationDrawer,
-  isValidationDrawerOpen,
+  onOpenTerminationLibrary,
 }) => {
-  const errorCount = validationIssues.filter((i) => i.severity === 'error').length;
-  const warningCount = validationIssues.filter((i) => i.severity === 'warning').length;
+  const handleProjectAction = (key: React.Key) => {
+    switch (String(key)) {
+      case 'project-info':
+        onOpenProjectMetadata();
+        break;
+      case 'templates':
+        onOpenTemplatesModal();
+        break;
+      case 'sheets':
+        onOpenSheetManager();
+        break;
+      case 'collab':
+        onOpenCollab();
+        break;
+      case 'export-pdf':
+        onOpenPdfModal();
+        break;
+      case 'export-as-built':
+        onOpenAsBuiltReport();
+        break;
+      case 'export-wire-labels':
+        onOpenWireLabelStudio();
+        break;
+    }
+  };
+
+  const handleEngineeringAction = (key: React.Key) => {
+    switch (String(key)) {
+      case 'cables':
+        onOpenCableSchedule();
+        break;
+      case 'smart-tap':
+        onOpenSmartTap();
+        break;
+      case 'bom':
+        onOpenBom();
+        break;
+      case 'rack':
+        onOpenRack();
+        break;
+      case 'wire-labels':
+        onOpenWireLabelStudio();
+        break;
+      case 'terminations':
+        onOpenTerminationLibrary();
+        break;
+    }
+  };
 
   return (
-    <header className="h-14 bg-surface border-b border-border px-3.5 flex items-center justify-between gap-2.5 select-none text-foreground z-30 shrink-0">
-      {/* Zone 1: Brand Wordmark & Project Metadata Trigger */}
-      <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+    <header className="h-11 sm:h-12 bg-surface border-b border-border px-2.5 sm:px-4 flex items-center justify-between gap-2 md:grid md:grid-cols-[1fr_auto_1fr] md:gap-4 select-none text-foreground z-30 shrink-0 overflow-hidden">
+      {/* Left: Brand Wordmark + Project & Engineering Menus */}
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 md:min-w-0 md:justify-self-start">
         <div className="flex items-center gap-2 shrink-0">
-          <div className="w-8 h-8 rounded-lg ring-1 ring-border overflow-hidden shrink-0">
+          <div className="w-7 h-7 rounded-md ring-1 ring-border overflow-hidden shrink-0">
             <svg
               xmlns="http://www.w3.org/2000/svg"
               viewBox="0 0 32 32"
-              width="32"
-              height="32"
+              width="28"
+              height="28"
               fill="none"
               aria-label="SchemAV Logo"
             >
@@ -87,228 +132,268 @@ export const Header: React.FC<HeaderProps> = ({
               <circle cx="9" cy="24" r="2" fill="#0F172A" stroke="#00E5FF" strokeWidth="2" />
             </svg>
           </div>
-          <span className="font-semibold text-sm tracking-tight text-foreground whitespace-nowrap">
+          <span className="hidden sm:inline font-semibold text-sm tracking-tight text-foreground whitespace-nowrap shrink-0">
             SchemAV
           </span>
         </div>
 
-        <Separator orientation="vertical" className="hidden lg:block h-5" />
+        <Separator orientation="vertical" className="hidden sm:block h-4 mx-1.5 shrink-0" />
 
-        <Button
-          variant="ghost"
-          size="sm"
-          onPress={onOpenProjectMetadata}
+        <nav aria-label="Workspace Menus" className="flex items-center gap-0.5 sm:gap-2 shrink-0">
+          {/* Project Menu (includes Export actions) */}
+          <Dropdown>
+            <Dropdown.Trigger
+              aria-label="Project Menu"
+              className="inline-flex items-center gap-1 h-8 px-1.5 sm:px-2.5 rounded-md text-xs font-medium text-muted hover:text-foreground hover:bg-default/60 transition-colors whitespace-nowrap shrink-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              <span>Project</span>
+              <ChevronDown className="w-3.5 h-3.5 opacity-70 shrink-0" />
+            </Dropdown.Trigger>
+            <Dropdown.Popover placement="bottom start" offset={6} className={MENU_POPOVER_CLASS}>
+              <Dropdown.Menu
+                aria-label="Project Actions"
+                onAction={handleProjectAction}
+                className="outline-none flex flex-col gap-0.5"
+              >
+                <Dropdown.Item
+                  id="project-info"
+                  textValue="Project Info and Revisions"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FolderGit2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Project Info &amp; Revisions</div>
+                      <div className="text-[10px] text-muted truncate">Title block, engineer, revision log</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="templates"
+                  textValue="Project Templates"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <LayoutTemplate className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Project Templates</div>
+                      <div className="text-[10px] text-muted truncate">Start from AV system presets</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="sheets"
+                  textValue="Manage Drawing Sheets"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Manage Drawing Sheets</div>
+                      <div className="text-[10px] text-muted truncate">Rename, reorder, or delete sheets</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="collab"
+                  textValue="Collaboration and JSON Share"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Share2 className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Collaboration &amp; JSON Share</div>
+                      <div className="text-[10px] text-muted truncate">Export, smart merge, and review notes</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+
+                <Separator className="my-1" />
+
+                <Dropdown.Item
+                  id="export-pdf"
+                  textValue="Export Schematic PDF"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FileDown className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Export Schematic PDF</div>
+                      <div className="text-[10px] text-muted truncate">Title block, sheets, &amp; vector wires</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="export-as-built"
+                  textValue="Export As-Built Sign-Off Report"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <ClipboardCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Export As-Built Report</div>
+                      <div className="text-[10px] text-muted truncate">Field commissioning sign-off PDF</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="export-wire-labels"
+                  textValue="Export Printable Wire Labels"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Tag className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Export Wire Labels</div>
+                      <div className="text-[10px] text-muted truncate">Printable wrap-around cable sleeves</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+              </Dropdown.Menu>
+            </Dropdown.Popover>
+          </Dropdown>
+
+          {/* Engineering Menu */}
+          <Dropdown>
+            <Dropdown.Trigger
+              aria-label="Engineering Tools Menu"
+              className="inline-flex items-center gap-1 h-8 px-1.5 sm:px-2.5 rounded-md text-xs font-medium text-muted hover:text-foreground hover:bg-default/60 transition-colors whitespace-nowrap shrink-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            >
+              <span>Engineering</span>
+              {has70vOverload && (
+                <span
+                  title="70V/100V zone exceeds 80% load"
+                  className="inline-flex items-center gap-0.5 text-[10px] font-mono text-amber-400"
+                >
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span className="hidden md:inline">70V</span>
+                </span>
+              )}
+              <ChevronDown className="w-3.5 h-3.5 opacity-70 shrink-0" />
+            </Dropdown.Trigger>
+            <Dropdown.Popover placement="bottom start" offset={6} className={MENU_POPOVER_CLASS}>
+              <Dropdown.Menu
+                aria-label="Engineering Tools"
+                onAction={handleEngineeringAction}
+                className="outline-none flex flex-col gap-0.5"
+              >
+                <Dropdown.Item
+                  id="cables"
+                  textValue="Cable Schedule"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Cable Schedule</div>
+                      <div className="text-[10px] text-muted truncate">Pull list, lengths, and terminations</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="smart-tap"
+                  textValue="70V/100V Smart Tap Calculator"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center justify-between gap-2 w-full min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">70V / 100V Smart Tap</div>
+                        <div className="text-[10px] text-muted truncate">Constant-voltage load &amp; headroom</div>
+                      </div>
+                    </div>
+                    {has70vOverload && (
+                      <span className="text-[10px] font-mono font-semibold text-amber-400 shrink-0">
+                        &gt;80%
+                      </span>
+                    )}
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="bom"
+                  textValue="Bill of Materials"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Bill of Materials (BOM)</div>
+                      <div className="text-[10px] text-muted truncate">Equipment counts &amp; hardware specs</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="rack"
+                  textValue="19-Inch Rack Elevation"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Server className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">19&quot; Rack Elevation</div>
+                      <div className="text-[10px] text-muted truncate">RU layout &amp; thermal planning</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="wire-labels"
+                  textValue="Wire-Label Studio"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Tag className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Wire-Label Studio</div>
+                      <div className="text-[10px] text-muted truncate">AVIXA F501.01 / TIA-606-C sleeves</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="terminations"
+                  textValue="Termination Details Library"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Wrench className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Termination Details (101–132)</div>
+                      <div className="text-[10px] text-muted truncate">C-01 Audio &amp; C-02 Control standards</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+              </Dropdown.Menu>
+            </Dropdown.Popover>
+          </Dropdown>
+        </nav>
+      </div>
+
+      {/* Center: Project Title & Quiet Revision */}
+      <div className="flex items-center justify-end md:justify-center min-w-0 flex-1 md:flex-initial md:justify-self-center">
+        <button
+          type="button"
+          onClick={onOpenProjectMetadata}
           aria-label="Edit Project Information, Title Block and Revision History"
-          className="hidden lg:inline-flex h-8 px-1.5 gap-1.5 text-xs text-muted hover:text-foreground rounded-lg group max-w-[190px] xl:max-w-[215px]"
+          className="inline-flex items-center gap-1.5 min-w-0 max-w-full md:max-w-[360px] lg:max-w-[440px] text-xs text-muted hover:text-foreground transition-colors rounded-md px-1.5 sm:px-2 py-1 hover:bg-default/50 focus-visible:outline-2 focus-visible:outline-focus cursor-pointer"
         >
-          <span className="truncate text-foreground/90 font-medium group-hover:text-sky-300 transition-colors">
+          <span className="truncate font-medium text-foreground/95">
             {metadata.name}
           </span>
-          <Chip
-            size="sm"
-            color="warning"
-            variant="soft"
-            className="font-mono text-[10px] px-1.5 h-5 shrink-0"
-          >
-            {metadata.revision}
-          </Chip>
-          <Edit2 className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-100 text-sky-400 transition-opacity" />
-        </Button>
+          {metadata.revision && (
+            <>
+              <span aria-hidden="true" className="hidden sm:inline text-muted/60 shrink-0">
+                ·
+              </span>
+              <span className="hidden sm:inline font-mono text-[11px] tabular-nums text-muted shrink-0">
+                {metadata.revision}
+              </span>
+            </>
+          )}
+        </button>
       </div>
 
-      {/* Zone 2: Sheet Tabs */}
-      <Surface
-        variant="secondary"
-        className="flex items-center gap-1 overflow-x-auto flex-1 max-w-[500px] py-1 px-1.5 rounded-lg border border-border/80 bg-background/70 min-w-0"
-      >
-        <div className="flex items-center gap-1 text-muted px-1 shrink-0">
-          <Layers className="w-3.5 h-3.5 text-sky-400" />
-        </div>
-
-        <div className="flex items-center gap-1 min-w-0 overflow-x-auto flex-1">
-          {sheets.map((sheet) => {
-            const isActive = sheet.id === activeSheetId;
-            return (
-              <Button
-                key={sheet.id}
-                size="sm"
-                variant={isActive ? 'secondary' : 'ghost'}
-                onPress={() => onSelectSheet(sheet.id)}
-                aria-label={`${sheet.sheetNumber} ${sheet.name}`}
-                className={`h-7 px-2 text-xs font-medium rounded-md whitespace-nowrap shrink-0 gap-1.5 ${
-                  isActive
-                    ? 'bg-accent/20 text-sky-300 border border-accent/40'
-                    : 'text-muted hover:text-foreground'
-                }`}
-              >
-                <span className="font-mono text-[11px] font-semibold">{sheet.sheetNumber}</span>
-                {isActive && (
-                  <span className="hidden 2xl:inline truncate max-w-[110px] text-[11px] opacity-85">
-                    {sheet.name}
-                  </span>
-                )}
-              </Button>
-            );
-          })}
-        </div>
-
-        <Button
-          isIconOnly
-          size="sm"
-          variant="ghost"
-          onPress={onAddSheet}
-          aria-label="Add New Sheet"
-          className="h-7 w-7 min-w-7 rounded-md text-muted hover:text-foreground shrink-0"
-        >
-          <Plus className="w-3.5 h-3.5" />
-        </Button>
-
-        <Button
-          size="sm"
-          variant="outline"
-          onPress={onOpenSheetManager}
-          aria-label="Manage and Edit Sheets"
-          className="h-7 px-2 text-[11px] font-mono rounded-md border-border text-muted hover:text-sky-300 shrink-0 whitespace-nowrap gap-1"
-        >
-          <Edit2 className="w-3 h-3 text-sky-400" />
-          <span className="hidden sm:inline">Sheets</span>
-        </Button>
-      </Surface>
-
-      {/* Zone 3: Engineering Tool Modals & Primary Export */}
-      <div className="flex items-center gap-1 shrink-0">
-        {/* Real-time Signal Validation Indicator */}
-        <Button
-          size="sm"
-          variant={errorCount > 0 ? 'danger-soft' : 'secondary'}
-          onPress={onToggleValidationDrawer}
-          aria-label="Toggle Signal Flow Validation Inspector"
-          className={`h-8 px-2 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 gap-1 border ${
-            errorCount > 0
-              ? 'border-rose-500/40 text-rose-300'
-              : warningCount > 0
-              ? 'bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25'
-              : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20'
-          } ${isValidationDrawerOpen ? 'ring-1 ring-sky-400/60' : ''}`}
-        >
-          {errorCount > 0 ? (
-            <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-          ) : (
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          )}
-          <span className="font-mono text-[11px] tabular-nums">
-            {errorCount > 0
-              ? `${errorCount} Err`
-              : warningCount > 0
-              ? `${warningCount} Warn`
-              : 'Valid'}
-          </span>
-        </Button>
-
-        {/* Cable Run Schedule */}
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={onOpenCableSchedule}
-          aria-label="Cable Schedule"
-          className="h-8 px-2 text-xs rounded-lg border border-border/80 whitespace-nowrap shrink-0 gap-1"
-        >
-          <FileSpreadsheet className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          <span className="hidden sm:inline">Cables</span>
-        </Button>
-
-        {/* 70V / 100V Smart Tap Calculator */}
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={onOpenSmartTap}
-          aria-label="70V/100V Smart Tap Calculator"
-          className={`h-8 px-2 text-xs rounded-lg border whitespace-nowrap shrink-0 gap-1 ${
-            has70vOverload
-              ? 'bg-amber-500/20 text-amber-200 border-amber-500/50 hover:bg-amber-500/30 animate-pulse font-semibold'
-              : 'text-amber-300 bg-amber-950/40 hover:bg-amber-900/50 border-amber-700/50'
-          }`}
-        >
-          <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          <span className="hidden md:inline font-mono">70V/100V</span>
-          {has70vOverload && (
-            <Chip size="sm" color="warning" variant="primary" className="text-[9px] px-1 h-4 font-bold">
-              &gt;80%
-            </Chip>
-          )}
-        </Button>
-
-        {/* Bill of Materials */}
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={onOpenBom}
-          aria-label="Bill of Materials"
-          className="h-8 px-2 text-xs rounded-lg border border-border/80 whitespace-nowrap shrink-0 gap-1"
-        >
-          <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span className="hidden md:inline">BOM</span>
-        </Button>
-
-        {/* 19" Rack Elevation */}
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={onOpenRack}
-          aria-label="19-Inch Rack Elevation"
-          className="h-8 px-2 text-xs rounded-lg border border-border/80 whitespace-nowrap shrink-0 gap-1"
-        >
-          <Server className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-          <span className="hidden lg:inline">Rack</span>
-        </Button>
-
-        {/* Project Info & Revisions */}
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={onOpenProjectMetadata}
-          aria-label="Project Info and Revisions"
-          className="h-8 px-2 text-xs rounded-lg border border-border/80 whitespace-nowrap shrink-0 gap-1"
-        >
-          <FolderGit2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span className="hidden xl:inline">Project</span>
-        </Button>
-
-        {/* Project Templates */}
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={onOpenTemplatesModal}
-          aria-label="Project Templates"
-          className="h-8 px-2 text-xs rounded-lg border border-border/80 whitespace-nowrap shrink-0 gap-1"
-        >
-          <LayoutTemplate className="w-3.5 h-3.5 text-muted shrink-0" />
-          <span className="hidden sm:inline">Templates</span>
-        </Button>
-
-        {/* Collaboration & Project Share */}
-        <Button
-          size="sm"
-          variant="secondary"
-          onPress={onOpenCollab}
-          aria-label="Collaboration and JSON Share"
-          className="h-8 px-2 text-xs rounded-lg border border-border/80 whitespace-nowrap shrink-0 gap-1"
-        >
-          <Share2 className="w-3.5 h-3.5 text-teal-400 shrink-0" />
-          <span className="hidden xl:inline">Collab</span>
-        </Button>
-
-        {/* Export to PDF */}
-        <Button
-          size="sm"
-          variant="primary"
-          onPress={onOpenPdfModal}
-          className="h-8 px-2.5 text-xs font-medium rounded-lg whitespace-nowrap shrink-0 gap-1.5 shadow-sm"
-        >
-          <FileDown className="w-3.5 h-3.5 shrink-0" />
-          <span>Export PDF</span>
-        </Button>
-      </div>
+      {/* Right: Balanced Spacer (desktop 3-column grid only) */}
+      <div aria-hidden="true" className="hidden md:block justify-self-end" />
     </header>
   );
 };

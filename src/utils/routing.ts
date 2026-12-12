@@ -1,4 +1,4 @@
-import { SignalCategory } from '../types/cad';
+import { CableConnection, SignalCategory } from '../types/cad';
 
 export interface Point {
   x: number;
@@ -1406,6 +1406,127 @@ export function extractVerticalSegments(cableId: string, points: Point[]): Verti
   return segments;
 }
 
+export type OrthogonalPathPrimitive =
+  | { type: 'line'; from: Point; to: Point }
+  | {
+      type: 'arc';
+      center: Point;
+      radius: number;
+      from: Point;
+      to: Point;
+      isLtoR: boolean;
+    };
+
+/**
+ * Finds all x-coordinates where a horizontal segment crosses another cable's
+ * vertical segment, respecting corner margins and minimum arc spacing.
+ */
+export function findHorizontalJumpCrossings(
+  ptA: Point,
+  ptB: Point,
+  allVerticalSegments: VerticalSegment[],
+  currentCableId: string,
+  arcRadius = 5
+): number[] {
+  if (Math.abs(ptA.y - ptB.y) >= 0.1) return [];
+
+  const y = ptA.y;
+  const minX = Math.min(ptA.x, ptB.x);
+  const maxX = Math.max(ptA.x, ptB.x);
+  const isLtoR = ptA.x < ptB.x;
+
+  const crossings: number[] = [];
+  for (const v of allVerticalSegments) {
+    if (v.cableId === currentCableId) continue;
+    // Require strict crossing margin away from endpoints and corners
+    if (v.x > minX + 8 && v.x < maxX - 8 && y > v.yMin + 8 && y < v.yMax - 8) {
+      crossings.push(v.x);
+    }
+  }
+
+  if (isLtoR) {
+    crossings.sort((a, b) => a - b);
+  } else {
+    crossings.sort((a, b) => b - a);
+  }
+
+  const cleanCrossings: number[] = [];
+  for (const cx of crossings) {
+    if (cleanCrossings.length === 0) {
+      cleanCrossings.push(cx);
+    } else {
+      const prevCx = cleanCrossings[cleanCrossings.length - 1];
+      if (Math.abs(cx - prevCx) >= arcRadius * 2 + 2) {
+        cleanCrossings.push(cx);
+      }
+    }
+  }
+
+  return cleanCrossings;
+}
+
+/**
+ * Decomposes an orthogonal polyline into line segments and upward semicircular
+ * jump-arc primitives at every horizontal-over-vertical cable crossover.
+ * Used for exact vector rendering parity between SVG (Canvas) and PDF export.
+ */
+export function buildOrthogonalHopPrimitives(
+  points: Point[],
+  allVerticalSegments: VerticalSegment[],
+  currentCableId: string,
+  arcRadius = 5
+): OrthogonalPathPrimitive[] {
+  if (!points || points.length < 2) return [];
+
+  const primitives: OrthogonalPathPrimitive[] = [];
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const ptA = points[i];
+    const ptB = points[i + 1];
+    const isHorizontal = Math.abs(ptA.y - ptB.y) < 0.1;
+
+    if (!isHorizontal) {
+      primitives.push({ type: 'line', from: ptA, to: ptB });
+      continue;
+    }
+
+    const y = ptA.y;
+    const isLtoR = ptA.x < ptB.x;
+    const cleanCrossings = findHorizontalJumpCrossings(
+      ptA,
+      ptB,
+      allVerticalSegments,
+      currentCableId,
+      arcRadius
+    );
+
+    let cursor: Point = ptA;
+    for (const cx of cleanCrossings) {
+      const arcStart: Point = { x: isLtoR ? cx - arcRadius : cx + arcRadius, y };
+      const arcEnd: Point = { x: isLtoR ? cx + arcRadius : cx - arcRadius, y };
+
+      if (Math.hypot(arcStart.x - cursor.x, arcStart.y - cursor.y) > 0.01) {
+        primitives.push({ type: 'line', from: cursor, to: arcStart });
+      }
+      primitives.push({
+        type: 'arc',
+        center: { x: cx, y },
+        radius: arcRadius,
+        from: arcStart,
+        to: arcEnd,
+        isLtoR,
+      });
+      cursor = arcEnd;
+    }
+
+    if (Math.hypot(ptB.x - cursor.x, ptB.y - cursor.y) > 0.01) {
+      primitives.push({ type: 'line', from: cursor, to: ptB });
+    }
+  }
+
+  return primitives;
+}
+
 /**
  * Builds an SVG path string from orthogonal points, inserting a small jumper arc (radius R = 5px)
  * whenever a horizontal segment crosses a vertical segment of another cable.
@@ -1419,65 +1540,20 @@ export function buildPathWithJumpArcs(
   if (!points || points.length < 2) return '';
 
   let d = `M ${points[0].x} ${points[0].y}`;
+  const primitives = buildOrthogonalHopPrimitives(
+    points,
+    allVerticalSegments,
+    currentCableId,
+    arcRadius
+  );
 
-  for (let i = 0; i < points.length - 1; i++) {
-    const ptA = points[i];
-    const ptB = points[i + 1];
-
-    const isHorizontal = Math.abs(ptA.y - ptB.y) < 0.1;
-
-    if (isHorizontal) {
-      const y = ptA.y;
-      const minX = Math.min(ptA.x, ptB.x);
-      const maxX = Math.max(ptA.x, ptB.x);
-      const isLtoR = ptA.x < ptB.x;
-
-      // Find all vertical segments from other cables intersecting this horizontal segment
-      const crossings: number[] = [];
-      for (const v of allVerticalSegments) {
-        if (v.cableId === currentCableId) continue;
-        // Require strict crossing margin away from endpoints and corners
-        if (v.x > minX + 8 && v.x < maxX - 8 && y > v.yMin + 8 && y < v.yMax - 8) {
-          crossings.push(v.x);
-        }
-      }
-
-      // Sort crossings along travel direction
-      if (isLtoR) {
-        crossings.sort((a, b) => a - b);
-      } else {
-        crossings.sort((a, b) => b - a);
-      }
-
-      // Filter crossings to ensure no overlapping arcs (at least 2*R + 2 apart)
-      const cleanCrossings: number[] = [];
-      for (const cx of crossings) {
-        if (cleanCrossings.length === 0) {
-          cleanCrossings.push(cx);
-        } else {
-          const prevCx = cleanCrossings[cleanCrossings.length - 1];
-          if (Math.abs(cx - prevCx) >= arcRadius * 2 + 2) {
-            cleanCrossings.push(cx);
-          }
-        }
-      }
-
-      // Draw horizontal line with smooth jumper arcs
-      for (const cx of cleanCrossings) {
-        if (isLtoR) {
-          d += ` L ${cx - arcRadius} ${y}`;
-          // Upward semicircle jumper in SVG Y-down screen coordinates (sweep-flag 0)
-          d += ` A ${arcRadius} ${arcRadius} 0 0 0 ${cx + arcRadius} ${y}`;
-        } else {
-          d += ` L ${cx + arcRadius} ${y}`;
-          // Upward semicircle jumper in reverse direction (sweep-flag 1)
-          d += ` A ${arcRadius} ${arcRadius} 0 0 1 ${cx - arcRadius} ${y}`;
-        }
-      }
-
-      d += ` L ${ptB.x} ${ptB.y}`;
+  for (const prim of primitives) {
+    if (prim.type === 'line') {
+      d += ` L ${prim.to.x} ${prim.to.y}`;
     } else {
-      d += ` L ${ptB.x} ${ptB.y}`;
+      // Upward semicircle jumper in SVG Y-down coordinates (sweep 0 for L->R, 1 for R->L)
+      const sweep = prim.isLtoR ? 0 : 1;
+      d += ` A ${prim.radius} ${prim.radius} 0 0 ${sweep} ${prim.to.x} ${prim.to.y}`;
     }
   }
 
@@ -1531,6 +1607,46 @@ export function generateCurvedPath(
   return { pathD, midPoint, lengthEstimate };
 }
 
+/**
+ * Samples the exact curved cable path (100px straight stubs + cubic Bezier)
+ * into polyline points for PDF vector rendering and hit/symbol projection parity.
+ */
+export function sampleCurvedPathPoints(
+  p1: Point,
+  p2: Point,
+  laneOffset = 0,
+  steps = 20
+): Point[] {
+  const s1x = p1.x + 100;
+  const s2x = p2.x - 100;
+  const dx = Math.abs(s2x - s1x);
+  const offset = Math.max(40, dx * 0.45);
+
+  const c1x = s1x + offset + laneOffset;
+  const c1y = p1.y + laneOffset * 0.5;
+  const c2x = s2x - offset + laneOffset;
+  const c2y = p2.y + laneOffset * 0.5;
+
+  const pts: Point[] = [p1, { x: s1x, y: p1.y }];
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const mt = 1 - t;
+    const bx =
+      mt * mt * mt * s1x +
+      3 * mt * mt * t * c1x +
+      3 * mt * t * t * c2x +
+      t * t * t * s2x;
+    const by =
+      mt * mt * mt * p1.y +
+      3 * mt * mt * t * c1y +
+      3 * mt * t * t * c2y +
+      t * t * t * p2.y;
+    pts.push({ x: bx, y: by });
+  }
+  pts.push(p2);
+  return pts;
+}
+
 export function generateDirectPath(
   p1: Point,
   p2: Point
@@ -1548,4 +1664,319 @@ export function generateDirectPath(
   const lengthEstimate = Math.max(1.5, Math.round((straightDist / 35) * 10) / 10);
 
   return { pathD, midPoint, lengthEstimate };
+}
+
+export interface SheetCableRouteEntry {
+  pathResult: { pathD: string; midPoint: Point; points?: Point[]; lengthEstimate: number };
+  p1: Point;
+  p2: Point;
+  points: Point[];
+  laneOffset: number;
+}
+
+export interface SheetCableRoutingResult {
+  cableRouteMap: Map<string, SheetCableRouteEntry>;
+  allVerticalSegments: VerticalSegment[];
+  allRoutedSegments: RoutedSegment[];
+}
+
+/**
+ * Shared two-pass sheet cable routing engine used by BOTH the interactive
+ * workspace Canvas and the PDF exporter so routes and crossover jump arcs
+ * are guaranteed 100% identical.
+ */
+export function computeSheetCableRoutes(
+  cables: CableConnection[],
+  obstacles: ObstacleBox[],
+  getPortCoordinates: (deviceId: string, portId: string, isOutput: boolean) => Point | null
+): SheetCableRoutingResult {
+  const routeMap = new Map<string, SheetCableRouteEntry>();
+  const vSegs: VerticalSegment[] = [];
+  let routedSegs: RoutedSegment[] = [];
+
+  // Track cables leaving from the same device and same device-pair to guarantee non-overlapping parallel lanes
+  const devOutCounts = new Map<string, number>();
+  const pairCounts = new Map<string, number>();
+
+  cables.forEach((cable) => {
+    const p1 = getPortCoordinates(cable.fromDeviceId, cable.fromPortId, true);
+    const p2 = getPortCoordinates(cable.toDeviceId, cable.toPortId, false);
+    if (!p1 || !p2) return;
+
+    const lineStyle = cable.lineStyle || 'orthogonal';
+    const stubLength = getCableStubLength(cable.cableIdTag);
+
+    // 1. Category base offset (different signal categories route in separated parallel corridors)
+    const catBase = CATEGORY_LANE_OFFSETS[cable.signalCategory] ?? 0;
+
+    // 2. Intra-device / port-level sub-lane offset (only separate cables traveling in the same vertical direction)
+    const vDir = p2.y < p1.y - 10 ? 'up' : p2.y > p1.y + 10 ? 'down' : 'flat';
+    const devDirKey = `${cable.fromDeviceId}-${vDir}`;
+    const outIdx = devOutCounts.get(devDirKey) || 0;
+    devOutCounts.set(devDirKey, outIdx + 1);
+
+    const pairKey = `${cable.fromDeviceId}->${cable.toDeviceId}`;
+    const pairIdx = pairCounts.get(pairKey) || 0;
+    pairCounts.set(pairKey, pairIdx + 1);
+
+    const subOffset = (outIdx + pairIdx) * 20;
+    const laneOffset = catBase >= 0 ? catBase + subOffset : catBase - subOffset;
+    const orthoLaneOffset = cable.signalCategory === 'video' ? 0 : laneOffset;
+
+    let pathResult: { pathD: string; midPoint: Point; points?: Point[]; lengthEstimate: number };
+
+    if (lineStyle === 'orthogonal') {
+      pathResult = generateSmartOrthogonalPath(p1, p2, {
+        obstacles,
+        fromDeviceId: cable.fromDeviceId,
+        toDeviceId: cable.toDeviceId,
+        laneOffset: orthoLaneOffset,
+        signalCategory: cable.signalCategory,
+        waypoints: cable.waypoints,
+        radius: 0,
+        stubLength,
+        existingSegments: routedSegs,
+      });
+    } else if (lineStyle === 'curved') {
+      pathResult = generateCurvedPath(p1, p2, laneOffset);
+    } else if (lineStyle === 'wireless') {
+      pathResult = {
+        pathD: `M ${p1.x} ${p1.y} L ${p1.x + 20} ${p1.y} M ${p2.x - 20} ${p2.y} L ${p2.x} ${p2.y}`,
+        midPoint: { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 },
+        points: [p1, { x: p1.x + 20, y: p1.y }, { x: p2.x - 20, y: p2.y }, p2],
+        lengthEstimate: 0,
+      };
+    } else {
+      pathResult = generateDirectPath(p1, p2);
+    }
+
+    const points = pathResult.points || [p1, p2];
+    routeMap.set(cable.id, { pathResult, p1, p2, points, laneOffset });
+
+    if (lineStyle === 'orthogonal' && points.length >= 2) {
+      vSegs.push(...extractVerticalSegments(cable.id, points));
+      routedSegs.push(
+        ...extractRoutedSegments(
+          cable.id,
+          cable.signalCategory,
+          points,
+          cable.fromDeviceId,
+          cable.toDeviceId
+        )
+      );
+    }
+  });
+
+  // Pass 2: Minimal Hops Refinement
+  // Re-evaluate orthogonal cables against all other routed cables to prefer minimal hops
+  if (cables.length > 1) {
+    cables.forEach((cable) => {
+      const lineStyle = cable.lineStyle || 'orthogonal';
+      if (lineStyle !== 'orthogonal') return;
+      if (cable.waypoints && cable.waypoints.length > 0) return;
+
+      const p1 = getPortCoordinates(cable.fromDeviceId, cable.fromPortId, true);
+      const p2 = getPortCoordinates(cable.toDeviceId, cable.toPortId, false);
+      if (!p1 || !p2) return;
+
+      const currentEntry = routeMap.get(cable.id);
+      if (!currentEntry) return;
+
+      const otherSegments = routedSegs.filter((s) => s.cableId !== cable.id);
+      const currentHops = countPathHops(currentEntry.points, otherSegments);
+
+      if (currentHops === 0) return;
+
+      const stubLength = getCableStubLength(cable.cableIdTag);
+      const catBase = CATEGORY_LANE_OFFSETS[cable.signalCategory] ?? 0;
+      const orthoLaneOffset = cable.signalCategory === 'video' ? 0 : catBase;
+
+      const refinedResult = generateSmartOrthogonalPath(p1, p2, {
+        obstacles,
+        fromDeviceId: cable.fromDeviceId,
+        toDeviceId: cable.toDeviceId,
+        laneOffset: orthoLaneOffset,
+        signalCategory: cable.signalCategory,
+        waypoints: cable.waypoints,
+        radius: 0,
+        stubLength,
+        existingSegments: otherSegments,
+      });
+
+      const refinedPoints = refinedResult.points || [p1, p2];
+      const refinedHops = countPathHops(refinedPoints, otherSegments);
+
+      if (refinedHops < currentHops) {
+        routeMap.set(cable.id, {
+          pathResult: refinedResult,
+          p1,
+          p2,
+          points: refinedPoints,
+          laneOffset: currentEntry.laneOffset,
+        });
+        routedSegs = [
+          ...otherSegments,
+          ...extractRoutedSegments(
+            cable.id,
+            cable.signalCategory,
+            refinedPoints,
+            cable.fromDeviceId,
+            cable.toDeviceId
+          ),
+        ];
+      }
+    });
+  }
+
+  // Rebuild final vertical segments from finalized routes to ensure jump arcs match perfectly
+  const finalVSegs: VerticalSegment[] = [];
+  routeMap.forEach((entry, cableId) => {
+    const c = cables.find((cb) => cb.id === cableId);
+    const lineStyle = c?.lineStyle || 'orthogonal';
+    if (c && lineStyle === 'orthogonal' && entry.points.length >= 2) {
+      finalVSegs.push(...extractVerticalSegments(cableId, entry.points));
+    }
+  });
+
+  return {
+    cableRouteMap: routeMap,
+    allVerticalSegments: finalVSegs,
+    allRoutedSegments: routedSegs,
+  };
+}
+
+export interface CableBadgePlacement {
+  x: number; // left edge in canvas px
+  y: number; // vertical center in canvas px
+  width: number; // in canvas px
+  height: number; // 18 in canvas px
+  label: string;
+  role: 'single' | 'source' | 'destination';
+  wirelessArrow?: 'source' | 'destination';
+}
+
+/**
+ * Computes workspace-exact cable ID badge placement(s) in canvas coordinates:
+ * - Standard runs: dual endpoint badges on source (p1.x + 20) & destination (p2.x - 20 - W) stubs
+ * - Short runs / tight S-patterns (<260px same-Y or <180px horizontal): single centered badge
+ * - Wireless runs: always dual endpoint badges with directional arrow flags
+ */
+export function computeIntraSheetCableBadges(
+  cable: Pick<CableConnection, 'cableIdTag' | 'lineStyle'>,
+  p1: Point,
+  p2: Point,
+  midPoint: Point
+): CableBadgePlacement[] {
+  const badgeWidth = getCableBadgeWidth(cable.cableIdTag);
+  const badgeHeight = 18;
+  const lineStyle = cable.lineStyle || 'orthogonal';
+  const isSameHorizontal = Math.abs(p1.y - p2.y) < 2 && p2.x > p1.x;
+  const horizontalDist = p2.x - p1.x;
+  const isShortCable =
+    lineStyle !== 'wireless' &&
+    ((isSameHorizontal && horizontalDist < 260) ||
+      (p2.x > p1.x && horizontalDist < 180));
+
+  if (isShortCable) {
+    const cx = isSameHorizontal ? (p1.x + p2.x) / 2 : midPoint.x;
+    const cy = isSameHorizontal ? p1.y : midPoint.y;
+    return [
+      {
+        x: cx - badgeWidth / 2,
+        y: cy,
+        width: badgeWidth,
+        height: badgeHeight,
+        label: cable.cableIdTag,
+        role: 'single',
+      },
+    ];
+  }
+
+  return [
+    {
+      x: p1.x + LABEL_OFFSET,
+      y: p1.y,
+      width: badgeWidth,
+      height: badgeHeight,
+      label: cable.cableIdTag,
+      role: 'source',
+      wirelessArrow: lineStyle === 'wireless' ? 'source' : undefined,
+    },
+    {
+      x: p2.x - LABEL_OFFSET - badgeWidth,
+      y: p2.y,
+      width: badgeWidth,
+      height: badgeHeight,
+      label: cable.cableIdTag,
+      role: 'destination',
+      wirelessArrow: lineStyle === 'wireless' ? 'destination' : undefined,
+    },
+  ];
+}
+
+export interface CrossSheetBadgeLayout {
+  wireStartX: number;
+  wireEndX: number;
+  pillX: number;
+  pillWidth: number;
+  chevX: number;
+  chevWidth: number;
+  overlap: number;
+  height: number;
+  y: number;
+  minX: number;
+  maxX: number;
+}
+
+/**
+ * Computes workspace-exact outgoing / incoming cross-sheet off-page link geometry
+ * (12px wire stub + Cable ID pill + overlapping pointed sheet-reference chevron).
+ */
+export function computeCrossSheetBadgeLayout(
+  tagText: string,
+  anchor: Point,
+  isOutgoing: boolean
+): CrossSheetBadgeLayout {
+  const tagWidth = Math.max(34, tagText.length * 6.2 + 8);
+  const pillWidth = tagWidth + 12;
+  const chevWidth = 34;
+  const overlap = 8;
+  const wireStubLen = 12;
+  const height = 16;
+
+  if (isOutgoing) {
+    const pillX = anchor.x + wireStubLen;
+    const chevX = pillX + pillWidth - overlap;
+    return {
+      wireStartX: anchor.x,
+      wireEndX: pillX,
+      pillX,
+      pillWidth,
+      chevX,
+      chevWidth,
+      overlap,
+      height,
+      y: anchor.y,
+      minX: anchor.x,
+      maxX: chevX + chevWidth,
+    };
+  }
+
+  const totalWidth = chevWidth - overlap + pillWidth + wireStubLen;
+  const chevX = anchor.x - totalWidth;
+  const pillX = chevX + chevWidth - overlap;
+  const wireStartX = pillX + pillWidth;
+  return {
+    wireStartX,
+    wireEndX: anchor.x,
+    pillX,
+    pillWidth,
+    chevX,
+    chevWidth,
+    overlap,
+    height,
+    y: anchor.y,
+    minX: chevX,
+    maxX: anchor.x,
+  };
 }

@@ -10,9 +10,21 @@ import {
   PlacedDevice,
   CableConnection,
   AnnotationPin,
+  CanvasSymbol,
   DeviceTemplate,
   SignalCategory,
+  EuroblockDisplayMode,
+  WorkspaceMode,
+  CableCommissioningRecord,
+  DeviceCommissioningRecord,
 } from './types/cad';
+import {
+  getCableCommissioningStatus,
+  loadPersistedProject,
+  mergeCableCommissioning,
+  savePersistedProject,
+} from './utils/commissioning';
+import { SYMBOL_PRESETS, SymbolPreset, createSymbolFromPreset } from './utils/cableSymbols';
 import {
   PROJECT_TEMPLATES,
   ProjectTemplate,
@@ -29,6 +41,8 @@ import { calculateDeviceHeight, autoSpaceSheetDevices, getDeviceLayout, constrai
 
 import { Header } from './components/Header';
 import { Toolbar, ToolMode } from './components/Toolbar';
+import { SheetBar } from './components/SheetBar';
+import { CanvasZoomControl } from './components/CanvasZoomControl';
 import { LibrarySidebar } from './components/LibrarySidebar';
 import { Canvas } from './components/Canvas';
 import { SignalValidationPanel } from './components/SignalValidationPanel';
@@ -42,14 +56,64 @@ import { PdfExportModal } from './components/PdfExportModal';
 import { CollaborationModal } from './components/CollaborationModal';
 import { ProjectMetadataModal } from './components/ProjectMetadataModal';
 import { SheetManagerModal } from './components/SheetManagerModal';
+import {
+  CommissioningSidebar,
+  CommissioningEntityTab,
+} from './components/CommissioningSidebar';
+import { CommissioningInspectorDrawer } from './components/CommissioningInspectorDrawer';
+import { WireLabelStudioModal } from './components/WireLabelStudioModal';
+import { AsBuiltReportModal } from './components/AsBuiltReportModal';
+import {
+  TerminationContextCable,
+  TerminationLibraryModal,
+} from './components/TerminationLibraryModal';
+import { MobileFieldView } from './components/mobile/MobileFieldView';
 import { findConstantVoltageZones, optimizeZoneTaps } from './utils/constantVoltage';
+import { useViewportMode } from './utils/mobileField';
+import { buildWiredPortMap, isEuroblockPort, shouldExpandEuroblock } from './utils/euroblock';
+import {
+  computeFitToContentViewport,
+  zoomAroundAnchor,
+} from './utils/canvasNavigation';
 
 export default function App() {
-  // --- PROJECT STATE ---
-  const initialProject = PROJECT_TEMPLATES[0]; // Executive Boardroom
-  const [metadata, setMetadata] = useState<ProjectMetadata>(initialProject.metadata);
-  const [sheets, setSheets] = useState<CanvasSheet[]>(initialProject.sheets);
-  const [activeSheetId, setActiveSheetId] = useState<string>(initialProject.sheets[0].id);
+  // --- PROJECT STATE (auto-persisted to localStorage) ---
+  const initialProjectState = useMemo(() => {
+    const persisted = loadPersistedProject();
+    if (persisted) return persisted;
+    const fallback = PROJECT_TEMPLATES[0];
+    return {
+      metadata: fallback.metadata,
+      sheets: fallback.sheets,
+      activeSheetId: fallback.sheets[0].id,
+    };
+  }, []);
+
+  const [metadata, setMetadata] = useState<ProjectMetadata>(initialProjectState.metadata);
+  const [sheets, setSheets] = useState<CanvasSheet[]>(initialProjectState.sheets);
+  const [activeSheetId, setActiveSheetId] = useState<string>(initialProjectState.activeSheetId);
+
+  // Workspace Mode: Design vs. Live Field Commissioning
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('design');
+  const [commissioningEntityTab, setCommissioningEntityTab] =
+    useState<CommissioningEntityTab>('cables');
+
+  // Responsive Handheld / Field View Mode (handles high-DPI portrait + coarse-pointer landscape phones)
+  const { isFieldViewActive, openFieldView, openCanvasView } = useViewportMode();
+
+  // Left Sidebar Visibility (Equipment Library defaults to collapsed for maximum canvas room)
+  const [isLibraryOpen, setIsLibraryOpen] = useState(false);
+  const [isCommissionSidebarOpen, setIsCommissionSidebarOpen] = useState(true);
+  const isSidebarOpen =
+    workspaceMode === 'commission' ? isCommissionSidebarOpen : isLibraryOpen;
+
+  const handleToggleSidebar = useCallback(() => {
+    if (workspaceMode === 'commission') {
+      setIsCommissionSidebarOpen((prev) => !prev);
+    } else {
+      setIsLibraryOpen((prev) => !prev);
+    }
+  }, [workspaceMode]);
 
   // Editable standard and custom equipment libraries
   const [standardTemplates, setStandardTemplates] = useState<DeviceTemplate[]>(() => {
@@ -104,17 +168,20 @@ export default function App() {
   // Active Tool & Settings
   const [currentTool, setCurrentTool] = useState<ToolMode>('select');
   const [routingStyle, setRoutingStyle] = useState<'orthogonal' | 'curved' | 'direct' | 'wireless'>('orthogonal');
+  const [euroblockMode, setEuroblockMode] = useState<EuroblockDisplayMode>('wired');
   const [selectedColorStandardId, setSelectedColorStandardId] = useState<string>('avixa-standard');
   const [isSimulatingSignal, setIsSimulatingSignal] = useState(false);
   const [snapToGrid, setSnapToGrid] = useState(true);
 
-  // Canvas Viewport Transforms
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  // Canvas Viewport Transforms (framed for the default Extron IN1608 xi MA 70 schematic)
+  const [zoom, setZoom] = useState(0.65);
+  const [pan, setPan] = useState({ x: 12, y: 12 });
 
   // Selection
   const [selectedDeviceIds, setSelectedDeviceIds] = useState<Set<string>>(new Set());
   const [selectedCableId, setSelectedCableId] = useState<string | null>(null);
+  const [selectedSymbolId, setSelectedSymbolId] = useState<string | null>(null);
+  const [activeSymbolPreset, setActiveSymbolPreset] = useState<SymbolPreset>(SYMBOL_PRESETS[0]);
 
   const selectedDeviceId = useMemo(() => {
     return selectedDeviceIds.values().next().value || null;
@@ -134,13 +201,62 @@ export default function App() {
   const [isTemplatesModalOpen, setIsTemplatesModalOpen] = useState(false);
   const [isPdfModalOpen, setIsPdfModalOpen] = useState(false);
   const [isCollabOpen, setIsCollabOpen] = useState(false);
+  const [lastImportUndo, setLastImportUndo] = useState<{
+    sheets: CanvasSheet[];
+    metadata: ProjectMetadata;
+    activeSheetId: string;
+    summaryText: string;
+  } | null>(null);
   const [isProjectMetadataOpen, setIsProjectMetadataOpen] = useState(false);
   const [isSheetManagerOpen, setIsSheetManagerOpen] = useState(false);
+  const [isWireLabelStudioOpen, setIsWireLabelStudioOpen] = useState(false);
+  const [wireLabelFocusCableId, setWireLabelFocusCableId] = useState<string | null>(null);
+  const [isAsBuiltReportOpen, setIsAsBuiltReportOpen] = useState(false);
+  const [isTerminationLibraryOpen, setIsTerminationLibraryOpen] = useState(false);
+  const [terminationInitialDetailId, setTerminationInitialDetailId] = useState<string | undefined>(
+    undefined
+  );
+  const [terminationContextCable, setTerminationContextCable] =
+    useState<TerminationContextCable | null>(null);
+
+  // Auto-persist active project sheets + metadata (including commissioning records) to localStorage
+  useEffect(() => {
+    savePersistedProject(metadata, sheets, activeSheetId);
+  }, [metadata, sheets, activeSheetId]);
 
   // Persist custom templates
   useEffect(() => {
     localStorage.setItem('av_custom_templates', JSON.stringify(customTemplates));
   }, [customTemplates]);
+
+  const handleChangeWorkspaceMode = useCallback((mode: WorkspaceMode) => {
+    setWorkspaceMode(mode);
+    if (mode === 'commission') {
+      setCurrentTool((prev) =>
+        prev === 'wire' || prev === 'symbol' || prev === 'annotate' ? 'select' : prev
+      );
+      setSelectedSymbolId(null);
+      setSelectedDeviceIds((prev) => {
+        if (prev.size <= 1) return prev;
+        const first = prev.values().next().value;
+        return first ? new Set([first]) : new Set();
+      });
+    }
+  }, []);
+
+  const handleOpenWireLabelStudio = useCallback((focusCableId?: string) => {
+    setWireLabelFocusCableId(focusCableId || null);
+    setIsWireLabelStudioOpen(true);
+  }, []);
+
+  const handleOpenTerminationLibrary = useCallback(
+    (detailId?: string, context?: TerminationContextCable) => {
+      setTerminationInitialDetailId(detailId);
+      setTerminationContextCable(context || null);
+      setIsTerminationLibraryOpen(true);
+    },
+    []
+  );
 
   // Current Active Sheet
   const currentSheet = useMemo(() => {
@@ -153,12 +269,115 @@ export default function App() {
     return std ? std.mapping : CABLE_COLOR_STANDARDS[0].mapping;
   }, [selectedColorStandardId]);
 
-  // Real-time Signal Validation (checks all project devices so cross-sheet links validate cleanly)
+  // Real-time Signal Validation (checks all project devices for electrical checks, scoped to current sheet for spacing)
   const validationIssues = useMemo(() => {
     if (!currentSheet) return [];
     const allDevices = sheets.flatMap((s) => s.devices);
-    return validateAllCables(allDevices, currentSheet.cables);
-  }, [currentSheet, sheets]);
+    return validateAllCables(allDevices, currentSheet.cables, currentSheet.devices, euroblockMode);
+  }, [currentSheet, sheets, euroblockMode]);
+
+  // Switch global CS-X Euroblock display mode and reset manual per-port overrides across sheets
+  const handleChangeEuroblockMode = useCallback(
+    (mode: EuroblockDisplayMode) => {
+      setEuroblockMode(mode);
+      setSheets((prev) =>
+        prev.map((s) => ({
+          ...s,
+          devices: s.devices.map((d) => ({
+            ...d,
+            inputs: d.inputs.map((p) =>
+              p.isExpanded !== undefined ? { ...p, isExpanded: undefined } : p
+            ),
+            outputs: d.outputs.map((p) =>
+              p.isExpanded !== undefined ? { ...p, isExpanded: undefined } : p
+            ),
+          })),
+        }))
+      );
+    },
+    []
+  );
+
+  // Toggle a single CS-X Euroblock port's pinout expansion on any sheet
+  const handleToggleDevicePortExpand = useCallback(
+    (deviceId: string, portId: string, isOutput: boolean) => {
+      setSheets((prev) =>
+        prev.map((sheet) => {
+          const hasDev = sheet.devices.some((d) => d.id === deviceId);
+          if (!hasDev) return sheet;
+
+          const wiredIds = new Set<string>();
+          for (const sh of prev) {
+            for (const c of sh.cables) {
+              if (c.fromDeviceId === deviceId) wiredIds.add(c.fromPortId);
+              if (c.toDeviceId === deviceId) wiredIds.add(c.toPortId);
+            }
+          }
+
+          return {
+            ...sheet,
+            devices: sheet.devices.map((d) => {
+              if (d.id !== deviceId) return d;
+              const updatePort = (p: typeof d.inputs[number]) => {
+                if (p.id !== portId) return p;
+                const currentlyExpanded = shouldExpandEuroblock(
+                  p,
+                  wiredIds.has(p.id),
+                  euroblockMode
+                );
+                return { ...p, isExpanded: !currentlyExpanded };
+              };
+              return {
+                ...d,
+                inputs: isOutput ? d.inputs : d.inputs.map(updatePort),
+                outputs: isOutput ? d.outputs.map(updatePort) : d.outputs,
+              };
+            }),
+          };
+        })
+      );
+    },
+    [euroblockMode]
+  );
+
+  // Expand or collapse all CS-X Euroblock ports on a single isolated device
+  const handleSetAllDeviceCsxExpanded = useCallback((deviceId: string, expanded: boolean) => {
+    setSheets((prev) =>
+      prev.map((sheet) => ({
+        ...sheet,
+        devices: sheet.devices.map((d) => {
+          if (d.id !== deviceId) return d;
+          const apply = (p: typeof d.inputs[number]) =>
+            isEuroblockPort(p) ? { ...p, isExpanded: expanded } : p;
+          return {
+            ...d,
+            inputs: d.inputs.map(apply),
+            outputs: d.outputs.map(apply),
+          };
+        }),
+      }))
+    );
+  }, []);
+
+  // Switch cable color standard and recolor all non-custom cables across all sheets
+  const handleChangeColorStandard = useCallback((standardId: string) => {
+    setSelectedColorStandardId(standardId);
+    const std = CABLE_COLOR_STANDARDS.find((s) => s.id === standardId);
+    if (!std) return;
+    setSheets((prev) =>
+      prev.map((sheet) => ({
+        ...sheet,
+        cables: sheet.cables.map((cable) =>
+          cable.isCustomColor
+            ? cable
+            : {
+                ...cable,
+                color: std.mapping[cable.signalCategory] || cable.color,
+              }
+        ),
+      }))
+    );
+  }, []);
 
   // Live Path Tracer Computation - Only active when Tracer tool is explicitly chosen
   const { tracedDeviceIds, tracedCableIds } = useMemo(() => {
@@ -215,7 +434,10 @@ export default function App() {
 
         return prev.map((s) => {
           if (s.id === activeSheetId) {
-            return { ...s, cables: newCables };
+            const nextSymbols = (s.symbols || []).filter(
+              (sym) => !sym.attachedCableId || !deletedIds.has(sym.attachedCableId)
+            );
+            return { ...s, cables: newCables, symbols: nextSymbols };
           }
           // On other sheets, remove deleted cross-sheet cables, and update modified ones
           let otherCables = s.cables.filter((c) => !deletedIds.has(c.id));
@@ -223,7 +445,10 @@ export default function App() {
             const matchingUpdated = newCables.find((nc) => nc.id === c.id);
             return matchingUpdated || c;
           });
-          return { ...s, cables: otherCables };
+          const otherSymbols = (s.symbols || []).filter(
+            (sym) => !sym.attachedCableId || !deletedIds.has(sym.attachedCableId)
+          );
+          return { ...s, cables: otherCables, symbols: otherSymbols };
         });
       });
     },
@@ -240,6 +465,201 @@ export default function App() {
     );
   }, []);
 
+  // Update cable commissioning record (automatically synced across cross-sheet copies)
+  const handleUpdateCableCommissioning = useCallback(
+    (cableId: string, commissioning: CableCommissioningRecord) => {
+      handleUpdateCable(cableId, { commissioning });
+    },
+    [handleUpdateCable]
+  );
+
+  // Assign or reset a specific termination standard detail (#101–132) on a cable end
+  const handleAssignCableTerminationDetail = useCallback(
+    (cableId: string, direction: 'in' | 'out', detailId: string | undefined) => {
+      handleUpdateCable(
+        cableId,
+        direction === 'out'
+          ? { fromTerminationDetailId: detailId }
+          : { toTerminationDetailId: detailId }
+      );
+    },
+    [handleUpdateCable]
+  );
+
+  // Update device commissioning record across whichever sheet contains it
+  const handleUpdateDeviceCommissioning = useCallback(
+    (deviceId: string, commissioning: DeviceCommissioningRecord) => {
+      setSheets((prev) =>
+        prev.map((s) => ({
+          ...s,
+          devices: s.devices.map((d) =>
+            d.id === deviceId ? { ...d, commissioning } : d
+          ),
+        }))
+      );
+    },
+    []
+  );
+
+  // Compute visible canvas dimensions (excluding sidebars and chrome)
+  const getVisibleCanvasSize = useCallback(() => {
+    const sidebarW = isSidebarOpen ? 288 : 0;
+    const inspectorW = workspaceMode === 'commission' ? 380 : 0;
+    return {
+      width: Math.max(400, window.innerWidth - sidebarW - inspectorW),
+      height: Math.max(300, window.innerHeight - 124),
+    };
+  }, [isSidebarOpen, workspaceMode]);
+
+  // Smoothly pan the viewport to center a device or cable (switching sheets if needed)
+  const panToWorldPoint = useCallback(
+    (worldX: number, worldY: number) => {
+      const { width: viewportW, height: viewportH } = getVisibleCanvasSize();
+      setPan({
+        x: Math.round(viewportW / 2 - worldX * zoom),
+        y: Math.round(viewportH / 2 - worldY * zoom),
+      });
+    },
+    [getVisibleCanvasSize, zoom]
+  );
+
+  // Zoom around the center of the visible canvas viewport
+  const handleZoomByStep = useCallback(
+    (delta: number) => {
+      const { width, height } = getVisibleCanvasSize();
+      const next = zoomAroundAnchor({ zoom, pan }, zoom + delta, width / 2, height / 2);
+      setZoom(next.zoom);
+      setPan(next.pan);
+    },
+    [getVisibleCanvasSize, zoom, pan]
+  );
+
+  // Frame all placed devices on the active sheet cleanly inside the visible viewport
+  const handleFitToView = useCallback(() => {
+    const { width, height } = getVisibleCanvasSize();
+    if (!currentSheet || currentSheet.devices.length === 0) {
+      setZoom(0.75);
+      setPan({ x: 24, y: 24 });
+      return;
+    }
+
+    const wiredMap = buildWiredPortMap(currentSheet.cables);
+    const rects = currentSheet.devices.map((d) => {
+      const layout = getDeviceLayout(d, {
+        wiredPortIds: wiredMap.get(d.id),
+        euroblockMode,
+      });
+      return {
+        x: d.x,
+        y: d.y,
+        width: layout.deviceWidth,
+        height: layout.totalHeight,
+      };
+    });
+
+    const next = computeFitToContentViewport(rects, width, height);
+    setZoom(next.zoom);
+    setPan(next.pan);
+  }, [currentSheet, euroblockMode, getVisibleCanvasSize]);
+
+  const handleFocusDevice = useCallback(
+    (deviceId: string, sheetId: string) => {
+      if (sheetId && sheetId !== activeSheetId) {
+        setActiveSheetId(sheetId);
+      }
+      setSelectedDeviceIds(new Set([deviceId]));
+      setSelectedCableId(null);
+      setSelectedSymbolId(null);
+      setCommissioningEntityTab('devices');
+
+      const targetSheet = sheets.find((s) => s.id === sheetId) || currentSheet;
+      const dev = targetSheet?.devices.find((d) => d.id === deviceId);
+      if (dev) {
+        const w = dev.width || 260;
+        const h = dev.height || 160;
+        panToWorldPoint(dev.x + w / 2, dev.y + h / 2);
+      }
+    },
+    [activeSheetId, sheets, currentSheet, panToWorldPoint]
+  );
+
+  const handleFocusCable = useCallback(
+    (cableId: string, sheetId: string) => {
+      if (sheetId && sheetId !== activeSheetId) {
+        setActiveSheetId(sheetId);
+      }
+      setSelectedCableId(cableId);
+      setSelectedDeviceIds(new Set());
+      setSelectedSymbolId(null);
+      setCommissioningEntityTab('cables');
+
+      const targetSheet = sheets.find((s) => s.id === sheetId) || currentSheet;
+      const cable = targetSheet?.cables.find((c) => c.id === cableId);
+      if (targetSheet && cable) {
+        const fromDev = targetSheet.devices.find((d) => d.id === cable.fromDeviceId);
+        const toDev = targetSheet.devices.find((d) => d.id === cable.toDeviceId);
+        if (fromDev && toDev) {
+          const cx = (fromDev.x + (fromDev.width || 260) + toDev.x) / 2;
+          const cy =
+            (fromDev.y + (fromDev.height || 140) / 2 + toDev.y + (toDev.height || 140) / 2) / 2;
+          panToWorldPoint(cx, cy);
+        } else if (fromDev) {
+          panToWorldPoint(fromDev.x + (fromDev.width || 260) + 40, fromDev.y + (fromDev.height || 140) / 2);
+        } else if (toDev) {
+          panToWorldPoint(toDev.x - 40, toDev.y + (toDev.height || 140) / 2);
+        }
+      }
+    },
+    [activeSheetId, sheets, currentSheet, panToWorldPoint]
+  );
+
+  // Bulk commissioning action: mark all unpulled cables on the active sheet as Pulled (synced cross-sheet)
+  const handleMarkCurrentSheetPulled = useCallback(() => {
+    if (!currentSheet) return;
+    const targetIds = new Set(
+      currentSheet.cables
+        .filter((c) => getCableCommissioningStatus(c) === 'unpulled')
+        .map((c) => c.id)
+    );
+    if (targetIds.size === 0) return;
+    const nowIso = new Date().toISOString();
+    setSheets((prev) =>
+      prev.map((s) => ({
+        ...s,
+        cables: s.cables.map((c) =>
+          targetIds.has(c.id)
+            ? {
+                ...c,
+                commissioning: mergeCableCommissioning(c.commissioning, {
+                  status: 'pulled',
+                  updatedAt: nowIso,
+                }),
+              }
+            : c
+        ),
+      }))
+    );
+  }, [currentSheet]);
+
+  // Reset all commissioning records across the entire project
+  const handleResetCommissioningProgress = useCallback(() => {
+    setSheets((prev) =>
+      prev.map((s) => ({
+        ...s,
+        cables: s.cables.map((c) => {
+          if (!c.commissioning) return c;
+          const { commissioning: _omit, ...rest } = c;
+          return rest;
+        }),
+        devices: s.devices.map((d) => {
+          if (!d.commissioning) return d;
+          const { commissioning: _omit, ...rest } = d;
+          return rest;
+        }),
+      }))
+    );
+  }, []);
+
   // Create a new Cross-Sheet Cable connecting devices on two different sheets
   const handleCreateCrossSheetCable = useCallback(
     (
@@ -250,14 +670,20 @@ export default function App() {
       sourcePortId: string,
       cableTag: string,
       cableType: string,
-      signalCategory: SignalCategory
+      signalCategory: SignalCategory,
+      isSourceOutputParam?: boolean
     ) => {
       const allDevs = sheets.flatMap((s) => s.devices);
       const srcDev = allDevs.find((d) => d.id === sourceDeviceId);
       const srcPort = srcDev
         ? [...srcDev.inputs, ...srcDev.outputs].find((p) => p.id === sourcePortId)
         : null;
-      const isSourceOutput = srcPort ? srcPort.direction === 'output' : true;
+      const isSourceOutput =
+        typeof isSourceOutputParam === 'boolean'
+          ? isSourceOutputParam
+          : srcPort
+          ? srcPort.direction === 'output'
+          : true;
 
       const fromDevId = isSourceOutput ? sourceDeviceId : targetDeviceId;
       const fromPId = isSourceOutput ? sourcePortId : targetPortId;
@@ -306,6 +732,52 @@ export default function App() {
     [activeSheetId]
   );
 
+  // Update cable/canvas symbols (Text Boxes, AVIXA, Page References) on active sheet
+  const handleUpdateSymbols = useCallback(
+    (newSymbols: CanvasSymbol[]) => {
+      setSheets((prev) =>
+        prev.map((s) => (s.id === activeSheetId ? { ...s, symbols: newSymbols } : s))
+      );
+    },
+    [activeSheetId]
+  );
+
+  // Add a symbol from sidebar preset (attaches to selected cable if one is selected, otherwise places cleanly)
+  const handleAddSymbolFromSidebar = useCallback(
+    (preset: SymbolPreset) => {
+      if (!currentSheet) return;
+      const fallbackSheet = sheets.find((s) => s.id !== activeSheetId) || sheets[0];
+      const targetCableId =
+        selectedCableId ||
+        (currentSheet.cables.length > 0 && preset.category !== 'textbox'
+          ? currentSheet.cables[0].id
+          : null);
+
+      const canvasX = Math.round((-pan.x + 360) / zoom / 20) * 20;
+      const canvasY = Math.round((-pan.y + 220) / zoom / 20) * 20;
+
+      const existingOnCable = targetCableId
+        ? (currentSheet.symbols || []).filter((s) => s.attachedCableId === targetCableId).length
+        : 0;
+      const staggeredT = Math.min(0.82, Math.max(0.18, 0.5 + (existingOnCable % 2 === 0 ? 1 : -1) * Math.ceil(existingOnCable / 2) * 0.14));
+
+      const newSym = createSymbolFromPreset(preset, {
+        x: Math.max(120, canvasX),
+        y: Math.max(100, canvasY),
+        attachedCableId: targetCableId,
+        cablePositionT: staggeredT,
+        targetSheetNumber: fallbackSheet?.sheetNumber,
+        targetSheetId: fallbackSheet && fallbackSheet.id !== activeSheetId ? fallbackSheet.id : undefined,
+      });
+
+      handleUpdateSymbols([...(currentSheet.symbols || []), newSym]);
+      setSelectedSymbolId(newSym.id);
+      setSelectedCableId(null);
+      setSelectedDeviceIds(new Set());
+    },
+    [currentSheet, sheets, activeSheetId, selectedCableId, pan, zoom, handleUpdateSymbols]
+  );
+
   // Add device from template
   const handleAddDeviceFromTemplate = useCallback(
     (template: DeviceTemplate, x: number, y: number) => {
@@ -333,6 +805,7 @@ export default function App() {
       const newDev: PlacedDevice = {
         id: `dev-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
         templateId: template.id,
+        deviceTag: template.deviceTag,
         model: template.model,
         productName: template.productName,
         modelNumber: template.modelNumber,
@@ -353,6 +826,8 @@ export default function App() {
         speakerTapWatts: template.speakerTapWatts,
         speakerVoltageMode: template.speakerVoltageMode || '70v',
         availableTaps: template.availableTaps ? [...template.availableTaps] : undefined,
+        amplifierChannelWatts: template.amplifierChannelWatts,
+        powerConsumptionWatts: template.powerConsumptionWatts,
         notes: template.notes,
       };
 
@@ -368,9 +843,9 @@ export default function App() {
   // Auto-space current sheet devices maintaining 20px vertical space minimum and cable-type-aware horizontal raceways
   const handleAutoSpaceCurrentSheet = useCallback(() => {
     if (!currentSheet) return;
-    const spaced = autoSpaceSheetDevices(currentSheet.devices, currentSheet.cables);
+    const spaced = autoSpaceSheetDevices(currentSheet.devices, currentSheet.cables, euroblockMode);
     handleUpdateDevices(spaced);
-  }, [currentSheet, handleUpdateDevices]);
+  }, [currentSheet, handleUpdateDevices, euroblockMode]);
 
   // Add new sheet
   const handleAddSheet = () => {
@@ -383,14 +858,33 @@ export default function App() {
       devices: [],
       cables: [],
       annotations: [],
+      symbols: [],
     };
     setSheets([...sheets, newSheet]);
     setActiveSheetId(newSheet.id);
   };
 
+  // Update sheets while pruning orphaned cross-sheet cables and preserving a valid active sheet
+  const handleUpdateSheets = useCallback(
+    (nextSheets: CanvasSheet[]) => {
+      const validDeviceIds = new Set(nextSheets.flatMap((s) => s.devices.map((d) => d.id)));
+      const cleanedSheets = nextSheets.map((s) => ({
+        ...s,
+        cables: s.cables.filter(
+          (c) => validDeviceIds.has(c.fromDeviceId) && validDeviceIds.has(c.toDeviceId)
+        ),
+      }));
+      setSheets(cleanedSheets);
+      if (cleanedSheets.length > 0 && !cleanedSheets.some((s) => s.id === activeSheetId)) {
+        setActiveSheetId(cleanedSheets[0].id);
+      }
+    },
+    [activeSheetId]
+  );
+
   // Selection handler supporting single and multi-selection
   const handleSelectElement = (
-    type: 'device' | 'cable' | null,
+    type: 'device' | 'cable' | 'symbol' | null,
     id: string | null,
     isMulti: boolean = false
   ) => {
@@ -411,12 +905,19 @@ export default function App() {
         setSelectedDeviceIds(new Set([id]));
       }
       setSelectedCableId(null);
+      setSelectedSymbolId(null);
     } else if (type === 'cable') {
       setSelectedCableId(id);
       setSelectedDeviceIds(new Set());
+      setSelectedSymbolId(null);
+    } else if (type === 'symbol') {
+      setSelectedSymbolId(id);
+      setSelectedDeviceIds(new Set());
+      setSelectedCableId(null);
     } else {
       setSelectedDeviceIds(new Set());
       setSelectedCableId(null);
+      setSelectedSymbolId(null);
     }
   };
 
@@ -427,11 +928,12 @@ export default function App() {
       return next;
     });
     setSelectedCableId(null);
+    setSelectedSymbolId(null);
   }, []);
 
-  // Delete selected item or items
-  const handleDeleteSelected = () => {
-    if (!currentSheet) return;
+  // Delete selected item or items (locked in Commission mode)
+  const handleDeleteSelected = useCallback(() => {
+    if (!currentSheet || workspaceMode === 'commission') return;
 
     if (selectedDeviceIds.size > 0) {
       handleUpdateDevices(currentSheet.devices.filter((d) => !selectedDeviceIds.has(d.id)));
@@ -444,8 +946,20 @@ export default function App() {
     } else if (selectedCableId) {
       handleUpdateCables(currentSheet.cables.filter((c) => c.id !== selectedCableId));
       setSelectedCableId(null);
+    } else if (selectedSymbolId) {
+      handleUpdateSymbols((currentSheet.symbols || []).filter((s) => s.id !== selectedSymbolId));
+      setSelectedSymbolId(null);
     }
-  };
+  }, [
+    currentSheet,
+    workspaceMode,
+    selectedDeviceIds,
+    selectedCableId,
+    selectedSymbolId,
+    handleUpdateDevices,
+    handleUpdateCables,
+    handleUpdateSymbols,
+  ]);
 
   // Keyboard Shortcuts
   useEffect(() => {
@@ -462,6 +976,7 @@ export default function App() {
       }
 
       if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A')) {
+        if (workspaceMode === 'commission') return;
         e.preventDefault();
         if (currentSheet) {
           handleSelectMultipleDevices(currentSheet.devices.map((d) => d.id));
@@ -470,21 +985,31 @@ export default function App() {
       }
 
       if (e.key === 'v' || e.key === 'V') setCurrentTool('select');
-      if (e.key === 'w' || e.key === 'W') setCurrentTool('wire');
+      if (e.key === 'h' || e.key === 'H') setCurrentTool('pan');
+      if (workspaceMode !== 'commission' && (e.key === 'w' || e.key === 'W')) setCurrentTool('wire');
+      if (workspaceMode !== 'commission' && (e.key === 's' || e.key === 'S')) setCurrentTool('symbol');
       if (e.key === 't' || e.key === 'T') setCurrentTool('tracer');
-      if (e.key === 'c' || e.key === 'C') setCurrentTool('annotate');
-      if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (workspaceMode !== 'commission' && (e.key === 'c' || e.key === 'C')) setCurrentTool('annotate');
+      if (e.shiftKey && (e.key === '!' || e.code === 'Digit1')) {
+        e.preventDefault();
+        handleFitToView();
+      }
+      if (workspaceMode !== 'commission' && (e.key === 'Delete' || e.key === 'Backspace')) {
         handleDeleteSelected();
+      }
+      if (e.key === '[') {
+        handleToggleSidebar();
       }
       if (e.key === 'Escape') {
         setSelectedDeviceIds(new Set());
         setSelectedCableId(null);
+        setSelectedSymbolId(null);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  });
+  }, [currentSheet, workspaceMode, handleSelectMultipleDevices, handleDeleteSelected, handleToggleSidebar, handleFitToView]);
 
   // Calculate live 70V / 100V overload status across project sheets
   const has70vOverload = useMemo(() => {
@@ -519,115 +1044,198 @@ export default function App() {
   );
 
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden bg-background font-sans text-foreground antialiased select-none">
-      {/* 3-Zone Clean Top Bar Contract */}
-      <Header
-        metadata={metadata}
-        sheets={sheets}
-        activeSheetId={activeSheetId}
-        onSelectSheet={setActiveSheetId}
-        onAddSheet={handleAddSheet}
-        onOpenSheetManager={() => setIsSheetManagerOpen(true)}
-        onOpenProjectMetadata={() => setIsProjectMetadataOpen(true)}
-        validationIssues={validationIssues}
-        onOpenPdfModal={() => setIsPdfModalOpen(true)}
-        onOpenTemplatesModal={() => setIsTemplatesModalOpen(true)}
-        onOpenCableSchedule={() => setIsCableScheduleOpen(true)}
-        onOpenSmartTap={() => setIsSmartTapOpen(true)}
-        has70vOverload={has70vOverload}
-        onOpenBom={() => setIsBomOpen(true)}
-        onOpenRack={() => setIsRackOpen(true)}
-        onOpenCollab={() => setIsCollabOpen(true)}
-        onToggleValidationDrawer={() => setIsValidationDrawerOpen(!isValidationDrawerOpen)}
-        isValidationDrawerOpen={isValidationDrawerOpen}
-      />
-
-      {/* Primary CAD Toolbar */}
-      <Toolbar
-        currentTool={currentTool}
-        onSelectTool={setCurrentTool}
-        routingStyle={routingStyle}
-        onChangeRoutingStyle={setRoutingStyle}
-        selectedColorStandardId={selectedColorStandardId}
-        onChangeColorStandard={setSelectedColorStandardId}
-        isSimulatingSignal={isSimulatingSignal}
-        onToggleSignalSimulation={() => setIsSimulatingSignal(!isSimulatingSignal)}
-        zoom={zoom}
-        onZoomIn={() => setZoom((z) => Math.min(2.5, z + 0.15))}
-        onZoomOut={() => setZoom((z) => Math.max(0.3, z - 0.15))}
-        onZoomReset={() => {
-          setZoom(1);
-          setPan({ x: 0, y: 0 });
-        }}
-        snapToGrid={snapToGrid}
-        onToggleSnapToGrid={() => setSnapToGrid(!snapToGrid)}
-        selectedElementCount={selectedDeviceIds.size > 0 ? selectedDeviceIds.size : selectedCableId ? 1 : 0}
-        onDeleteSelected={handleDeleteSelected}
-        onClearSheet={() => {
-          handleUpdateDevices([]);
-          handleUpdateCables([]);
-        }}
-        onAutoSpaceLayout={handleAutoSpaceCurrentSheet}
-      />
-
-      {/* Main Workspace: Sidebar + CAD Canvas */}
-      <div className="flex-1 flex overflow-hidden relative">
-        {/* Equipment Library Sidebar */}
-        <LibrarySidebar
-          templates={standardTemplates}
-          customTemplates={customTemplates}
-          onAddDeviceToCanvas={(template) => {
-            // Place near center of visible viewport
-            const canvasX = Math.round((-pan.x + 300) / zoom / 20) * 20;
-            const canvasY = Math.round((-pan.y + 200) / zoom / 20) * 20;
-            handleAddDeviceFromTemplate(template, Math.max(50, canvasX), Math.max(50, canvasY));
-          }}
-          onOpenCustomDeviceModal={() => {
-            setEditingTemplate(null);
-            setIsCustomDeviceModalOpen(true);
-          }}
-          onEditTemplate={handleEditTemplate}
+    <div className="flex flex-col h-dvh w-screen overflow-hidden bg-background font-sans text-foreground antialiased select-none">
+      {isFieldViewActive ? (
+        <MobileFieldView
+          metadata={metadata}
+          sheets={sheets}
+          activeSheetId={activeSheetId}
+          euroblockMode={euroblockMode}
+          activeColorStandard={activeColorStandard}
+          onSelectSheet={setActiveSheetId}
+          onChangeEuroblockMode={handleChangeEuroblockMode}
+          onTogglePortExpand={handleToggleDevicePortExpand}
+          onSetAllDeviceCsxExpanded={handleSetAllDeviceCsxExpanded}
+          onUpdateCableCommissioning={handleUpdateCableCommissioning}
+          onUpdateDeviceCommissioning={handleUpdateDeviceCommissioning}
+          onSwitchToCanvas={openCanvasView}
+          onOpenCableSchedule={() => setIsCableScheduleOpen(true)}
+          onOpenWireLabelStudio={handleOpenWireLabelStudio}
+          onOpenBom={() => setIsBomOpen(true)}
+          onOpenRack={() => setIsRackOpen(true)}
+          onOpenAsBuiltReport={() => setIsAsBuiltReportOpen(true)}
+          onOpenTemplatesModal={() => setIsTemplatesModalOpen(true)}
+          onOpenTerminationLibrary={handleOpenTerminationLibrary}
         />
-
-        {/* Interactive Schematic Drawing Canvas */}
-        <div className="flex-1 flex flex-col overflow-hidden relative">
-          <Canvas
-            devices={currentSheet?.devices || []}
-            cables={currentSheet?.cables || []}
-            annotations={currentSheet?.annotations || []}
-            currentTool={currentTool}
-            routingStyle={routingStyle}
-            activeColorStandard={activeColorStandard}
-            isSimulatingSignal={isSimulatingSignal}
-            tracedDeviceIds={tracedDeviceIds}
-            tracedCableIds={tracedCableIds}
-            validationIssues={validationIssues}
-            zoom={zoom}
-            pan={pan}
-            snapToGrid={snapToGrid}
-            onUpdateDevices={handleUpdateDevices}
-            onUpdateCables={handleUpdateCables}
-            onUpdateAnnotations={handleUpdateAnnotations}
-            onPanChange={setPan}
-            onSelectElement={handleSelectElement}
-            selectedDeviceId={selectedDeviceId}
-            selectedDeviceIds={selectedDeviceIds}
-            onSelectMultipleDevices={handleSelectMultipleDevices}
-            selectedCableId={selectedCableId}
-            onAddDeviceFromTemplate={handleAddDeviceFromTemplate}
-            sheets={sheets}
-            currentSheetId={activeSheetId}
-            onNavigateToSheet={(sheetId) => setActiveSheetId(sheetId)}
-            onCreateCrossSheetCable={handleCreateCrossSheetCable}
-            onOpenSmartTap={() => setIsSmartTapOpen(true)}
-            onZoomChange={(newZoom, newPan) => {
-              setZoom(newZoom);
-              if (newPan) setPan(newPan);
-            }}
+      ) : (
+        <>
+          {/* 3-Zone Clean Top Bar */}
+          <Header
             metadata={metadata}
             onOpenProjectMetadata={() => setIsProjectMetadataOpen(true)}
             onOpenSheetManager={() => setIsSheetManagerOpen(true)}
+            onOpenPdfModal={() => setIsPdfModalOpen(true)}
+            onOpenAsBuiltReport={() => setIsAsBuiltReportOpen(true)}
+            onOpenWireLabelStudio={() => handleOpenWireLabelStudio()}
+            onOpenTemplatesModal={() => setIsTemplatesModalOpen(true)}
+            onOpenCableSchedule={() => setIsCableScheduleOpen(true)}
+            onOpenSmartTap={() => setIsSmartTapOpen(true)}
+            has70vOverload={has70vOverload}
+            onOpenBom={() => setIsBomOpen(true)}
+            onOpenRack={() => setIsRackOpen(true)}
+            onOpenCollab={() => setIsCollabOpen(true)}
+            onOpenTerminationLibrary={() => handleOpenTerminationLibrary()}
           />
+
+          {/* Slim Scrollbar-Free CAD Toolbar */}
+          <Toolbar
+            workspaceMode={workspaceMode}
+            onChangeWorkspaceMode={handleChangeWorkspaceMode}
+            isSidebarOpen={isSidebarOpen}
+            onToggleSidebar={handleToggleSidebar}
+            currentTool={currentTool}
+            onSelectTool={setCurrentTool}
+            routingStyle={routingStyle}
+            onChangeRoutingStyle={setRoutingStyle}
+            euroblockMode={euroblockMode}
+            onChangeEuroblockMode={handleChangeEuroblockMode}
+            selectedColorStandardId={selectedColorStandardId}
+            onChangeColorStandard={handleChangeColorStandard}
+            isSimulatingSignal={isSimulatingSignal}
+            onToggleSignalSimulation={() => setIsSimulatingSignal(!isSimulatingSignal)}
+            snapToGrid={snapToGrid}
+            onToggleSnapToGrid={() => setSnapToGrid(!snapToGrid)}
+            selectedElementCount={
+              selectedDeviceIds.size > 0
+                ? selectedDeviceIds.size
+                : selectedCableId || selectedSymbolId
+                ? 1
+                : 0
+            }
+            onDeleteSelected={handleDeleteSelected}
+            onClearSheet={() => {
+              if (workspaceMode === 'commission') return;
+              handleUpdateDevices([]);
+              handleUpdateCables([]);
+              handleUpdateSymbols([]);
+              setSelectedSymbolId(null);
+            }}
+            onAutoSpaceLayout={handleAutoSpaceCurrentSheet}
+            onOpenFieldView={openFieldView}
+          />
+
+      {/* Main Workspace: Collapsible Left Sidebar + CAD Canvas (+ Docked Right Commissioning Drawer) */}
+      <div className="flex-1 flex overflow-hidden relative">
+        {isSidebarOpen &&
+          (workspaceMode === 'commission' ? (
+            <CommissioningSidebar
+              sheets={sheets}
+              activeSheetId={activeSheetId}
+              selectedCableId={selectedCableId}
+              selectedDeviceId={selectedDeviceId}
+              entityTab={commissioningEntityTab}
+              onChangeEntityTab={setCommissioningEntityTab}
+              onFocusCable={handleFocusCable}
+              onFocusDevice={handleFocusDevice}
+              onMarkCurrentSheetPulled={handleMarkCurrentSheetPulled}
+              onResetCommissioningProgress={handleResetCommissioningProgress}
+              onOpenWireLabelStudio={handleOpenWireLabelStudio}
+              onOpenAsBuiltReport={() => setIsAsBuiltReportOpen(true)}
+              onCollapse={() => setIsCommissionSidebarOpen(false)}
+            />
+          ) : (
+            <LibrarySidebar
+              templates={standardTemplates}
+              customTemplates={customTemplates}
+              onAddDeviceToCanvas={(template) => {
+                // Place near center of visible viewport
+                const canvasX = Math.round((-pan.x + 300) / zoom / 20) * 20;
+                const canvasY = Math.round((-pan.y + 200) / zoom / 20) * 20;
+                handleAddDeviceFromTemplate(template, Math.max(50, canvasX), Math.max(50, canvasY));
+              }}
+              onAddSymbolToCanvas={handleAddSymbolFromSidebar}
+              onSelectSymbolPresetForTool={(preset) => {
+                setActiveSymbolPreset(preset);
+                setCurrentTool('symbol');
+              }}
+              activeSymbolPresetId={currentTool === 'symbol' ? activeSymbolPreset.id : undefined}
+              hasSelectedCable={Boolean(selectedCableId)}
+              onOpenCustomDeviceModal={() => {
+                setEditingTemplate(null);
+                setIsCustomDeviceModalOpen(true);
+              }}
+              onEditTemplate={handleEditTemplate}
+              onCollapse={() => setIsLibraryOpen(false)}
+            />
+          ))}
+
+        {/* Interactive Schematic Drawing Canvas + Optional Validation Drawer */}
+        <div className="flex-1 flex flex-col overflow-hidden relative">
+          <div className="flex-1 flex flex-col overflow-hidden relative">
+            <Canvas
+              workspaceMode={workspaceMode}
+              devices={currentSheet?.devices || []}
+              cables={currentSheet?.cables || []}
+              annotations={currentSheet?.annotations || []}
+              symbols={currentSheet?.symbols || []}
+              currentTool={currentTool}
+              onSelectTool={setCurrentTool}
+              activeSymbolPreset={activeSymbolPreset}
+              onChangeActiveSymbolPreset={setActiveSymbolPreset}
+              routingStyle={routingStyle}
+              euroblockMode={euroblockMode}
+              activeColorStandard={activeColorStandard}
+              isSimulatingSignal={isSimulatingSignal}
+              tracedDeviceIds={tracedDeviceIds}
+              tracedCableIds={tracedCableIds}
+              validationIssues={validationIssues}
+              zoom={zoom}
+              pan={pan}
+              snapToGrid={snapToGrid}
+              onUpdateDevices={handleUpdateDevices}
+              onUpdateCables={handleUpdateCables}
+              onUpdateAnnotations={handleUpdateAnnotations}
+              onUpdateSymbols={handleUpdateSymbols}
+              onPanChange={setPan}
+              onSelectElement={(type, id, isMulti) => {
+                handleSelectElement(type, id, isMulti);
+                if (workspaceMode === 'commission') {
+                  if (type === 'cable' && id) setCommissioningEntityTab('cables');
+                  if (type === 'device' && id) setCommissioningEntityTab('devices');
+                }
+              }}
+              selectedDeviceId={selectedDeviceId}
+              selectedDeviceIds={selectedDeviceIds}
+              onSelectMultipleDevices={handleSelectMultipleDevices}
+              selectedCableId={selectedCableId}
+              selectedSymbolId={selectedSymbolId}
+              onAddDeviceFromTemplate={handleAddDeviceFromTemplate}
+              sheets={sheets}
+              currentSheetId={activeSheetId}
+              onNavigateToSheet={(sheetId) => setActiveSheetId(sheetId)}
+              onCreateCrossSheetCable={handleCreateCrossSheetCable}
+              onOpenSmartTap={() => setIsSmartTapOpen(true)}
+              onZoomChange={(newZoom, newPan) => {
+                setZoom(newZoom);
+                if (newPan) setPan(newPan);
+              }}
+              metadata={metadata}
+              onOpenProjectMetadata={() => setIsProjectMetadataOpen(true)}
+              onOpenSheetManager={() => setIsSheetManagerOpen(true)}
+            />
+
+            {/* Floating Bottom-Right Canvas Zoom Control */}
+            <CanvasZoomControl
+              zoom={zoom}
+              onZoomIn={() => handleZoomByStep(0.15)}
+              onZoomOut={() => handleZoomByStep(-0.15)}
+              onZoomReset={() => {
+                setZoom(1);
+                setPan({ x: 24, y: 24 });
+              }}
+              onFitToView={handleFitToView}
+            />
+          </div>
 
           {/* Automatic Signal Flow Validation Inspector Drawer */}
           <SignalValidationPanel
@@ -638,11 +1246,66 @@ export default function App() {
             onSelectCable={(cableId) => {
               handleSelectElement('cable', cableId);
             }}
+            onSelectDevice={(deviceId) => {
+              handleSelectElement('device', deviceId);
+            }}
             onOpenSmartTap={() => setIsSmartTapOpen(true)}
             onAutoOptimizeZone={handleAutoOptimizeZone}
           />
         </div>
+
+        {/* Docked Right Commissioning Inspector Drawer (380px) */}
+        {workspaceMode === 'commission' && (selectedCableId || selectedDeviceId) && (() => {
+          const allCables = sheets.flatMap((s) => s.cables);
+          const allDevices = sheets.flatMap((s) => s.devices);
+          const selectedCable = selectedCableId
+            ? currentSheet?.cables.find((c) => c.id === selectedCableId) ||
+              allCables.find((c) => c.id === selectedCableId) ||
+              null
+            : null;
+          const selectedDevice =
+            !selectedCable && selectedDeviceId
+              ? currentSheet?.devices.find((d) => d.id === selectedDeviceId) ||
+                allDevices.find((d) => d.id === selectedDeviceId) ||
+                null
+              : null;
+
+          if (!selectedCable && !selectedDevice) return null;
+
+          return (
+            <CommissioningInspectorDrawer
+              sheets={sheets}
+              selectedCable={selectedCable}
+              selectedDevice={selectedDevice}
+              onClose={() => {
+                setSelectedCableId(null);
+                setSelectedDeviceIds(new Set());
+              }}
+              onUpdateCableCommissioning={handleUpdateCableCommissioning}
+              onUpdateDeviceCommissioning={handleUpdateDeviceCommissioning}
+              onFocusCable={handleFocusCable}
+              onFocusDevice={handleFocusDevice}
+              onOpenWireLabelStudio={handleOpenWireLabelStudio}
+            />
+          );
+        })()}
       </div>
+
+      {/* Slim CAD-Style Bottom Drawing Sheet Strip */}
+      <SheetBar
+        sheets={sheets}
+        activeSheetId={activeSheetId}
+        onSelectSheet={setActiveSheetId}
+        onAddSheet={handleAddSheet}
+        onOpenSheetManager={() => setIsSheetManagerOpen(true)}
+        activeDeviceCount={currentSheet?.devices.length || 0}
+        activeCableCount={currentSheet?.cables.length || 0}
+        validationIssues={validationIssues}
+        onToggleValidationDrawer={() => setIsValidationDrawerOpen(!isValidationDrawerOpen)}
+        isValidationDrawerOpen={isValidationDrawerOpen}
+      />
+        </>
+      )}
 
       {/* Modals */}
       <CustomDeviceModal
@@ -661,6 +1324,7 @@ export default function App() {
         sheets={sheets}
         activeSheetId={activeSheetId}
         onUpdateCable={handleUpdateCable}
+        onOpenWireLabelStudio={() => handleOpenWireLabelStudio()}
       />
 
       <SmartTapCalculatorModal
@@ -705,6 +1369,7 @@ export default function App() {
         sheets={sheets}
         metadata={metadata}
         onUpdateMetadata={setMetadata}
+        euroblockMode={euroblockMode}
       />
 
       <CollaborationModal
@@ -712,12 +1377,35 @@ export default function App() {
         onClose={() => setIsCollabOpen(false)}
         sheets={sheets}
         metadata={metadata}
-        onImportProject={(importedSheets, importedMeta) => {
+        onUpdateMetadata={setMetadata}
+        onImportProject={(importedSheets, importedMeta, options) => {
+          setLastImportUndo({
+            sheets: JSON.parse(JSON.stringify(sheets)),
+            metadata: JSON.parse(JSON.stringify(metadata)),
+            activeSheetId,
+            summaryText:
+              options?.summaryText ||
+              `Imported ${importedSheets.length} sheet(s) from "${importedMeta.name}".`,
+          });
           setSheets(importedSheets);
           setMetadata(importedMeta);
-          setActiveSheetId(importedSheets[0]?.id || '');
+          const stillHasActiveSheet =
+            options?.mode === 'merge' &&
+            importedSheets.some((sheet) => sheet.id === activeSheetId);
+          setActiveSheetId(stillHasActiveSheet ? activeSheetId : importedSheets[0]?.id || '');
           setSelectedDeviceId(null);
           setSelectedCableId(null);
+        }}
+        canUndoLastImport={Boolean(lastImportUndo)}
+        lastImportSummary={lastImportUndo?.summaryText || null}
+        onUndoLastImport={() => {
+          if (!lastImportUndo) return;
+          setSheets(lastImportUndo.sheets);
+          setMetadata(lastImportUndo.metadata);
+          setActiveSheetId(lastImportUndo.activeSheetId);
+          setSelectedDeviceId(null);
+          setSelectedCableId(null);
+          setLastImportUndo(null);
         }}
         onResolveAnnotation={(pinId) => {
           setSheets((prev) =>
@@ -746,8 +1434,44 @@ export default function App() {
         sheets={sheets}
         activeSheetId={activeSheetId}
         onSelectSheet={setActiveSheetId}
-        onUpdateSheets={setSheets}
+        onUpdateSheets={handleUpdateSheets}
         onAddSheet={handleAddSheet}
+      />
+
+      {/* Printable Wire-Label Studio (AVIXA F501.01 / ANSI/TIA-606-C) */}
+      <WireLabelStudioModal
+        isOpen={isWireLabelStudioOpen}
+        onClose={() => {
+          setIsWireLabelStudioOpen(false);
+          setWireLabelFocusCableId(null);
+        }}
+        sheets={sheets}
+        activeSheetId={activeSheetId}
+        metadata={metadata}
+        initialFocusCableId={wireLabelFocusCableId}
+      />
+
+      {/* As-Built Commissioning Sign-Off Report PDF Modal */}
+      <AsBuiltReportModal
+        isOpen={isAsBuiltReportOpen}
+        onClose={() => setIsAsBuiltReportOpen(false)}
+        sheets={sheets}
+        metadata={metadata}
+        onUpdateMetadata={setMetadata}
+      />
+
+      {/* Connector Termination Standards Library (C-01 / C-02 Details 101–132) */}
+      <TerminationLibraryModal
+        isOpen={isTerminationLibraryOpen}
+        onClose={() => {
+          setIsTerminationLibraryOpen(false);
+          setTerminationInitialDetailId(undefined);
+          setTerminationContextCable(null);
+        }}
+        sheets={sheets}
+        initialDetailId={terminationInitialDetailId}
+        contextCable={terminationContextCable}
+        onAssignDetailToCableEnd={handleAssignCableTerminationDetail}
       />
     </div>
   );

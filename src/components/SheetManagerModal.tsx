@@ -73,21 +73,38 @@ export const SheetManagerModal: React.FC<SheetManagerModalProps> = ({
 
   const handleDuplicateSheet = (sheet: CanvasSheet) => {
     const nextNum = `AV-${String(localSheets.length + 101)}`;
-    const newSheet: CanvasSheet = {
-      ...sheet,
-      id: `sheet-${Date.now()}`,
-      name: `${sheet.name} (Copy)`,
-      sheetNumber: nextNum,
-      devices: sheet.devices.map((d) => ({
+    const stamp = Date.now();
+    const deviceIdMap = new Map<string, string>();
+    const duplicatedDevices = sheet.devices.map((d, idx) => {
+      const newId = `${d.id}-dup-${stamp}-${idx}`;
+      deviceIdMap.set(d.id, newId);
+      return {
         ...d,
-        id: `${d.id}-dup-${Math.floor(Math.random() * 1000)}`,
+        id: newId,
         x: d.x + 40,
         y: d.y + 40,
-      })),
-      cables: sheet.cables.map((c) => ({
+      };
+    });
+
+    const duplicatedCables = sheet.cables
+      .filter((c) => !c.isCrossSheet && deviceIdMap.has(c.fromDeviceId) && deviceIdMap.has(c.toDeviceId))
+      .map((c, idx) => ({
         ...c,
-        id: `cbl-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      })),
+        id: `cbl-${stamp}-${idx}`,
+        fromDeviceId: deviceIdMap.get(c.fromDeviceId)!,
+        toDeviceId: deviceIdMap.get(c.toDeviceId)!,
+        isCrossSheet: false,
+        fromSheetId: undefined,
+        toSheetId: undefined,
+      }));
+
+    const newSheet: CanvasSheet = {
+      ...sheet,
+      id: `sheet-${stamp}`,
+      name: `${sheet.name} (Copy)`,
+      sheetNumber: nextNum,
+      devices: duplicatedDevices,
+      cables: duplicatedCables,
       annotations: [],
     };
     const nextSheets = [...localSheets, newSheet];

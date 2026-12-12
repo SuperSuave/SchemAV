@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   MousePointer,
   GitCommit,
@@ -8,302 +8,525 @@ import {
   CornerDownRight,
   Spline,
   Radio,
-  Minus,
-  Plus,
-  Maximize2,
   Play,
   Square,
-  Palette,
   Grid,
   LayoutGrid,
   Trash2,
+  Eraser,
+  Shapes,
+  PencilRuler,
+  ClipboardCheck,
+  Lock,
+  PanelLeft,
+  PanelLeftClose,
+  SlidersHorizontal,
+  ChevronDown,
+  Smartphone,
 } from 'lucide-react';
 import {
   Button,
+  Popover,
   Separator,
+  Switch,
   ToggleButton,
   ToggleButtonGroup,
 } from '@heroui/react';
 import { CABLE_COLOR_STANDARDS } from '../data/defaultComponents';
+import { EuroblockDisplayMode, WorkspaceMode } from '../types/cad';
 import { AppSelect } from './ui/HeroHelpers';
 
-export type ToolMode = 'select' | 'wire' | 'tracer' | 'annotate' | 'pan';
+export type ToolMode = 'select' | 'wire' | 'symbol' | 'tracer' | 'annotate' | 'pan';
 
 interface ToolbarProps {
+  workspaceMode: WorkspaceMode;
+  onChangeWorkspaceMode: (mode: WorkspaceMode) => void;
+  isSidebarOpen: boolean;
+  onToggleSidebar: () => void;
   currentTool: ToolMode;
   onSelectTool: (tool: ToolMode) => void;
   routingStyle: 'orthogonal' | 'curved' | 'direct' | 'wireless';
   onChangeRoutingStyle: (style: 'orthogonal' | 'curved' | 'direct' | 'wireless') => void;
+  euroblockMode: EuroblockDisplayMode;
+  onChangeEuroblockMode: (mode: EuroblockDisplayMode) => void;
   selectedColorStandardId: string;
   onChangeColorStandard: (standardId: string) => void;
   isSimulatingSignal: boolean;
   onToggleSignalSimulation: () => void;
-  zoom: number;
-  onZoomIn: () => void;
-  onZoomOut: () => void;
-  onZoomReset: () => void;
   snapToGrid: boolean;
   onToggleSnapToGrid: () => void;
   selectedElementCount: number;
   onDeleteSelected: () => void;
   onClearSheet: () => void;
   onAutoSpaceLayout?: () => void;
+  onOpenFieldView?: () => void;
 }
 
 export const Toolbar: React.FC<ToolbarProps> = ({
+  workspaceMode,
+  onChangeWorkspaceMode,
+  isSidebarOpen,
+  onToggleSidebar,
   currentTool,
   onSelectTool,
   routingStyle,
   onChangeRoutingStyle,
+  euroblockMode,
+  onChangeEuroblockMode,
   selectedColorStandardId,
   onChangeColorStandard,
   isSimulatingSignal,
   onToggleSignalSimulation,
-  zoom,
-  onZoomIn,
-  onZoomOut,
-  onZoomReset,
   snapToGrid,
   onToggleSnapToGrid,
   selectedElementCount,
   onDeleteSelected,
+  onClearSheet,
   onAutoSpaceLayout,
+  onOpenFieldView,
 }) => {
+  const [confirmClear, setConfirmClear] = useState(false);
+  const isCommissionMode = workspaceMode === 'commission';
+
+  useEffect(() => {
+    if (!confirmClear) return;
+    const timer = window.setTimeout(() => setConfirmClear(false), 3500);
+    return () => window.clearTimeout(timer);
+  }, [confirmClear]);
+
+  useEffect(() => {
+    if (isCommissionMode && confirmClear) {
+      setConfirmClear(false);
+    }
+  }, [isCommissionMode, confirmClear]);
+
+  const handleClearClick = () => {
+    if (isCommissionMode) return;
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
+    setConfirmClear(false);
+    onClearSheet();
+  };
+
   const colorStandardOptions = CABLE_COLOR_STANDARDS.map((std) => ({
     value: std.id,
     label: std.name,
   }));
 
+  const flowAndDeleteControls = (
+    <>
+      {!isCommissionMode && selectedElementCount > 0 && (
+        <Button
+          size="sm"
+          variant="danger-soft"
+          onPress={onDeleteSelected}
+          aria-label="Delete Selected Device or Cable"
+          className="h-7 px-2 text-[11px] rounded-md border border-rose-500/30 gap-1 whitespace-nowrap shrink-0"
+        >
+          <Trash2 className="w-3 h-3 shrink-0" />
+          <span>Delete</span>
+        </Button>
+      )}
+
+      <ToggleButton
+        size="sm"
+        isSelected={isSimulatingSignal}
+        onChange={onToggleSignalSimulation}
+        aria-label="Simulate Real-Time Signal Flow Waves"
+        className={`h-7 px-2.5 text-[11px] font-medium rounded-md border whitespace-nowrap gap-1.5 shrink-0 ${
+          isSimulatingSignal
+            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+            : 'bg-background text-muted border-border hover:text-foreground'
+        }`}
+      >
+        {isSimulatingSignal ? (
+          <>
+            <Square className="w-2.5 h-2.5 fill-emerald-400 text-emerald-400 shrink-0" />
+            <span>Flow Active</span>
+          </>
+        ) : (
+          <>
+            <Play className="w-2.5 h-2.5 fill-current shrink-0" />
+            <span>Flow</span>
+          </>
+        )}
+      </ToggleButton>
+    </>
+  );
+
   return (
-    <aside className="h-11 bg-surface/95 border-b border-border px-3 flex items-center justify-between gap-2 text-xs text-foreground z-20 shrink-0 select-none">
-      {/* Left: Primary CAD Tools, Routing Style & Color Standard */}
-      <div className="flex items-center gap-2 min-w-0">
+    <aside className="bg-surface/95 border-b border-border px-2.5 py-1.5 lg:py-0 lg:px-3 lg:h-10 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 lg:grid lg:grid-cols-[1fr_auto_1fr] lg:flex-nowrap lg:gap-3 text-xs text-foreground z-20 shrink-0 select-none">
+      {/* Row 1 Left (Desktop Col 1): Sidebar Toggle & Workspace Mode Switch */}
+      <div className="order-1 flex items-center gap-1.5 sm:gap-2 min-w-0 lg:justify-self-start">
+        {/* Collapsible Left Sidebar Toggle */}
+        <Button
+          size="sm"
+          variant={isSidebarOpen ? 'secondary' : 'ghost'}
+          onPress={onToggleSidebar}
+          aria-label={
+            isCommissionMode
+              ? isSidebarOpen
+                ? 'Collapse Commissioning Checklist'
+                : 'Expand Commissioning Checklist'
+              : isSidebarOpen
+              ? 'Collapse Equipment Library'
+              : 'Expand Equipment Library'
+          }
+          aria-pressed={isSidebarOpen}
+          className={`h-7 px-2 text-[11px] font-medium rounded-md gap-1.5 whitespace-nowrap shrink-0 border ${
+            isSidebarOpen
+              ? 'bg-accent/15 border-accent/35 text-sky-300'
+              : 'border-transparent text-muted hover:text-foreground hover:bg-default/60'
+          }`}
+        >
+          {isSidebarOpen ? (
+            <PanelLeftClose className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <PanelLeft className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span className="hidden sm:inline">
+            {isCommissionMode ? 'Checklist' : 'Library'}
+          </span>
+        </Button>
+
+        <Separator orientation="vertical" className="hidden sm:block h-4 shrink-0" />
+
+        {/* Design / Commission Mode Switch */}
         <ToggleButtonGroup
-          aria-label="CAD Drawing Tool"
+          aria-label="Workspace Mode"
           selectionMode="single"
           disallowEmptySelection
+          isDetached
+          size="sm"
+          selectedKeys={new Set([workspaceMode])}
+          onSelectionChange={(keys) => {
+            const first = Array.from(keys)[0];
+            if (first === 'design' || first === 'commission') {
+              onChangeWorkspaceMode(first);
+            }
+          }}
+          className="bg-background p-0.5 sm:p-1 gap-0.5 sm:gap-1 rounded-lg border border-border shrink-0 [&_.toggle-button]:rounded-md [&_.toggle-button]:[--toggle-button-bg:transparent] [&_.toggle-button]:[--toggle-button-bg-hover:rgba(30,41,59,0.7)] [&_.toggle-button]:[--toggle-button-fg:var(--muted)]"
+        >
+          <ToggleButton
+            id="design"
+            aria-label="Design Mode"
+            className="h-6.5 px-2 sm:px-2.5 text-[11px] font-medium gap-1 sm:gap-1.5 whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(14,165,233,0.2)] [--toggle-button-bg-selected-hover:rgba(14,165,233,0.28)] [--toggle-button-fg-selected:#7dd3fc]"
+          >
+            <PencilRuler className="w-3 h-3 shrink-0" />
+            <span>Design</span>
+          </ToggleButton>
+          <ToggleButton
+            id="commission"
+            aria-label="Commission Mode"
+            className="h-6.5 px-2 sm:px-2.5 text-[11px] font-medium gap-1 sm:gap-1.5 whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(16,185,129,0.2)] [--toggle-button-bg-selected-hover:rgba(16,185,129,0.28)] [--toggle-button-fg-selected:#6ee7b7]"
+          >
+            <ClipboardCheck className="w-3 h-3 shrink-0" />
+            <span className="sm:hidden">Comm.</span>
+            <span className="hidden sm:inline">Commission</span>
+          </ToggleButton>
+        </ToggleButtonGroup>
+      </div>
+
+      {/* Row 2 on Mobile (Desktop Col 2): Primary CAD / Inspection Tools (+ Flow/Delete on mobile) */}
+      <div className="order-3 lg:order-2 w-full lg:w-auto flex items-center justify-between lg:justify-center gap-2 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:justify-self-center">
+        <ToggleButtonGroup
+          aria-label={isCommissionMode ? 'Commissioning Navigation Tool' : 'CAD Drawing Tool'}
+          selectionMode="single"
+          disallowEmptySelection
+          isDetached
           size="sm"
           selectedKeys={new Set([currentTool])}
           onSelectionChange={(keys) => {
             const first = Array.from(keys)[0];
             if (first) onSelectTool(first as ToolMode);
           }}
-          className="bg-background p-0.5 rounded-lg border border-border"
+          className="bg-background p-1 gap-1 rounded-lg border border-border shrink-0 [&_.toggle-button]:rounded-md [&_.toggle-button]:[--toggle-button-bg:transparent] [&_.toggle-button]:[--toggle-button-bg-hover:rgba(30,41,59,0.7)] [&_.toggle-button]:[--toggle-button-fg:var(--muted)]"
         >
           <ToggleButton
             id="select"
-            aria-label="Select and Move Devices (V)"
-            className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-accent/20 data-[selected]:text-sky-300"
+            aria-label={isCommissionMode ? 'Inspect Devices and Cables (V)' : 'Select and Move Devices (V)'}
+            className="h-6.5 px-2.5 text-[11px] gap-1.5 whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(2,132,199,0.22)] [--toggle-button-bg-selected-hover:rgba(2,132,199,0.3)] [--toggle-button-fg-selected:#7dd3fc]"
           >
-            <MousePointer className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Select</span>
+            <MousePointer className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">{isCommissionMode ? 'Inspect' : 'Select'}</span>
           </ToggleButton>
 
-          <ToggleButton
-            id="wire"
-            aria-label="Cable Wiring Tool (W)"
-            className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-accent/20 data-[selected]:text-sky-300"
-          >
-            <GitCommit className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Wire</span>
-          </ToggleButton>
+          {!isCommissionMode && (
+            <ToggleButton
+              id="wire"
+              aria-label="Cable Wiring Tool (W)"
+              className="h-6.5 px-2.5 text-[11px] gap-1.5 whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(2,132,199,0.22)] [--toggle-button-bg-selected-hover:rgba(2,132,199,0.3)] [--toggle-button-fg-selected:#7dd3fc]"
+            >
+              <GitCommit className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Wire</span>
+            </ToggleButton>
+          )}
+
+          {!isCommissionMode && (
+            <ToggleButton
+              id="symbol"
+              aria-label="Attach Text Box, AVIXA, or Page Reference Symbol to Cable (S)"
+              className="h-6.5 px-2.5 text-[11px] gap-1.5 whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(2,132,199,0.22)] [--toggle-button-bg-selected-hover:rgba(2,132,199,0.3)] [--toggle-button-fg-selected:#7dd3fc]"
+            >
+              <Shapes className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Symbol</span>
+            </ToggleButton>
+          )}
 
           <ToggleButton
             id="tracer"
             aria-label="Live Signal Path Tracer (T)"
-            className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-emerald-500/20 data-[selected]:text-emerald-300"
+            className="h-6.5 px-2.5 text-[11px] gap-1.5 whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(16,185,129,0.2)] [--toggle-button-bg-selected-hover:rgba(16,185,129,0.28)] [--toggle-button-fg-selected:#6ee7b7]"
           >
-            <Activity className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Trace Path</span>
+            <Activity className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">Trace</span>
           </ToggleButton>
 
-          <ToggleButton
-            id="annotate"
-            aria-label="Add Engineering Review Note (C)"
-            className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-amber-500/20 data-[selected]:text-amber-300"
-          >
-            <MessageSquarePlus className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Note</span>
-          </ToggleButton>
+          {!isCommissionMode && (
+            <ToggleButton
+              id="annotate"
+              aria-label="Add Engineering Review Note (C)"
+              className="h-6.5 px-2.5 text-[11px] gap-1.5 whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(245,158,11,0.2)] [--toggle-button-bg-selected-hover:rgba(245,158,11,0.28)] [--toggle-button-fg-selected:#fcd34d]"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Note</span>
+            </ToggleButton>
+          )}
 
           <ToggleButton
             id="pan"
-            aria-label="Pan Viewport (Space + Drag)"
-            className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-accent/20 data-[selected]:text-sky-300"
+            aria-label="Pan Viewport (H, Option + Drag, or Two-Finger Scroll)"
+            className="h-6.5 px-2.5 text-[11px] gap-1.5 whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(2,132,199,0.22)] [--toggle-button-bg-selected-hover:rgba(2,132,199,0.3)] [--toggle-button-fg-selected:#7dd3fc]"
           >
-            <Hand className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Pan</span>
+            <Hand className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">Pan</span>
           </ToggleButton>
         </ToggleButtonGroup>
 
-        <Separator orientation="vertical" className="hidden lg:block h-5" />
-
-        {/* Cable Routing Style */}
-        <div className="hidden lg:flex items-center gap-1.5">
-          <span className="text-[11px] text-muted whitespace-nowrap">Routing:</span>
-          <ToggleButtonGroup
-            aria-label="Cable Routing Style"
-            selectionMode="single"
-            disallowEmptySelection
-            size="sm"
-            selectedKeys={new Set([routingStyle])}
-            onSelectionChange={(keys) => {
-              const first = Array.from(keys)[0];
-              if (first) {
-                onChangeRoutingStyle(first as 'orthogonal' | 'curved' | 'direct' | 'wireless');
-              }
-            }}
-            className="bg-background p-0.5 rounded-lg border border-border"
-          >
-            <ToggleButton
-              id="orthogonal"
-              aria-label="Manhattan Orthogonal (90-degree right angles)"
-              className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-surface-tertiary data-[selected]:text-sky-300"
-            >
-              <CornerDownRight className="w-3 h-3" />
-              <span>Orthogonal</span>
-            </ToggleButton>
-            <ToggleButton
-              id="curved"
-              aria-label="Curved Bezier Cables"
-              className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-surface-tertiary data-[selected]:text-sky-300"
-            >
-              <Spline className="w-3 h-3" />
-              <span>Curved</span>
-            </ToggleButton>
-            <ToggleButton
-              id="wireless"
-              aria-label="Wireless Signal Reference Arrow Tags"
-              className="h-7 px-2 text-[11px] rounded-md gap-1 whitespace-nowrap data-[selected]:bg-surface-tertiary data-[selected]:text-sky-300"
-            >
-              <Radio className="w-3 h-3" />
-              <span>Wireless</span>
-            </ToggleButton>
-          </ToggleButtonGroup>
-        </div>
-
-        <Separator orientation="vertical" className="hidden xl:block h-5" />
-
-        {/* Cable Color Standards Preset */}
-        <div className="hidden xl:flex items-center gap-1.5">
-          <Palette className="w-3.5 h-3.5 text-muted shrink-0" />
-          <span className="text-[11px] text-muted whitespace-nowrap">Color Standard:</span>
-          <div className="w-52">
-            <AppSelect
-              ariaLabel="Cable Color Standard"
-              value={selectedColorStandardId}
-              onChange={onChangeColorStandard}
-              options={colorStandardOptions}
-              size="xs"
-            />
-          </div>
+        {/* Mobile/Tablet Flow & Contextual Delete right beside tools on Row 2 */}
+        <div className="flex lg:hidden items-center gap-1.5 shrink-0">
+          {flowAndDeleteControls}
         </div>
       </div>
 
-      {/* Right: Simulation, Grid Snap, Auto-Space, Zoom & Delete */}
-      <div className="flex items-center gap-1.5 shrink-0">
-        <ToggleButton
-          size="sm"
-          isSelected={isSimulatingSignal}
-          onChange={onToggleSignalSimulation}
-          aria-label="Simulate Real-Time Signal Flow Waves"
-          className={`h-7 px-2.5 text-[11px] font-medium rounded-lg border whitespace-nowrap gap-1.5 ${
-            isSimulatingSignal
-              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 animate-pulse'
-              : 'bg-background text-muted border-border hover:text-foreground'
-          }`}
-        >
-          {isSimulatingSignal ? (
-            <>
-              <Square className="w-3 h-3 fill-emerald-400 text-emerald-400" />
-              <span>Signal Active</span>
-            </>
-          ) : (
-            <>
-              <Play className="w-3 h-3 fill-current" />
-              <span>Simulate Flow</span>
-            </>
-          )}
-        </ToggleButton>
+      {/* Row 1 Right (Desktop Col 3): Commission Lock Hint, Flow/Delete (desktop), Field View Switcher, & View Popover */}
+      <div className="order-2 lg:order-3 flex items-center gap-1.5 lg:justify-self-end shrink-0">
+        {isCommissionMode && (
+          <div
+            data-testid="commission-locked-banner"
+            className="hidden xl:inline-flex items-center gap-1 text-[11px] text-emerald-400/90 whitespace-nowrap mr-1"
+            title="Schematic edits are locked in Commission mode. Click any cable or device to log field status."
+          >
+            <Lock className="w-3 h-3 shrink-0" />
+            <span>Read-only</span>
+          </div>
+        )}
 
-        <ToggleButton
-          isIconOnly
-          size="sm"
-          isSelected={snapToGrid}
-          onChange={onToggleSnapToGrid}
-          aria-label="Toggle Grid Snapping (20px)"
-          className={`h-7 w-7 min-w-7 rounded-lg border ${
-            snapToGrid
-              ? 'bg-accent/20 border-accent/40 text-sky-300'
-              : 'bg-background border-border text-muted hover:text-foreground'
-          }`}
-        >
-          <Grid className="w-3.5 h-3.5" />
-        </ToggleButton>
+        <div className="hidden lg:flex items-center gap-1.5 shrink-0">
+          {flowAndDeleteControls}
+        </div>
 
-        {onAutoSpaceLayout && (
+        {onOpenFieldView && (
           <Button
             size="sm"
             variant="secondary"
-            onPress={onAutoSpaceLayout}
-            aria-label="Auto-Space Layout to CAD standards"
-            className="h-7 px-2 text-[11px] rounded-lg border border-border bg-background hover:bg-surface-tertiary text-muted hover:text-sky-300 gap-1 whitespace-nowrap"
+            onPress={onOpenFieldView}
+            aria-label="Switch to Mobile Field View"
+            className="h-7 px-2 sm:px-2.5 text-[11px] font-medium rounded-md border border-border bg-background hover:bg-surface-tertiary text-foreground/90 gap-1 sm:gap-1.5 whitespace-nowrap shrink-0"
           >
-            <LayoutGrid className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">Auto-Space</span>
+            <Smartphone className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span className="md:hidden">Field</span>
+            <span className="hidden md:inline">Field View</span>
           </Button>
         )}
 
-        {/* Zoom Controls */}
-        <div className="flex items-center bg-background rounded-lg border border-border p-0.5">
+        {/* Consolidated View & Canvas Settings Popover */}
+        <Popover>
           <Button
-            isIconOnly
             size="sm"
-            variant="ghost"
-            onPress={onZoomOut}
-            aria-label="Zoom Out"
-            className="h-6 w-6 min-w-6 rounded-md text-muted hover:text-foreground"
+            variant="secondary"
+            aria-label="View and Canvas Settings"
+            className="h-7 px-2 sm:px-2.5 text-[11px] font-medium rounded-md border border-border bg-background hover:bg-surface-tertiary text-foreground/90 gap-1 sm:gap-1.5 whitespace-nowrap shrink-0"
           >
-            <Minus className="w-3 h-3" />
+            <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span>View</span>
+            <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
           </Button>
-          <span className="px-1.5 text-[11px] font-mono tabular-nums text-foreground/90 w-11 text-center select-none">
-            {Math.round(zoom * 100)}%
-          </span>
-          <Button
-            isIconOnly
-            size="sm"
-            variant="ghost"
-            onPress={onZoomIn}
-            aria-label="Zoom In"
-            className="h-6 w-6 min-w-6 rounded-md text-muted hover:text-foreground"
-          >
-            <Plus className="w-3 h-3" />
-          </Button>
-          <Button
-            isIconOnly
-            size="sm"
-            variant="ghost"
-            onPress={onZoomReset}
-            aria-label="Reset Zoom to 100%"
-            className="h-6 w-6 min-w-6 rounded-md text-muted hover:text-foreground border-l border-border ml-0.5 pl-0.5"
-          >
-            <Maximize2 className="w-3 h-3" />
-          </Button>
-        </div>
 
-        {/* Delete selection */}
-        {selectedElementCount > 0 && (
-          <Button
-            size="sm"
-            variant="danger-soft"
-            onPress={onDeleteSelected}
-            aria-label="Delete Selected Device or Cable"
-            className="h-7 px-2 text-[11px] rounded-lg border border-rose-500/30 gap-1 whitespace-nowrap"
+          <Popover.Content
+            placement="bottom end"
+            offset={6}
+            className="w-72 bg-overlay border border-border rounded-xl shadow-2xl p-0 z-50"
           >
-            <Trash2 className="w-3 h-3" />
-            <span>Delete</span>
-          </Button>
-        )}
+            <Popover.Dialog className="p-3.5 space-y-3.5 outline-none text-xs text-foreground">
+              <div className="flex items-center justify-between border-b border-separator pb-2">
+                <Popover.Heading className="text-xs font-semibold text-foreground">
+                  Canvas &amp; Display Settings
+                </Popover.Heading>
+              </div>
+
+              {/* Cable Routing Style (Design mode) */}
+              {!isCommissionMode && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-muted">Cable Routing Style</div>
+                  <ToggleButtonGroup
+                    aria-label="Cable Routing Style"
+                    selectionMode="single"
+                    disallowEmptySelection
+                    isDetached
+                    size="sm"
+                    selectedKeys={new Set([routingStyle])}
+                    onSelectionChange={(keys) => {
+                      const first = Array.from(keys)[0];
+                      if (first) {
+                        onChangeRoutingStyle(first as 'orthogonal' | 'curved' | 'direct' | 'wireless');
+                      }
+                    }}
+                    className="w-full grid grid-cols-3 bg-background p-1 gap-1 rounded-lg border border-border [&_.toggle-button]:rounded-md [&_.toggle-button]:[--toggle-button-bg:transparent] [&_.toggle-button]:[--toggle-button-bg-hover:rgba(30,41,59,0.7)] [&_.toggle-button]:[--toggle-button-fg:var(--muted)]"
+                  >
+                    <ToggleButton
+                      id="orthogonal"
+                      aria-label="Manhattan Orthogonal (90-degree right angles)"
+                      className="h-7 px-1.5 text-[11px] gap-1 justify-center whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:var(--surface-tertiary)] [--toggle-button-bg-selected-hover:var(--surface-tertiary)] [--toggle-button-fg-selected:#7dd3fc]"
+                    >
+                      <CornerDownRight className="w-3 h-3 shrink-0" />
+                      <span>Ortho</span>
+                    </ToggleButton>
+                    <ToggleButton
+                      id="curved"
+                      aria-label="Curved Bezier Cables"
+                      className="h-7 px-1.5 text-[11px] gap-1 justify-center whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:var(--surface-tertiary)] [--toggle-button-bg-selected-hover:var(--surface-tertiary)] [--toggle-button-fg-selected:#7dd3fc]"
+                    >
+                      <Spline className="w-3 h-3 shrink-0" />
+                      <span>Curved</span>
+                    </ToggleButton>
+                    <ToggleButton
+                      id="wireless"
+                      aria-label="Wireless Signal Reference Arrow Tags"
+                      className="h-7 px-1.5 text-[11px] gap-1 justify-center whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:var(--surface-tertiary)] [--toggle-button-bg-selected-hover:var(--surface-tertiary)] [--toggle-button-fg-selected:#7dd3fc]"
+                    >
+                      <Radio className="w-3 h-3 shrink-0" />
+                      <span>Wireless</span>
+                    </ToggleButton>
+                  </ToggleButtonGroup>
+                </div>
+              )}
+
+              {/* CS-X Euroblock Conductor Breakout Mode */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-medium text-muted">CS-X Euroblock Breakout</span>
+                </div>
+                <ToggleButtonGroup
+                  aria-label="Euroblock CS-X Conductor Display Mode"
+                  selectionMode="single"
+                  disallowEmptySelection
+                  isDetached
+                  size="sm"
+                  selectedKeys={new Set([euroblockMode])}
+                  onSelectionChange={(keys) => {
+                    const first = Array.from(keys)[0];
+                    if (first) {
+                      onChangeEuroblockMode(first as EuroblockDisplayMode);
+                    }
+                  }}
+                  className="w-full grid grid-cols-3 bg-background p-1 gap-1 rounded-lg border border-border [&_.toggle-button]:rounded-md [&_.toggle-button]:[--toggle-button-bg:transparent] [&_.toggle-button]:[--toggle-button-bg-hover:rgba(30,41,59,0.7)] [&_.toggle-button]:[--toggle-button-fg:var(--muted)]"
+                >
+                  <ToggleButton
+                    id="wired"
+                    aria-label="Expand Wired CS-X Euroblocks Only"
+                    className="h-7 px-1.5 text-[11px] justify-center whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(2,132,199,0.22)] [--toggle-button-bg-selected-hover:rgba(2,132,199,0.3)] [--toggle-button-fg-selected:#7dd3fc]"
+                  >
+                    Auto
+                  </ToggleButton>
+                  <ToggleButton
+                    id="expanded"
+                    aria-label="Expand All CS-X Euroblocks"
+                    className="h-7 px-1.5 text-[11px] justify-center whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(2,132,199,0.22)] [--toggle-button-bg-selected-hover:rgba(2,132,199,0.3)] [--toggle-button-fg-selected:#7dd3fc]"
+                  >
+                    All
+                  </ToggleButton>
+                  <ToggleButton
+                    id="collapsed"
+                    aria-label="Compact All CS-X Euroblocks"
+                    className="h-7 px-1.5 text-[11px] justify-center whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(2,132,199,0.22)] [--toggle-button-bg-selected-hover:rgba(2,132,199,0.3)] [--toggle-button-fg-selected:#7dd3fc]"
+                  >
+                    Compact
+                  </ToggleButton>
+                </ToggleButtonGroup>
+              </div>
+
+              {/* Cable Color Standards Preset */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-medium text-muted">Cable Color Standard</div>
+                <AppSelect
+                  ariaLabel="Cable Color Standard"
+                  value={selectedColorStandardId}
+                  onChange={onChangeColorStandard}
+                  options={colorStandardOptions}
+                  size="sm"
+                />
+              </div>
+
+              {/* Snap to Grid (Design mode) */}
+              {!isCommissionMode && (
+                <div className="flex items-center justify-between pt-2 border-t border-separator">
+                  <div className="flex items-center gap-2">
+                    <Grid className="w-3.5 h-3.5 text-muted shrink-0" />
+                    <span className="text-xs text-foreground">Snap to Grid (20px)</span>
+                  </div>
+                  <Switch
+                    isSelected={snapToGrid}
+                    onChange={onToggleSnapToGrid}
+                    aria-label="Toggle Grid Snapping (20px)"
+                    size="sm"
+                  >
+                    <Switch.Control>
+                      <Switch.Thumb />
+                    </Switch.Control>
+                  </Switch>
+                </div>
+              )}
+
+              {/* Sheet Layout & Reset Actions (Design mode) */}
+              {!isCommissionMode && (
+                <div className="pt-2.5 border-t border-separator space-y-1.5">
+                  {onAutoSpaceLayout && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      fullWidth
+                      onPress={onAutoSpaceLayout}
+                      aria-label="Auto-Space Layout to CAD standards"
+                      className="h-8 text-xs font-medium rounded-lg border border-border bg-background hover:bg-surface-tertiary justify-start px-2.5 gap-2"
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <span>Auto-Space Sheet Layout</span>
+                    </Button>
+                  )}
+
+                  <Button
+                    size="sm"
+                    variant={confirmClear ? 'danger' : 'ghost'}
+                    fullWidth
+                    onPress={handleClearClick}
+                    aria-label={confirmClear ? 'Confirm Clear Active Sheet' : 'Clear Active Sheet'}
+                    className={`h-8 text-xs font-medium rounded-lg justify-start px-2.5 gap-2 ${
+                      confirmClear
+                        ? 'font-semibold'
+                        : 'text-muted hover:text-rose-300 hover:bg-rose-500/10'
+                    }`}
+                  >
+                    <Eraser className="w-3.5 h-3.5 shrink-0" />
+                    <span>{confirmClear ? 'Click again to clear sheet' : 'Clear Active Sheet'}</span>
+                  </Button>
+                </div>
+              )}
+            </Popover.Dialog>
+          </Popover.Content>
+        </Popover>
       </div>
     </aside>
   );

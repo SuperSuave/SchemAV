@@ -17,6 +17,7 @@ import {
   Zap,
   ArrowUp,
   ArrowDown,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   Button,
@@ -28,6 +29,8 @@ import {
   TextArea,
 } from '@heroui/react';
 import { getDeviceLayout } from '../utils/cadLayout';
+import { getShortConnectorTag, isEuroblockPort } from '../utils/euroblock';
+import { EuroblockPinoutEditor } from './EuroblockPinoutEditor';
 import { AppModal, AppSelect } from './ui/HeroHelpers';
 
 interface CustomDeviceModalProps {
@@ -41,6 +44,7 @@ const CONNECTOR_OPTIONS = [
   'HDMI',
   'SDI',
   'DisplayPort',
+  'HD15',
   'HDBaseT',
   'XLR',
   'Euroblock',
@@ -154,9 +158,11 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
   const [outputs, setOutputs] = useState<PortDefinition[]>([]);
   const [inputBatchCount, setInputBatchCount] = useState<number>(1);
   const [outputBatchCount, setOutputBatchCount] = useState<number>(1);
+  const [expandedPinoutKey, setExpandedPinoutKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
+      setExpandedPinoutKey(null);
       if (editingTemplate) {
         setProductName(editingTemplate.productName || '');
         setModelNumber(editingTemplate.model || editingTemplate.modelNumber || '');
@@ -509,87 +515,123 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
               </div>
             </div>
 
-            <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
-              {inputs.map((port, idx) => (
-                <div
-                  key={port.id}
-                  className="flex items-center gap-1.5 p-1.5 bg-surface rounded-lg border border-border text-[11px]"
-                >
-                  <Input
-                    type="text"
-                    value={port.name}
-                    onChange={(e) => {
-                      const updated = [...inputs];
-                      updated[idx] = { ...updated[idx], name: e.target.value };
-                      setInputs(updated);
-                    }}
-                    className="w-24 h-7 px-2 font-mono text-[10.5px]"
-                  />
+            <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+              {inputs.map((port, idx) => {
+                const pinKey = `in:${port.id}`;
+                const isEuro = isEuroblockPort(port);
+                const isPinOpen = expandedPinoutKey === pinKey;
+                return (
+                  <div
+                    key={port.id}
+                    className="p-1.5 bg-surface rounded-lg border border-border text-[11px] space-y-2"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        type="text"
+                        value={port.name}
+                        onChange={(e) => {
+                          const updated = [...inputs];
+                          updated[idx] = { ...updated[idx], name: e.target.value };
+                          setInputs(updated);
+                        }}
+                        className="w-24 h-7 px-2 font-mono text-[10.5px]"
+                      />
 
-                  <div className="w-24 shrink-0">
-                    <AppSelect
-                      ariaLabel={`Input ${idx + 1} connector`}
-                      value={port.connectorType}
-                      onChange={(val) => {
-                        const updated = [...inputs];
-                        updated[idx] = { ...updated[idx], connectorType: val as ConnectorType };
-                        setInputs(updated);
-                      }}
-                      options={CONNECTOR_OPTIONS}
-                      size="xs"
-                    />
-                  </div>
+                      <div className="w-24 shrink-0">
+                        <AppSelect
+                          ariaLabel={`Input ${idx + 1} connector`}
+                          value={port.connectorType}
+                          onChange={(val) => {
+                            const updated = [...inputs];
+                            updated[idx] = { ...updated[idx], connectorType: val as ConnectorType };
+                            setInputs(updated);
+                          }}
+                          options={CONNECTOR_OPTIONS}
+                          size="xs"
+                        />
+                      </div>
 
-                  <div className="flex-1 min-w-0">
-                    <AppSelect
-                      ariaLabel={`Input ${idx + 1} signal category`}
-                      value={port.signalCategory}
-                      onChange={(val) => {
-                        const updated = [...inputs];
-                        updated[idx] = { ...updated[idx], signalCategory: val as SignalCategory };
-                        setInputs(updated);
-                      }}
-                      options={SIGNAL_CATEGORY_OPTIONS}
-                      size="xs"
-                    />
-                  </div>
+                      <div className="flex-1 min-w-0">
+                        <AppSelect
+                          ariaLabel={`Input ${idx + 1} signal category`}
+                          value={port.signalCategory}
+                          onChange={(val) => {
+                            const updated = [...inputs];
+                            updated[idx] = { ...updated[idx], signalCategory: val as SignalCategory };
+                            setInputs(updated);
+                          }}
+                          options={SIGNAL_CATEGORY_OPTIONS}
+                          size="xs"
+                        />
+                      </div>
 
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant="ghost"
-                      isDisabled={idx === 0}
-                      onPress={() => movePort('input', idx, -1)}
-                      aria-label="Move input port up"
-                      className="h-6 w-6 min-w-6 text-muted hover:text-sky-400"
-                    >
-                      <ArrowUp className="w-3 h-3" />
-                    </Button>
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant="ghost"
-                      isDisabled={idx === inputs.length - 1}
-                      onPress={() => movePort('input', idx, 1)}
-                      aria-label="Move input port down"
-                      className="h-6 w-6 min-w-6 text-muted hover:text-sky-400"
-                    >
-                      <ArrowDown className="w-3 h-3" />
-                    </Button>
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant="ghost"
-                      onPress={() => setInputs(inputs.filter((_, i) => i !== idx))}
-                      aria-label="Remove input port"
-                      className="h-6 w-6 min-w-6 text-muted hover:text-rose-400"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </Button>
+                      {isEuro && (
+                        <button
+                          type="button"
+                          aria-label={`Configure ${port.name} pinout`}
+                          onClick={() => setExpandedPinoutKey(isPinOpen ? null : pinKey)}
+                          className={`h-7 px-1.5 rounded border font-mono text-[10px] font-semibold flex items-center gap-1 shrink-0 transition-colors cursor-pointer ${
+                            isPinOpen
+                              ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                              : 'bg-background border-border text-muted hover:text-sky-300 hover:border-sky-400/60'
+                          }`}
+                          title="Customize CS-X pin labels & wire colors"
+                        >
+                          <SlidersHorizontal className="w-2.5 h-2.5" />
+                          <span>{getShortConnectorTag(port)}</span>
+                        </button>
+                      )}
+
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <Button
+                          isIconOnly
+                          size="sm"
+                          variant="ghost"
+                          isDisabled={idx === 0}
+                          onPress={() => movePort('input', idx, -1)}
+                          aria-label="Move input port up"
+                          className="h-6 w-6 min-w-6 text-muted hover:text-sky-400"
+                        >
+                          <ArrowUp className="w-3 h-3" />
+                        </Button>
+                        <Button
+                          isIconOnly
+                          size="sm"
+                          variant="ghost"
+                          isDisabled={idx === inputs.length - 1}
+                          onPress={() => movePort('input', idx, 1)}
+                          aria-label="Move input port down"
+                          className="h-6 w-6 min-w-6 text-muted hover:text-sky-400"
+                        >
+                          <ArrowDown className="w-3 h-3" />
+                        </Button>
+                        <Button
+                          isIconOnly
+                          size="sm"
+                          variant="ghost"
+                          onPress={() => setInputs(inputs.filter((_, i) => i !== idx))}
+                          aria-label="Remove input port"
+                          className="h-6 w-6 min-w-6 text-muted hover:text-rose-400"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    {isEuro && isPinOpen && (
+                      <EuroblockPinoutEditor
+                        compact
+                        port={port}
+                        onChange={(updatedPort) => {
+                          const updated = [...inputs];
+                          updated[idx] = updatedPort;
+                          setInputs(updated);
+                        }}
+                      />
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </Card>
 
@@ -620,87 +662,123 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
               </div>
             </div>
 
-            <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
-              {outputs.map((port, idx) => (
-                <div
-                  key={port.id}
-                  className="flex items-center gap-1.5 p-1.5 bg-surface rounded-lg border border-border text-[11px]"
-                >
-                  <Input
-                    type="text"
-                    value={port.name}
-                    onChange={(e) => {
-                      const updated = [...outputs];
-                      updated[idx] = { ...updated[idx], name: e.target.value };
-                      setOutputs(updated);
-                    }}
-                    className="w-24 h-7 px-2 font-mono text-[10.5px]"
-                  />
+            <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+              {outputs.map((port, idx) => {
+                const pinKey = `out:${port.id}`;
+                const isEuro = isEuroblockPort(port);
+                const isPinOpen = expandedPinoutKey === pinKey;
+                return (
+                  <div
+                    key={port.id}
+                    className="p-1.5 bg-surface rounded-lg border border-border text-[11px] space-y-2"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        type="text"
+                        value={port.name}
+                        onChange={(e) => {
+                          const updated = [...outputs];
+                          updated[idx] = { ...updated[idx], name: e.target.value };
+                          setOutputs(updated);
+                        }}
+                        className="w-24 h-7 px-2 font-mono text-[10.5px]"
+                      />
 
-                  <div className="w-24 shrink-0">
-                    <AppSelect
-                      ariaLabel={`Output ${idx + 1} connector`}
-                      value={port.connectorType}
-                      onChange={(val) => {
-                        const updated = [...outputs];
-                        updated[idx] = { ...updated[idx], connectorType: val as ConnectorType };
-                        setOutputs(updated);
-                      }}
-                      options={CONNECTOR_OPTIONS}
-                      size="xs"
-                    />
-                  </div>
+                      <div className="w-24 shrink-0">
+                        <AppSelect
+                          ariaLabel={`Output ${idx + 1} connector`}
+                          value={port.connectorType}
+                          onChange={(val) => {
+                            const updated = [...outputs];
+                            updated[idx] = { ...updated[idx], connectorType: val as ConnectorType };
+                            setOutputs(updated);
+                          }}
+                          options={CONNECTOR_OPTIONS}
+                          size="xs"
+                        />
+                      </div>
 
-                  <div className="flex-1 min-w-0">
-                    <AppSelect
-                      ariaLabel={`Output ${idx + 1} signal category`}
-                      value={port.signalCategory}
-                      onChange={(val) => {
-                        const updated = [...outputs];
-                        updated[idx] = { ...updated[idx], signalCategory: val as SignalCategory };
-                        setOutputs(updated);
-                      }}
-                      options={SIGNAL_CATEGORY_OPTIONS}
-                      size="xs"
-                    />
-                  </div>
+                      <div className="flex-1 min-w-0">
+                        <AppSelect
+                          ariaLabel={`Output ${idx + 1} signal category`}
+                          value={port.signalCategory}
+                          onChange={(val) => {
+                            const updated = [...outputs];
+                            updated[idx] = { ...updated[idx], signalCategory: val as SignalCategory };
+                            setOutputs(updated);
+                          }}
+                          options={SIGNAL_CATEGORY_OPTIONS}
+                          size="xs"
+                        />
+                      </div>
 
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant="ghost"
-                      isDisabled={idx === 0}
-                      onPress={() => movePort('output', idx, -1)}
-                      aria-label="Move output port up"
-                      className="h-6 w-6 min-w-6 text-muted hover:text-sky-400"
-                    >
-                      <ArrowUp className="w-3 h-3" />
-                    </Button>
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant="ghost"
-                      isDisabled={idx === outputs.length - 1}
-                      onPress={() => movePort('output', idx, 1)}
-                      aria-label="Move output port down"
-                      className="h-6 w-6 min-w-6 text-muted hover:text-sky-400"
-                    >
-                      <ArrowDown className="w-3 h-3" />
-                    </Button>
-                    <Button
-                      isIconOnly
-                      size="sm"
-                      variant="ghost"
-                      onPress={() => setOutputs(outputs.filter((_, i) => i !== idx))}
-                      aria-label="Remove output port"
-                      className="h-6 w-6 min-w-6 text-muted hover:text-rose-400"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </Button>
+                      {isEuro && (
+                        <button
+                          type="button"
+                          aria-label={`Configure ${port.name} pinout`}
+                          onClick={() => setExpandedPinoutKey(isPinOpen ? null : pinKey)}
+                          className={`h-7 px-1.5 rounded border font-mono text-[10px] font-semibold flex items-center gap-1 shrink-0 transition-colors cursor-pointer ${
+                            isPinOpen
+                              ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                              : 'bg-background border-border text-muted hover:text-sky-300 hover:border-sky-400/60'
+                          }`}
+                          title="Customize CS-X pin labels & wire colors"
+                        >
+                          <SlidersHorizontal className="w-2.5 h-2.5" />
+                          <span>{getShortConnectorTag(port)}</span>
+                        </button>
+                      )}
+
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <Button
+                          isIconOnly
+                          size="sm"
+                          variant="ghost"
+                          isDisabled={idx === 0}
+                          onPress={() => movePort('output', idx, -1)}
+                          aria-label="Move output port up"
+                          className="h-6 w-6 min-w-6 text-muted hover:text-sky-400"
+                        >
+                          <ArrowUp className="w-3 h-3" />
+                        </Button>
+                        <Button
+                          isIconOnly
+                          size="sm"
+                          variant="ghost"
+                          isDisabled={idx === outputs.length - 1}
+                          onPress={() => movePort('output', idx, 1)}
+                          aria-label="Move output port down"
+                          className="h-6 w-6 min-w-6 text-muted hover:text-sky-400"
+                        >
+                          <ArrowDown className="w-3 h-3" />
+                        </Button>
+                        <Button
+                          isIconOnly
+                          size="sm"
+                          variant="ghost"
+                          onPress={() => setOutputs(outputs.filter((_, i) => i !== idx))}
+                          aria-label="Remove output port"
+                          className="h-6 w-6 min-w-6 text-muted hover:text-rose-400"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    {isEuro && isPinOpen && (
+                      <EuroblockPinoutEditor
+                        compact
+                        port={port}
+                        onChange={(updatedPort) => {
+                          const updated = [...outputs];
+                          updated[idx] = updatedPort;
+                          setOutputs(updated);
+                        }}
+                      />
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </Card>
         </div>

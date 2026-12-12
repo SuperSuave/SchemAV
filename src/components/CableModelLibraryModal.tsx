@@ -122,16 +122,16 @@ export const CableModelLibraryModal: React.FC<CableModelLibraryModalProps> = ({
       isCustom: true,
     };
 
-    const updated = saveCustomCableModel(created);
-    setModels(updated);
+    saveCustomCableModel(created);
+    setModels(getAllCableModels());
     setIsAddingCustom(false);
     onSelectModel(created);
     onClose();
   };
 
   const handleDeleteCustom = (id: string) => {
-    const updated = deleteCustomCableModel(id);
-    setModels(updated);
+    deleteCustomCableModel(id);
+    setModels(getAllCableModels());
   };
 
   return (

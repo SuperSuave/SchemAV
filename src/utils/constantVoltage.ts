@@ -55,8 +55,16 @@ export function getAmpChannelRatedWatts(dev: PlacedDevice, port: PortDefinition)
     return dev.amplifierChannelWatts;
   }
 
-  // Model-based heuristic inference
-  const lowerModel = (dev.model + ' ' + (dev.productName || '') + ' ' + (dev.modelNumber || '')).toLowerCase();
+  // Check explicit wattage stated in port name or description (e.g. "SPK 70V OUT (70W)")
+  const portText = `${port.name} ${port.description || ''}`;
+  const portWattMatch = portText.match(/(\d+)\s*w\b/i);
+  if (portWattMatch) {
+    const parsed = parseInt(portWattMatch[1], 10);
+    if (parsed > 0) return parsed;
+  }
+
+  // Model & notes heuristic inference
+  const lowerModel = `${dev.model} ${dev.productName || ''} ${dev.modelNumber || ''} ${dev.notes || ''}`.toLowerCase();
   if (lowerModel.includes('4x600') || lowerModel.includes('600w') || lowerModel.includes('600-70v')) {
     return 600;
   }
@@ -72,7 +80,7 @@ export function getAmpChannelRatedWatts(dev: PlacedDevice, port: PortDefinition)
   if (lowerModel.includes('120w') || lowerModel.includes('120-70v')) {
     return 120;
   }
-  if (lowerModel.includes('70w') || lowerModel.includes('medialink')) {
+  if (lowerModel.includes('70w') || lowerModel.includes('ma 70') || lowerModel.includes('medialink')) {
     return 70;
   }
   if (lowerModel.includes('60w')) {

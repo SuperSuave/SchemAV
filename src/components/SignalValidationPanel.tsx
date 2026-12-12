@@ -18,6 +18,7 @@ interface SignalValidationPanelProps {
   issues: ValidationIssue[];
   totalCablesCount: number;
   onSelectCable: (cableId: string) => void;
+  onSelectDevice?: (deviceId: string) => void;
   onOpenSmartTap?: () => void;
   onAutoOptimizeZone?: (zoneId: string) => void;
 }
@@ -28,6 +29,7 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
   issues,
   totalCablesCount,
   onSelectCable,
+  onSelectDevice,
   onOpenSmartTap,
   onAutoOptimizeZone,
 }) => {
@@ -122,9 +124,11 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
                     <Alert.Title className="text-xs font-semibold">
                       {issue.title}
                     </Alert.Title>
-                    <Chip size="sm" variant="soft" className="font-mono text-[10px] h-5 px-1.5">
-                      {issue.fromPortName} → {issue.toPortName}
-                    </Chip>
+                    {(issue.fromPortName || issue.toPortName) && (
+                      <Chip size="sm" variant="soft" className="font-mono text-[10px] h-5 px-1.5">
+                        {issue.fromPortName} → {issue.toPortName}
+                      </Chip>
+                    )}
                   </div>
 
                   <Alert.Description className="text-[11px] text-foreground/85 leading-relaxed block">
@@ -164,15 +168,27 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
                       <span>Smart Taps</span>
                     </Button>
                   )}
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onPress={() => onSelectCable(issue.cableId)}
-                    className="h-7 px-2.5 text-[11px] font-medium rounded-md border border-border gap-1 whitespace-nowrap"
-                  >
-                    <Target className="w-3 h-3 text-sky-400" />
-                    <span>Locate Wire</span>
-                  </Button>
+                  {issue.cableId ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => onSelectCable(issue.cableId)}
+                      className="h-7 px-2.5 text-[11px] font-medium rounded-md border border-border gap-1 whitespace-nowrap"
+                    >
+                      <Target className="w-3 h-3 text-sky-400" />
+                      <span>Locate Wire</span>
+                    </Button>
+                  ) : issue.fromDeviceId && onSelectDevice ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => onSelectDevice(issue.fromDeviceId)}
+                      className="h-7 px-2.5 text-[11px] font-medium rounded-md border border-border gap-1 whitespace-nowrap"
+                    >
+                      <Target className="w-3 h-3 text-sky-400" />
+                      <span>Locate Device</span>
+                    </Button>
+                  ) : null}
                 </div>
               </Alert>
             );

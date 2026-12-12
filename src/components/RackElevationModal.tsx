@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { CanvasSheet, PlacedDevice, RackAccessory, RackAccessoryType } from '../types/cad';
 import {
   Server,
@@ -112,30 +112,116 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     return sheets.flatMap((s) => s.devices);
   }, [sheets]);
 
-  const [devicePlacements, setDevicePlacements] = useState<Record<string, number>>(() => {
-    const initial: Record<string, number> = {};
-    let cursor = 1;
+  // Two-pass collision-free placement helper for rackmount devices
+  const computePlacementsFromDevices = (
+    devices: PlacedDevice[],
+    maxHeight: number,
+    accList: RackAccessory[],
+    existingPlacements?: Record<string, number>,
+    onlyAddIds?: Set<string>
+  ): Record<string, number> => {
+    const placements: Record<string, number> = {};
+    const occupied = new Set<number>();
 
-    allDevices.forEach((dev) => {
+    const markOccupied = (uStart: number, uHeight: number) => {
+      for (let u = uStart; u < uStart + uHeight; u++) {
+        occupied.add(u);
+      }
+    };
+
+    // Reserve accessory slots so auto-placed devices avoid colliding with them
+    accList.forEach((acc) => markOccupied(acc.uStart, acc.rackUnits));
+
+    // Preserve existing placements for devices still present
+    if (existingPlacements) {
+      devices.forEach((dev) => {
+        const prevU = existingPlacements[dev.id];
+        const ru = dev.rackUnits || (dev.location?.includes('Rack') ? 1 : 0);
+        if (prevU && ru > 0) {
+          placements[dev.id] = Math.min(maxHeight - ru + 1, Math.max(1, prevU));
+          markOccupied(placements[dev.id], ru);
+        }
+      });
+    }
+
+    const unplaced: Array<{ dev: PlacedDevice; ru: number }> = [];
+
+    // Pass 1: Explicit rackUnitPosition or U## in location
+    devices.forEach((dev) => {
+      if (placements[dev.id] !== undefined) return;
+      if (onlyAddIds && !onlyAddIds.has(dev.id)) return;
       const ru = dev.rackUnits || (dev.location?.includes('Rack') ? 1 : 0);
-      if (ru > 0) {
-        if (dev.rackUnitPosition && dev.rackUnitPosition > 0) {
-          initial[dev.id] = dev.rackUnitPosition;
+      if (ru <= 0) return;
+
+      if (dev.rackUnitPosition && dev.rackUnitPosition > 0) {
+        const u = Math.min(maxHeight - ru + 1, Math.max(1, dev.rackUnitPosition));
+        placements[dev.id] = u;
+        markOccupied(u, ru);
+      } else {
+        const match = dev.location?.match(/\bU(\d{1,2})\b/i);
+        if (match) {
+          const u = Math.min(maxHeight - ru + 1, Math.max(1, parseInt(match[1], 10)));
+          placements[dev.id] = u;
+          markOccupied(u, ru);
         } else {
-          // Check if location has e.g. "U12"
-          const match = dev.location?.match(/U(\d{1,2})/i);
-          if (match) {
-            initial[dev.id] = parseInt(match[1], 10);
-          } else {
-            initial[dev.id] = cursor;
-            cursor += ru;
-          }
+          unplaced.push({ dev, ru });
         }
       }
     });
 
-    return initial;
-  });
+    // Pass 2: Place remaining rackmount devices into the first free non-overlapping contiguous range
+    unplaced.forEach(({ dev, ru }) => {
+      let assigned: number | null = null;
+      for (let u = 1; u <= maxHeight - ru + 1; u++) {
+        let free = true;
+        for (let check = u; check < u + ru; check++) {
+          if (occupied.has(check)) {
+            free = false;
+            break;
+          }
+        }
+        if (free) {
+          assigned = u;
+          break;
+        }
+      }
+      if (assigned !== null) {
+        placements[dev.id] = assigned;
+        markOccupied(assigned, ru);
+      }
+    });
+
+    return placements;
+  };
+
+  const [devicePlacements, setDevicePlacements] = useState<Record<string, number>>(() =>
+    computePlacementsFromDevices(allDevices, rackHeight, accessories)
+  );
+
+  // Keep rack placements synced when devices are added/removed or templates switch
+  const knownDeviceIdsRef = useRef<Set<string>>(new Set(allDevices.map((d) => d.id)));
+  useEffect(() => {
+    const currentIds = new Set(allDevices.map((d) => d.id));
+    const addedIds = new Set<string>();
+    currentIds.forEach((id) => {
+      if (!knownDeviceIdsRef.current.has(id)) {
+        addedIds.add(id);
+      }
+    });
+    let removedAny = false;
+    knownDeviceIdsRef.current.forEach((id) => {
+      if (!currentIds.has(id)) {
+        removedAny = true;
+      }
+    });
+
+    if (addedIds.size > 0 || removedAny) {
+      setDevicePlacements((prev) =>
+        computePlacementsFromDevices(allDevices, rackHeight, accessories, prev, addedIds)
+      );
+      knownDeviceIdsRef.current = currentIds;
+    }
+  }, [allDevices, rackHeight, accessories]);
 
   // Sync back to devices when placements change
   const saveDevicePlacement = (deviceId: string, newUStart: number | null) => {
@@ -380,15 +466,23 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     }
   };
 
-  // Add accessory
-  const handleAddAccessory = (type: RackAccessoryType, ru: number, label: string) => {
-    const freeU = findNextFreeSlot(ru);
+  // Add accessory (supports inserting at a specific U slot when clicked on a row)
+  const handleAddAccessory = (
+    type: RackAccessoryType,
+    ru: number,
+    label: string,
+    targetU?: number
+  ) => {
+    const chosenU =
+      targetU !== undefined
+        ? Math.min(rackHeight - ru + 1, Math.max(1, targetU))
+        : findNextFreeSlot(ru);
     const newAcc: RackAccessory = {
       id: `acc-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
       name: label,
       type,
       rackUnits: ru,
-      uStart: freeU,
+      uStart: chosenU,
       notes:
         type === 'blank-vented'
           ? 'Thermal airflow vent'
@@ -464,6 +558,21 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
 
     setDevicePlacements(newPlacements);
 
+    // Persist auto-arranged rack positions back to project devices
+    sortedDevices.forEach((dev) => {
+      const assignedU = newPlacements[dev.id];
+      const updated: PlacedDevice = {
+        ...dev,
+        rackUnitPosition: assignedU ?? undefined,
+        location: assignedU
+          ? `AV Rack 01 / U${String(assignedU).padStart(2, '0')}`
+          : 'Unassigned',
+      };
+      if (onUpdateDeviceAcrossSheets) {
+        onUpdateDeviceAcrossSheets(updated);
+      }
+    });
+
     // Reposition any existing accessories in upper slots
     let accCursor = Math.min(rackHeight, currentU);
     setAccessories((prev) =>
@@ -475,11 +584,25 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     );
   };
 
-  // Clear all placements back to staging
+  // Clear all placements back to staging and persist to project devices
   const handleClearRack = () => {
+    const previouslyPlacedIds = Object.keys(devicePlacements);
     setDevicePlacements({});
     setAccessories([]);
     setSelectedItemId(null);
+
+    if (onUpdateDeviceAcrossSheets) {
+      previouslyPlacedIds.forEach((devId) => {
+        const dev = allDevices.find((d) => d.id === devId);
+        if (dev) {
+          onUpdateDeviceAcrossSheets({
+            ...dev,
+            rackUnitPosition: undefined,
+            location: 'Unassigned',
+          });
+        }
+      });
+    }
   };
 
   const headerExtra = (
@@ -711,7 +834,7 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                       <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                         <button
                           type="button"
-                          onClick={() => handleAddAccessory('blank-solid', 1, '1U Solid Blank Panel')}
+                          onClick={() => handleAddAccessory('blank-solid', 1, '1U Solid Blank Panel', u)}
                           className="px-1 py-0.2 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[8.5px]"
                           title={`Insert 1U Blank Panel at U${u}`}
                         >
@@ -727,7 +850,10 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                   const bottomPx = (item.uStart - 1) * uRowHeight;
                   const heightPx = item.uHeight * uRowHeight;
                   const isSelected = selectedItemId === item.id;
-                  const hasConflict = conflictingSlots.has(item.uStart);
+                  const hasConflict = Array.from(
+                    { length: item.uHeight },
+                    (_, idx) => item.uStart + idx
+                  ).some((u) => conflictingSlots.has(u));
 
                   // Category styling
                   const isDevice = item.kind === 'device';

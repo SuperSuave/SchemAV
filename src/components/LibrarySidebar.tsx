@@ -12,6 +12,12 @@ import {
   Layers,
   Info,
   Edit2,
+  Users,
+  Type,
+  Compass,
+  FileSymlink,
+  Shapes,
+  PanelLeftClose,
 } from 'lucide-react';
 import {
   Button,
@@ -20,27 +26,42 @@ import {
   SearchField,
   Tabs,
 } from '@heroui/react';
-import { DeviceTemplate } from '../types/cad';
+import { CableSymbolCategory, DeviceTemplate } from '../types/cad';
+import { SYMBOL_PRESETS, SymbolPreset } from '../utils/cableSymbols';
+import { SymbolPreviewIcon } from './CableSymbolSvg';
 import { AppSelect } from './ui/HeroHelpers';
 
 interface LibrarySidebarProps {
   templates: DeviceTemplate[];
   customTemplates: DeviceTemplate[];
   onAddDeviceToCanvas: (template: DeviceTemplate) => void;
+  onAddSymbolToCanvas?: (preset: SymbolPreset) => void;
+  onSelectSymbolPresetForTool?: (preset: SymbolPreset) => void;
+  activeSymbolPresetId?: string;
+  hasSelectedCable?: boolean;
   onOpenCustomDeviceModal: () => void;
   onEditTemplate?: (template: DeviceTemplate) => void;
+  onCollapse?: () => void;
 }
 
 const CATEGORIES: { id: string; label: string; shortLabel: string; icon: React.ReactNode }[] = [
   { id: 'all', label: 'All Gear', shortLabel: 'All', icon: <Layers className="w-3.5 h-3.5" /> },
   { id: 'video-source', label: 'Video & Cameras', shortLabel: 'Video', icon: <Video className="w-3.5 h-3.5 text-amber-400" /> },
   { id: 'video-switch', label: 'Switchers & Matrix', shortLabel: 'Switchers', icon: <Tv className="w-3.5 h-3.5 text-amber-400" /> },
+  { id: 'conferencing', label: 'Conferencing & UC', shortLabel: 'Conferencing', icon: <Users className="w-3.5 h-3.5 text-cyan-400" /> },
   { id: 'dsp', label: 'DSP & Audio', shortLabel: 'Audio/DSP', icon: <Mic className="w-3.5 h-3.5 text-pink-400" /> },
   { id: 'amplifier', label: 'Amps & Speakers', shortLabel: 'Amps/Spk', icon: <Volume2 className="w-3.5 h-3.5 text-orange-400" /> },
   { id: 'display', label: 'Displays & Projectors', shortLabel: 'Displays', icon: <MonitorPlay className="w-3.5 h-3.5 text-yellow-400" /> },
   { id: 'network', label: 'Network & PoE', shortLabel: 'Network', icon: <Network className="w-3.5 h-3.5 text-blue-400" /> },
   { id: 'control', label: 'Control Automation', shortLabel: 'Control', icon: <Cpu className="w-3.5 h-3.5 text-emerald-400" /> },
   { id: 'power', label: 'Power & AC', shortLabel: 'Power', icon: <Zap className="w-3.5 h-3.5 text-slate-400" /> },
+];
+
+const SYMBOL_CATEGORIES: { id: 'all' | CableSymbolCategory; label: string; shortLabel: string }[] = [
+  { id: 'all', label: 'All Symbols', shortLabel: 'All' },
+  { id: 'textbox', label: 'Text Boxes', shortLabel: 'Text Box' },
+  { id: 'avixa', label: 'AVIXA Symbols', shortLabel: 'AVIXA' },
+  { id: 'page-ref', label: 'Page References', shortLabel: 'Page Ref' },
 ];
 
 const GROUP_OPTIONS = [
@@ -53,12 +74,18 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
   templates,
   customTemplates,
   onAddDeviceToCanvas,
+  onAddSymbolToCanvas,
+  onSelectSymbolPresetForTool,
+  activeSymbolPresetId,
+  hasSelectedCable = false,
   onOpenCustomDeviceModal,
   onEditTemplate,
+  onCollapse,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<string>('all');
-  const [activeTab, setActiveTab] = useState<'standard' | 'custom'>('standard');
+  const [activeSymbolCategory, setActiveSymbolCategory] = useState<'all' | CableSymbolCategory>('all');
+  const [activeTab, setActiveTab] = useState<'standard' | 'custom' | 'symbols'>('standard');
   const [groupBy, setGroupBy] = useState<'none' | 'manufacturer' | 'category'>('none');
 
   const sourceList = activeTab === 'standard' ? templates : customTemplates;
@@ -84,6 +111,21 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
 
     return matchesCategory && matchesSearch;
   });
+
+  const filteredSymbols = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    return SYMBOL_PRESETS.filter((preset) => {
+      const matchesCat = activeSymbolCategory === 'all' || preset.category === activeSymbolCategory;
+      const matchesQuery =
+        !q ||
+        preset.name.toLowerCase().includes(q) ||
+        preset.shortName.toLowerCase().includes(q) ||
+        preset.standardCode.toLowerCase().includes(q) ||
+        preset.description.toLowerCase().includes(q) ||
+        preset.defaultText.toLowerCase().includes(q);
+      return matchesCat && matchesQuery;
+    });
+  }, [searchQuery, activeSymbolCategory]);
 
   const groupedTemplates = useMemo(() => {
     if (groupBy === 'none') {
@@ -111,44 +153,65 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
     <aside className="w-72 bg-surface border-r border-border flex flex-col h-full shrink-0 select-none text-foreground z-10">
       {/* Header & Tabs */}
       <div className="p-3 border-b border-border space-y-2.5">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-            Equipment Library
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted truncate">
+            {activeTab === 'symbols' ? 'CAD Symbols Library' : 'Equipment Library'}
           </span>
-          <Button
-            size="sm"
-            variant="primary"
-            onPress={onOpenCustomDeviceModal}
-            aria-label="Create Custom AV Component"
-            className="h-7 px-2.5 text-[11px] font-medium rounded-md gap-1"
-          >
-            <Plus className="w-3 h-3" />
-            <span>Custom</span>
-          </Button>
+          <div className="flex items-center gap-1 shrink-0">
+            <Button
+              size="sm"
+              variant="primary"
+              onPress={onOpenCustomDeviceModal}
+              aria-label="Create Custom AV Component"
+              className="h-7 px-2.5 text-[11px] font-medium rounded-md gap-1"
+            >
+              <Plus className="w-3 h-3" />
+              <span>Custom</span>
+            </Button>
+            {onCollapse && (
+              <Button
+                isIconOnly
+                size="sm"
+                variant="ghost"
+                onPress={onCollapse}
+                aria-label="Collapse Equipment Library"
+                className="h-7 w-7 min-w-7 rounded-md text-muted hover:text-foreground"
+              >
+                <PanelLeftClose className="w-3.5 h-3.5" />
+              </Button>
+            )}
+          </div>
         </div>
 
-        {/* HeroUI Tabs: Built-in Gear vs Custom Library */}
+        {/* HeroUI Tabs: Built-in Gear, Custom Library, & Cable Symbols */}
         <Tabs
           selectedKey={activeTab}
-          onSelectionChange={(key) => setActiveTab(String(key) as 'standard' | 'custom')}
+          onSelectionChange={(key) => setActiveTab(String(key) as 'standard' | 'custom' | 'symbols')}
           variant="primary"
           className="w-full"
         >
           <Tabs.ListContainer>
             <Tabs.List
               aria-label="Library Source"
-              className="w-full grid grid-cols-2 bg-background p-0.5 rounded-lg border border-border"
+              className="w-full grid grid-cols-3 bg-background p-0.5 rounded-lg border border-border"
             >
               <Tabs.Tab
                 id="standard"
-                className="text-[11px] font-medium py-1 px-2 rounded-md text-muted data-[selected=true]:text-sky-300"
+                className="text-[11px] font-medium py-1 px-1.5 rounded-md text-muted data-[selected=true]:text-sky-300 whitespace-nowrap"
               >
-                Built-in ({templates.length})
+                Gear ({templates.length})
+                <Tabs.Indicator className="bg-surface-tertiary rounded-md" />
+              </Tabs.Tab>
+              <Tabs.Tab
+                id="symbols"
+                className="text-[11px] font-medium py-1 px-1.5 rounded-md text-muted data-[selected=true]:text-sky-300 whitespace-nowrap"
+              >
+                Symbols ({SYMBOL_PRESETS.length})
                 <Tabs.Indicator className="bg-surface-tertiary rounded-md" />
               </Tabs.Tab>
               <Tabs.Tab
                 id="custom"
-                className="text-[11px] font-medium py-1 px-2 rounded-md text-muted data-[selected=true]:text-sky-300"
+                className="text-[11px] font-medium py-1 px-1.5 rounded-md text-muted data-[selected=true]:text-sky-300 whitespace-nowrap"
               >
                 Custom ({customTemplates.length})
                 <Tabs.Indicator className="bg-surface-tertiary rounded-md" />
@@ -160,7 +223,7 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
         {/* HeroUI SearchField & Group By Select */}
         <div className="flex items-center gap-1.5">
           <SearchField
-            aria-label="Search equipment library"
+            aria-label={activeTab === 'symbols' ? 'Search CAD symbols' : 'Search equipment library'}
             value={searchQuery}
             onChange={setSearchQuery}
             fullWidth
@@ -169,51 +232,166 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
             <SearchField.Group className="h-7 bg-field-background border border-field-border rounded-md px-2 gap-1.5">
               <SearchField.SearchIcon className="w-3.5 h-3.5 text-muted shrink-0" />
               <SearchField.Input
-                placeholder="Search model, ports..."
+                placeholder={activeTab === 'symbols' ? 'Search AVIXA, page ref, text...' : 'Search model, ports...'}
                 className="text-xs bg-transparent text-foreground placeholder:text-field-placeholder"
               />
               <SearchField.ClearButton className="w-4 h-4" />
             </SearchField.Group>
           </SearchField>
 
-          <div className="w-[108px] shrink-0">
-            <AppSelect
-              ariaLabel="Group catalog listings"
-              value={groupBy}
-              onChange={(val) => setGroupBy(val as 'none' | 'manufacturer' | 'category')}
-              options={GROUP_OPTIONS}
-              size="xs"
-            />
-          </div>
+          {activeTab !== 'symbols' && (
+            <div className="w-[108px] shrink-0">
+              <AppSelect
+                ariaLabel="Group catalog listings"
+                value={groupBy}
+                onChange={(val) => setGroupBy(val as 'none' | 'manufacturer' | 'category')}
+                options={GROUP_OPTIONS}
+                size="xs"
+              />
+            </div>
+          )}
         </div>
       </div>
 
       {/* Category Filter Bar */}
-      <div className="px-2.5 py-2 border-b border-border/70 flex flex-wrap gap-1 text-[11px] shrink-0">
-        {CATEGORIES.map((cat) => {
-          const isActive = activeCategory === cat.id;
-          return (
-            <Button
-              key={cat.id}
-              size="sm"
-              variant={isActive ? 'secondary' : 'ghost'}
-              onPress={() => setActiveCategory(cat.id)}
-              aria-label={cat.label}
-              className={`h-6 px-2 text-[10px] rounded-md whitespace-nowrap ${
-                isActive
-                  ? 'bg-accent/20 text-sky-300 border border-accent/35 font-medium'
-                  : 'text-muted hover:text-foreground'
-              }`}
-            >
-              {cat.shortLabel}
-            </Button>
-          );
-        })}
-      </div>
+      {activeTab === 'symbols' ? (
+        <div className="px-2.5 py-2 border-b border-border/70 flex flex-wrap gap-1 text-[11px] shrink-0">
+          {SYMBOL_CATEGORIES.map((cat) => {
+            const isActive = activeSymbolCategory === cat.id;
+            return (
+              <Button
+                key={cat.id}
+                size="sm"
+                variant={isActive ? 'secondary' : 'ghost'}
+                onPress={() => setActiveSymbolCategory(cat.id)}
+                aria-label={cat.label}
+                className={`h-6 px-2 text-[10px] rounded-md whitespace-nowrap ${
+                  isActive
+                    ? 'bg-accent/20 text-sky-300 border border-accent/35 font-medium'
+                    : 'text-muted hover:text-foreground'
+                }`}
+              >
+                {cat.shortLabel}
+              </Button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="px-2.5 py-2 border-b border-border/70 flex flex-wrap gap-1 text-[11px] shrink-0">
+          {CATEGORIES.map((cat) => {
+            const isActive = activeCategory === cat.id;
+            return (
+              <Button
+                key={cat.id}
+                size="sm"
+                variant={isActive ? 'secondary' : 'ghost'}
+                onPress={() => setActiveCategory(cat.id)}
+                aria-label={cat.label}
+                className={`h-6 px-2 text-[10px] rounded-md whitespace-nowrap ${
+                  isActive
+                    ? 'bg-accent/20 text-sky-300 border border-accent/35 font-medium'
+                    : 'text-muted hover:text-foreground'
+                }`}
+              >
+                {cat.shortLabel}
+              </Button>
+            );
+          })}
+        </div>
+      )}
 
-      {/* Device List */}
-      <div className="flex-1 overflow-y-auto p-2 space-y-3">
-        {filteredTemplates.length === 0 ? (
+      {/* Catalog List (Symbols OR Equipment) */}
+      <div className="flex-1 overflow-y-auto p-2 space-y-2.5">
+        {activeTab === 'symbols' ? (
+          filteredSymbols.length === 0 ? (
+            <Card variant="secondary" className="p-4 text-center border border-border/60">
+              <Card.Content className="text-xs text-muted">
+                No symbols match your search.
+              </Card.Content>
+            </Card>
+          ) : (
+            filteredSymbols.map((preset) => {
+              const isToolPreset = activeSymbolPresetId === preset.id;
+              const categoryColor =
+                preset.category === 'textbox'
+                  ? '#38bdf8'
+                  : preset.category === 'avixa'
+                  ? '#f59e0b'
+                  : '#22d3ee';
+              const categoryText =
+                preset.category === 'textbox'
+                  ? 'Text Box'
+                  : preset.category === 'avixa'
+                  ? 'AVIXA'
+                  : 'Page Ref';
+
+              return (
+                <Card
+                  key={preset.id}
+                  variant="secondary"
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('application/x-schemav-symbol', JSON.stringify(preset));
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  className={`bg-background/80 hover:bg-surface-secondary border rounded-lg p-2.5 transition-all group cursor-grab active:cursor-grabbing shadow-none gap-1.5 ${
+                    isToolPreset
+                      ? 'border-sky-400/70 ring-1 ring-sky-400/30'
+                      : 'border-border hover:border-accent/50'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5">
+                    <div className="bg-surface/90 border border-border/80 rounded-md p-1 flex items-center justify-center shrink-0">
+                      <SymbolPreviewIcon variant={preset.variant} color={categoryColor} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <h4 className="text-xs font-semibold text-foreground group-hover:text-sky-300 transition-colors truncate">
+                        {preset.name}
+                      </h4>
+                      <div className="flex items-center gap-1.5 text-[10px] text-muted mt-0.5 font-mono">
+                        <span>{categoryText}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-foreground/80">{preset.standardCode}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <p className="text-[10px] text-muted leading-snug line-clamp-2">
+                    {preset.description}
+                  </p>
+
+                  <div className="flex items-center justify-between gap-1.5 pt-1.5 border-t border-separator">
+                    <Button
+                      size="sm"
+                      variant={isToolPreset ? 'primary' : 'ghost'}
+                      onPress={() => onSelectSymbolPresetForTool?.(preset)}
+                      aria-label={`Stamp ${preset.name} onto cables`}
+                      className="h-6 px-2 text-[10px] font-medium rounded-md gap-1 text-muted hover:text-sky-300"
+                    >
+                      <Shapes className="w-2.5 h-2.5" />
+                      <span>{isToolPreset ? 'Active Tool' : 'Stamp'}</span>
+                    </Button>
+
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => onAddSymbolToCanvas?.(preset)}
+                      aria-label={
+                        hasSelectedCable
+                          ? `Attach ${preset.name} to selected cable`
+                          : `Place ${preset.name} on canvas`
+                      }
+                      className="h-6 px-2 text-[10px] font-medium rounded-md gap-1 group-hover:bg-accent group-hover:text-accent-foreground transition-colors"
+                    >
+                      <Plus className="w-2.5 h-2.5" />
+                      <span>{hasSelectedCable ? 'Attach' : 'Place'}</span>
+                    </Button>
+                  </div>
+                </Card>
+              );
+            })
+          )
+        ) : filteredTemplates.length === 0 ? (
           <Card variant="secondary" className="p-4 text-center border border-border/60">
             <Card.Content className="text-xs text-muted space-y-2">
               {activeTab === 'custom' ? (
@@ -332,7 +510,11 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
       {/* Footer Info */}
       <div className="p-2.5 border-t border-border bg-background/50 text-[11px] text-muted flex items-center gap-1.5 shrink-0">
         <Info className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-        <span>Drag gear onto canvas or click Place.</span>
+        <span>
+          {activeTab === 'symbols'
+            ? 'Drag symbols onto any cable to snap & attach, or click Attach/Stamp.'
+            : 'Drag gear onto canvas or click Place.'}
+        </span>
       </div>
     </aside>
   );

@@ -4,29 +4,43 @@ import {
   CableConnection,
   PortDefinition,
   AnnotationPin,
+  CanvasSymbol,
   ValidationIssue,
   DeviceTemplate,
   SignalCategory,
   CanvasSheet,
   ProjectMetadata,
+  EuroblockDisplayMode,
+  WorkspaceMode,
 } from '../types/cad';
+import {
+  CABLE_STATUS_META,
+  getCableCommissioningStatus,
+} from '../utils/commissioning';
 import { DeviceNode } from './DeviceNode';
 import { CrossSheetLinkModal } from './CrossSheetLinkModal';
+import { EuroblockPinoutEditor } from './EuroblockPinoutEditor';
+import { CableSymbolSvg } from './CableSymbolSvg';
+import { SymbolInspectorPanel } from './SymbolInspectorPanel';
 import { ToolMode } from './Toolbar';
 import {
+  SYMBOL_PRESETS,
+  SymbolPreset,
+  createSymbolFromPreset,
+  findNearestCableForPoint,
+  getPolylineSamplePoints,
+  getPresetByVariant,
+  projectPointOntoPolyline,
+  resolveSymbolWorldPosition,
+  supportsLeaderLine,
+} from '../utils/cableSymbols';
+import {
   generateSmartOrthogonalPath,
-  generateOrthogonalPath,
   generateCurvedPath,
   generateDirectPath,
   getCableBadgeWidth,
-  getCableStubLength,
-  extractVerticalSegments,
-  extractRoutedSegments,
-  countPathHops,
   buildPathWithJumpArcs,
-  CATEGORY_LANE_OFFSETS,
-  VerticalSegment,
-  RoutedSegment,
+  computeSheetCableRoutes,
   Point,
 } from '../utils/routing';
 import { validateCable, checkPortCompatibility, isPowerPort } from '../utils/validation';
@@ -36,6 +50,13 @@ import {
   calculateRequiredHorizontalGap,
   MIN_VERTICAL_DEVICE_GAP,
 } from '../utils/cadLayout';
+import {
+  buildWiredPortMap,
+  getCleanPortLabel,
+  getShortConnectorTag,
+  isEuroblockPort,
+  shouldExpandEuroblock,
+} from '../utils/euroblock';
 import {
   generateSmartCableTag,
   addConverterHopToTag,
@@ -63,6 +84,11 @@ import {
   Cable as CableIcon,
   Sparkles,
   FolderGit2,
+  SlidersHorizontal,
+  Type,
+  Compass,
+  FileSymlink,
+  Shapes,
 } from 'lucide-react';
 import {
   findConstantVoltageZones,
@@ -99,13 +125,25 @@ import {
   metersToFeet,
   feetToMeters,
 } from '../data/cableLibrary';
+import {
+  resolveWheelNavigation,
+  computeGridTileOffset,
+  shouldStartCanvasPan,
+  isPanSurfaceLocked,
+  hasExceededDragThreshold,
+} from '../utils/canvasNavigation';
 
 interface CanvasProps {
   devices: PlacedDevice[];
   cables: CableConnection[];
   annotations: AnnotationPin[];
+  symbols?: CanvasSymbol[];
   currentTool: ToolMode;
+  onSelectTool?: (tool: ToolMode) => void;
+  activeSymbolPreset?: SymbolPreset;
+  onChangeActiveSymbolPreset?: (preset: SymbolPreset) => void;
   routingStyle: 'orthogonal' | 'curved' | 'direct' | 'wireless';
+  euroblockMode?: EuroblockDisplayMode;
   activeColorStandard: Record<SignalCategory, string>;
   isSimulatingSignal: boolean;
   tracedDeviceIds: Set<string>;
@@ -117,13 +155,15 @@ interface CanvasProps {
   onUpdateDevices: (devices: PlacedDevice[]) => void;
   onUpdateCables: (cables: CableConnection[]) => void;
   onUpdateAnnotations: (annotations: AnnotationPin[]) => void;
+  onUpdateSymbols?: (symbols: CanvasSymbol[]) => void;
   onPanChange: (pan: { x: number; y: number }) => void;
   onZoomChange?: (zoom: number, pan?: { x: number; y: number }) => void;
-  onSelectElement: (type: 'device' | 'cable' | null, id: string | null, isMulti?: boolean) => void;
+  onSelectElement: (type: 'device' | 'cable' | 'symbol' | null, id: string | null, isMulti?: boolean) => void;
   selectedDeviceId: string | null;
   selectedDeviceIds?: Set<string>;
   onSelectMultipleDevices?: (ids: string[], isAppend?: boolean) => void;
   selectedCableId: string | null;
+  selectedSymbolId?: string | null;
   onAddDeviceFromTemplate: (template: DeviceTemplate, x: number, y: number) => void;
   sheets?: CanvasSheet[];
   currentSheetId?: string;
@@ -137,20 +177,27 @@ interface CanvasProps {
     sourcePortId: string,
     cableTag: string,
     cableType: string,
-    signalCategory: SignalCategory
+    signalCategory: SignalCategory,
+    isSourceOutput?: boolean
   ) => void;
   onOpenSmartTap?: () => void;
   metadata?: ProjectMetadata;
   onOpenProjectMetadata?: () => void;
   onOpenSheetManager?: () => void;
+  workspaceMode?: WorkspaceMode;
 }
 
 export const Canvas: React.FC<CanvasProps> = ({
   devices,
   cables,
   annotations,
+  symbols = [],
   currentTool,
+  onSelectTool,
+  activeSymbolPreset = SYMBOL_PRESETS[0],
+  onChangeActiveSymbolPreset,
   routingStyle,
+  euroblockMode = 'wired',
   activeColorStandard,
   isSimulatingSignal,
   tracedDeviceIds,
@@ -162,12 +209,14 @@ export const Canvas: React.FC<CanvasProps> = ({
   onUpdateDevices,
   onUpdateCables,
   onUpdateAnnotations,
+  onUpdateSymbols,
   onPanChange,
   onSelectElement,
   selectedDeviceId,
   selectedDeviceIds,
   onSelectMultipleDevices,
   selectedCableId,
+  selectedSymbolId = null,
   onAddDeviceFromTemplate,
   sheets = [],
   currentSheetId = '',
@@ -178,48 +227,264 @@ export const Canvas: React.FC<CanvasProps> = ({
   metadata,
   onOpenProjectMetadata,
   onOpenSheetManager,
+  workspaceMode = 'design',
 }) => {
+  const isCommissionMode = workspaceMode === 'commission';
   const containerRef = useRef<HTMLDivElement>(null);
+  const worldRef = useRef<HTMLDivElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
 
-  // Mouse wheel scrolling to zoom (centered at mouse cursor)
+  const getCommissionCableOverlay = (cable: CableConnection) => {
+    const status = getCableCommissioningStatus(cable);
+    const meta = CABLE_STATUS_META[status];
+    switch (status) {
+      case 'pulled':
+        return {
+          status,
+          stroke: meta.strokeColor,
+          dash: undefined as string | undefined,
+          label: 'PULLED',
+          fill: '#082f49',
+          text: '#bae6fd',
+        };
+      case 'terminated':
+        return {
+          status,
+          stroke: meta.strokeColor,
+          dash: undefined as string | undefined,
+          label: 'TERM',
+          fill: '#1e1b4b',
+          text: '#c7d2fe',
+        };
+      case 'tested':
+        return {
+          status,
+          stroke: meta.strokeColor,
+          dash: undefined as string | undefined,
+          label: 'TESTED',
+          fill: '#083344',
+          text: '#a5f3fc',
+        };
+      case 'verified':
+        return {
+          status,
+          stroke: meta.strokeColor,
+          dash: undefined as string | undefined,
+          label: '✓ VERIFIED',
+          fill: '#064e3b',
+          text: '#a7f3d0',
+        };
+      case 'fault':
+        return {
+          status,
+          stroke: meta.strokeColor,
+          dash: undefined as string | undefined,
+          label: '! FAULT',
+          fill: '#4c0519',
+          text: '#fecdd3',
+        };
+      case 'unpulled':
+      default:
+        return {
+          status: 'unpulled' as const,
+          stroke: meta.strokeColor,
+          dash: '6 4',
+          label: 'UNPULLED',
+          fill: '#0f172a',
+          text: '#cbd5e1',
+        };
+    }
+  };
+
+  // Live GPU-composited viewport refs (avoids full React re-renders on every pan/wheel frame)
+  const viewportRef = useRef<{ x: number; y: number; zoom: number }>({
+    x: pan.x,
+    y: pan.y,
+    zoom,
+  });
+  const lastCommittedViewportRef = useRef<{ x: number; y: number; zoom: number }>({
+    x: pan.x,
+    y: pan.y,
+    zoom,
+  });
+  const panStartRef = useRef<Point>({ x: 0, y: 0 });
+  const isPanningRef = useRef(false);
+  const rafIdRef = useRef<number | null>(null);
+  const commitTimerRef = useRef<number | null>(null);
+  const lastAppliedGridZoomRef = useRef<number>(zoom);
+  const onPanChangeRef = useRef(onPanChange);
+  onPanChangeRef.current = onPanChange;
+  const onZoomChangeRef = useRef(onZoomChange);
+  onZoomChangeRef.current = onZoomChange;
+
+  const applyViewportToDom = () => {
+    rafIdRef.current = null;
+    const { x, y, zoom: z } = viewportRef.current;
+
+    if (worldRef.current) {
+      worldRef.current.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${z})`;
+    }
+    if (gridRef.current) {
+      const majorStep = 100 * z;
+      const tile = computeGridTileOffset(x, y, z);
+      if (lastAppliedGridZoomRef.current !== z) {
+        gridRef.current.style.backgroundSize = `${majorStep}px ${majorStep}px, ${20 * z}px ${20 * z}px`;
+        lastAppliedGridZoomRef.current = z;
+      }
+      gridRef.current.style.transform = `translate3d(${tile.x - majorStep}px, ${tile.y - majorStep}px, 0)`;
+    }
+    if (containerRef.current) {
+      containerRef.current.dataset.panX = String(Math.round(x));
+      containerRef.current.dataset.panY = String(Math.round(y));
+      containerRef.current.dataset.zoom = String(z);
+    }
+  };
+
+  const scheduleViewportRender = () => {
+    if (rafIdRef.current === null) {
+      rafIdRef.current = window.requestAnimationFrame(applyViewportToDom);
+    }
+  };
+
+  const commitViewportToReact = () => {
+    if (commitTimerRef.current !== null) {
+      window.clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = null;
+    }
+    const { x, y, zoom: z } = viewportRef.current;
+    const roundedPan = { x: Math.round(x), y: Math.round(y) };
+    const prev = lastCommittedViewportRef.current;
+    if (roundedPan.x === prev.x && roundedPan.y === prev.y && z === prev.zoom) {
+      return;
+    }
+    lastCommittedViewportRef.current = { x: roundedPan.x, y: roundedPan.y, zoom: z };
+    if (z !== prev.zoom && onZoomChangeRef.current) {
+      onZoomChangeRef.current(z, roundedPan);
+    } else {
+      onPanChangeRef.current(roundedPan);
+    }
+  };
+
+  const scheduleViewportCommit = (delayMs: number = 120) => {
+    if (commitTimerRef.current !== null) {
+      window.clearTimeout(commitTimerRef.current);
+    }
+    commitTimerRef.current = window.setTimeout(commitViewportToReact, delayMs);
+  };
+
+  // Sync external pan/zoom prop updates (Zoom buttons, Fit to View, Focus Device/Cable)
+  useEffect(() => {
+    const prev = lastCommittedViewportRef.current;
+    if (pan.x !== prev.x || pan.y !== prev.y || zoom !== prev.zoom) {
+      viewportRef.current = { x: pan.x, y: pan.y, zoom };
+      lastCommittedViewportRef.current = { x: pan.x, y: pan.y, zoom };
+      applyViewportToDom();
+    }
+  }, [pan.x, pan.y, zoom]);
+
+  // Cleanup any pending rAF / idle commit on unmount
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) window.cancelAnimationFrame(rafIdRef.current);
+      if (commitTimerRef.current !== null) window.clearTimeout(commitTimerRef.current);
+    };
+  }, []);
+
+  // Option / Alt temporary pan modifier state (works from any active tool)
+  const [isOptionHeld, setIsOptionHeld] = useState(false);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
+            target.isContentEditable ||
+            document.querySelector('[role="dialog"]'))
+        ) {
+          return;
+        }
+        setIsOptionHeld(true);
+      }
+    };
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') {
+        setIsOptionHeld(false);
+      }
+    };
+    const resetOption = () => setIsOptionHeld(false);
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', resetOption);
+    document.addEventListener('visibilitychange', resetOption);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', resetOption);
+      document.removeEventListener('visibilitychange', resetOption);
+    };
+  }, []);
+
+  // Unified trackpad two-finger pan + pinch-to-zoom (and Cmd/Ctrl + wheel zoom)
+  // Mounted ONCE and reads/writes viewportRef directly via rAF for 60/120fps zero-jitter motion
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
     const handleWheel = (e: WheelEvent) => {
-      // Prevent browser default scroll/zoom behavior
+      // Allow scrollable floating inspectors and modals to scroll natively
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest('[data-canvas-hud="true"], [role="dialog"]')) {
+        return;
+      }
+
+      // Prevent browser default page scroll / pinch zoom
       e.preventDefault();
 
       const rect = container.getBoundingClientRect();
-      const mouseX = e.clientX - rect.left;
-      const mouseY = e.clientY - rect.top;
+      const cursorX = e.clientX - rect.left;
+      const cursorY = e.clientY - rect.top;
+      const cur = viewportRef.current;
 
-      // Coordinate in canvas world space under mouse before zoom
-      const canvasX = (mouseX - pan.x) / zoom;
-      const canvasY = (mouseY - pan.y) / zoom;
+      const result = resolveWheelNavigation(
+        {
+          deltaX: e.deltaX,
+          deltaY: e.deltaY,
+          deltaMode: e.deltaMode,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          shiftKey: e.shiftKey,
+          cursorX,
+          cursorY,
+        },
+        { zoom: cur.zoom, pan: { x: cur.x, y: cur.y } }
+      );
 
-      // Smooth geometric scaling: scrolling up zooms in, scrolling down zooms out
-      const zoomFactor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      const nextZoom = Math.min(2.5, Math.max(0.3, Number((zoom * zoomFactor).toFixed(3))));
-
-      if (nextZoom === zoom) return;
-
-      // Calculate new pan so (canvasX, canvasY) stays under the mouse pointer
-      const newPanX = Math.round(mouseX - canvasX * nextZoom);
-      const newPanY = Math.round(mouseY - canvasY * nextZoom);
-
-      if (onZoomChange) {
-        onZoomChange(nextZoom, { x: newPanX, y: newPanY });
-      } else {
-        onPanChange({ x: newPanX, y: newPanY });
+      if (result.type === 'pan') {
+        viewportRef.current = { x: result.pan.x, y: result.pan.y, zoom: cur.zoom };
+        scheduleViewportRender();
+        scheduleViewportCommit(120);
+      } else if (result.type === 'zoom') {
+        viewportRef.current = { x: result.pan.x, y: result.pan.y, zoom: result.zoom };
+        scheduleViewportRender();
+        scheduleViewportCommit(100);
       }
     };
 
+    // Prevent Safari trackpad pinch gestures from page-zooming the whole app
+    const handleGestureStart = (e: Event) => {
+      e.preventDefault();
+    };
+
     container.addEventListener('wheel', handleWheel, { passive: false });
+    container.addEventListener('gesturestart', handleGestureStart, { passive: false });
     return () => {
       container.removeEventListener('wheel', handleWheel);
+      container.removeEventListener('gesturestart', handleGestureStart);
     };
-  }, [zoom, pan, onZoomChange, onPanChange]);
+  }, []);
 
   // Live 70V/100V constant-voltage zones for automatic smart tap calculations
   const constantVoltageZones = useMemo(() => {
@@ -255,10 +520,17 @@ export const Canvas: React.FC<CanvasProps> = ({
     return new Set<string>();
   }, [selectedDeviceIds, selectedDeviceId]);
 
-  // Multi-device synchronized dragging state
+  // Multi-device synchronized dragging state (with accidental micro-drag threshold)
+  const [pendingDeviceDrag, setPendingDeviceDrag] = useState<{
+    idsToDrag: string[];
+    startClient: Point;
+    startCanvas: Point;
+    initialPositions: Map<string, Point>;
+  } | null>(null);
   const [activeDraggingIds, setActiveDraggingIds] = useState<string[]>([]);
   const [dragStartMouse, setDragStartMouse] = useState<Point>({ x: 0, y: 0 });
   const [initialDevicePositions, setInitialDevicePositions] = useState<Map<string, Point>>(new Map());
+  const didJustDragDeviceRef = useRef(false);
 
   // Canvas marquee drag-selection box state
   const [selectionBox, setSelectionBox] = useState<{
@@ -269,7 +541,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 
   // Panning canvas state
   const [isPanning, setIsPanning] = useState(false);
-  const [panStart, setPanStart] = useState<Point>({ x: 0, y: 0 });
+  const isPanLocked = isPanSurfaceLocked(currentTool, isOptionHeld, isPanning);
 
   // Wiring state
   const [wiringStart, setWiringStart] = useState<{
@@ -292,6 +564,20 @@ export const Canvas: React.FC<CanvasProps> = ({
     index: number;
   } | null>(null);
 
+  // Symbol dragging & cable snap preview state
+  const [draggingSymbol, setDraggingSymbol] = useState<{
+    id: string;
+    mode: 'body' | 'anchor';
+    startRawMouse: Point;
+    initialOffset: Point;
+    initialWorld: Point;
+  } | null>(null);
+  const [symbolSnapPreview, setSymbolSnapPreview] = useState<{
+    cableId: string;
+    point: Point;
+    t: number;
+  } | null>(null);
+
   // Set of port IDs and device-scoped keys that can legally connect with the actively dragged wire
   const validTargetPortIds = useMemo(() => {
     if (!wiringStart) return new Set<string>();
@@ -304,7 +590,6 @@ export const Canvas: React.FC<CanvasProps> = ({
       candidatePorts.forEach((p) => {
         if (checkPortCompatibility(wiringStart.port, p)) {
           validSet.add(`${dev.id}:${p.id}`);
-          validSet.add(p.id);
         }
       });
     });
@@ -321,17 +606,27 @@ export const Canvas: React.FC<CanvasProps> = ({
 
   // Editing device modal / popover
   const [editingDevice, setEditingDevice] = useState<PlacedDevice | null>(null);
+  const [selectedPropEuroblockKey, setSelectedPropEuroblockKey] = useState<string | null>(null);
+
+  // Direct CS-X Euroblock pinout & wire color editor modal (triggered straight from canvas port)
+  const [editingEuroblockPort, setEditingEuroblockPort] = useState<{
+    deviceId: string;
+    deviceTag: string;
+    port: PortDefinition;
+    isOutput: boolean;
+  } | null>(null);
 
   // Cable inspector length unit & library modal state
   const [cableLengthUnit, setCableLengthUnit] = useState<'meters' | 'feet'>('meters');
   const [isCableLibraryOpen, setIsCableLibraryOpen] = useState(false);
 
-  // Coordinate transformation from screen to canvas coordinates
+  // Coordinate transformation from screen to live canvas world coordinates
   const getCanvasCoords = (clientX: number, clientY: number): Point => {
     if (!containerRef.current) return { x: 0, y: 0 };
     const rect = containerRef.current.getBoundingClientRect();
-    const rawX = (clientX - rect.left - pan.x) / zoom;
-    const rawY = (clientY - rect.top - pan.y) / zoom;
+    const cur = viewportRef.current;
+    const rawX = (clientX - rect.left - cur.x) / cur.zoom;
+    const rawY = (clientY - rect.top - cur.y) / cur.zoom;
 
     if (snapToGrid) {
       return {
@@ -342,7 +637,16 @@ export const Canvas: React.FC<CanvasProps> = ({
     return { x: rawX, y: rawY };
   };
 
-  // Get absolute port center coordinates on canvas locked to 20px CAD grid
+  // Map of wired port IDs per device for Auto (Wired) CS-X Euroblock expansion
+  const wiredPortMap = useMemo(() => buildWiredPortMap(cables), [cables]);
+
+  const getLayoutForDevice = (dev: PlacedDevice) =>
+    getDeviceLayout(dev, {
+      wiredPortIds: wiredPortMap.get(dev.id),
+      euroblockMode,
+    });
+
+  // Get absolute port center coordinates on canvas locked to 20px CAD grid (outer tip of tab or CS-X jacket capsule)
   const getPortCoordinates = (
     deviceId: string,
     portId: string,
@@ -351,7 +655,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     const dev = devices.find((d) => d.id === deviceId);
     if (!dev) return null;
 
-    const layout = getDeviceLayout(dev);
+    const layout = getLayoutForDevice(dev);
     const devX = Math.round(dev.x / 20) * 20;
     const devY = Math.round(dev.y / 20) * 20;
 
@@ -359,20 +663,20 @@ export const Canvas: React.FC<CanvasProps> = ({
       const match = layout.outputPositions.find((p) => p.port.id === portId);
       if (!match) return null;
       return {
-        x: devX + layout.deviceWidth,
+        x: devX + layout.deviceWidth + match.outsetX,
         y: devY + match.y,
       };
     } else {
       if (layout.powerPortPosition && layout.powerPortPosition.port.id === portId) {
         return {
-          x: devX,
+          x: devX - layout.powerPortPosition.outsetX,
           y: devY + layout.powerPortPosition.y,
         };
       }
       const match = layout.signalInputPositions.find((p) => p.port.id === portId);
       if (!match) return null;
       return {
-        x: devX,
+        x: devX - match.outsetX,
         y: devY + match.y,
       };
     }
@@ -381,7 +685,10 @@ export const Canvas: React.FC<CanvasProps> = ({
   // Obstacle boxes for CAD smart routing (exact device physical boundaries)
   const obstacles = useMemo(() => {
     return devices.map((d) => {
-      const layout = getDeviceLayout(d);
+      const layout = getDeviceLayout(d, {
+        wiredPortIds: wiredPortMap.get(d.id),
+        euroblockMode,
+      });
       const devX = Math.round(d.x / 20) * 20;
       const devY = Math.round(d.y / 20) * 20;
       return {
@@ -392,27 +699,58 @@ export const Canvas: React.FC<CanvasProps> = ({
         height: layout.totalHeight,
       };
     });
-  }, [devices]);
+  }, [devices, wiredPortMap, euroblockMode]);
+
+  const startCanvasPan = (clientX: number, clientY: number) => {
+    const cur = viewportRef.current;
+    panStartRef.current = { x: clientX - cur.x, y: clientY - cur.y };
+    isPanningRef.current = true;
+    setIsPanning(true);
+  };
+
+  // Capture-phase Pan interception: guarantees Pan tool, Option/Alt+drag, and middle-click
+  // always pan anywhere over the canvas world without selecting, moving, or wiring items.
+  const handleCanvasMouseDownCapture = (e: React.MouseEvent) => {
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('[data-canvas-hud="true"], [role="dialog"]')) {
+      return;
+    }
+
+    if (shouldStartCanvasPan({ button: e.button, altKey: e.altKey || isOptionHeld, currentTool })) {
+      e.preventDefault();
+      e.stopPropagation();
+      setPendingDeviceDrag(null);
+      startCanvasPan(e.clientX, e.clientY);
+    }
+  };
 
   // Handle Canvas Mouse Down (Panning, marquee selection, placing annotation)
   const handleCanvasMouseDown = (e: React.MouseEvent) => {
-    // Middle click or Pan tool
-    if (e.button === 1 || currentTool === 'pan') {
-      setIsPanning(true);
-      setPanStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
+    if (shouldStartCanvasPan({ button: e.button, altKey: e.altKey || isOptionHeld, currentTool })) {
+      e.preventDefault();
+      startCanvasPan(e.clientX, e.clientY);
       return;
     }
 
     if (e.button === 0) {
+      const targetEl = e.target as HTMLElement;
       const isCanvasBackground =
         e.target === containerRef.current ||
-        (e.target as HTMLElement).tagName === 'svg' ||
-        (e.target as HTMLElement).id === 'cad-canvas-bg';
+        targetEl.tagName === 'svg' ||
+        targetEl.id === 'cad-canvas-bg';
 
       if (isCanvasBackground) {
-        if (currentTool === 'annotate') {
+        if (isCommissionMode) {
+          onSelectElement(null, null);
+        } else if (currentTool === 'annotate') {
           const coords = getCanvasCoords(e.clientX, e.clientY);
           setPendingAnnotationPos(coords);
+        } else if (currentTool === 'symbol') {
+          const rect = containerRef.current?.getBoundingClientRect();
+          const cur = viewportRef.current;
+          const rawX = rect ? (e.clientX - rect.left - cur.x) / cur.zoom : 0;
+          const rawY = rect ? (e.clientY - rect.top - cur.y) / cur.zoom : 0;
+          placeSymbolAtCanvasPoint(activeSymbolPreset, { x: rawX, y: rawY });
         } else if (currentTool === 'select') {
           // Start marquee box drag-selection
           const coords = getCanvasCoords(e.clientX, e.clientY);
@@ -433,23 +771,164 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
   };
 
-  // Handle Mouse Move
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (isPanning) {
-      onPanChange({
-        x: e.clientX - panStart.x,
-        y: e.clientY - panStart.y,
-      });
+  // Handle Mouse Move (supports both React synthetic and global window MouseEvent)
+  const handleMouseMove = (e: React.MouseEvent | MouseEvent) => {
+    if (isPanningRef.current) {
+      viewportRef.current = {
+        ...viewportRef.current,
+        x: e.clientX - panStartRef.current.x,
+        y: e.clientY - panStartRef.current.y,
+      };
+      scheduleViewportRender();
+      return;
+    }
+
+    // Fast-path exit when no interactive drag, wiring, or symbol-snap preview is active
+    // (eliminates 60Hz idle React re-renders while moving the cursor across the schematic)
+    if (
+      !wiringStart &&
+      !draggingSymbol &&
+      !draggingWaypoint &&
+      !selectionBox &&
+      activeDraggingIds.length === 0 &&
+      !pendingDeviceDrag &&
+      currentTool !== 'symbol'
+    ) {
       return;
     }
 
     const coords = getCanvasCoords(e.clientX, e.clientY);
-    setCurrentMousePos(coords);
+    if (wiringStart) {
+      setCurrentMousePos(coords);
+    }
 
     // Calculate unrounded continuous canvas mouse coordinates for precise hit testing
     const containerRect = containerRef.current?.getBoundingClientRect();
-    const rawMouseX = containerRect ? (e.clientX - containerRect.left - pan.x) / zoom : coords.x;
-    const rawMouseY = containerRect ? (e.clientY - containerRect.top - pan.y) / zoom : coords.y;
+    const cur = viewportRef.current;
+    const rawMouseX = containerRect ? (e.clientX - containerRect.left - cur.x) / cur.zoom : coords.x;
+    const rawMouseY = containerRect ? (e.clientY - containerRect.top - cur.y) / cur.zoom : coords.y;
+
+    // 0a. Dragging cable symbol (body or anchor along cable)
+    if (draggingSymbol && onUpdateSymbols) {
+      const sym = symbols.find((s) => s.id === draggingSymbol.id);
+      if (sym) {
+        if (draggingSymbol.mode === 'anchor' && sym.attachedCableId) {
+          const pts = cablePolylineMap.get(sym.attachedCableId);
+          const nearOther = findNearestCableForPoint({ x: rawMouseX, y: rawMouseY }, cablePolylineMap, 30);
+          if (nearOther && nearOther.cableId !== sym.attachedCableId && nearOther.projection.distance < 18) {
+            onUpdateSymbols(
+              symbols.map((s) =>
+                s.id === sym.id
+                  ? {
+                      ...s,
+                      attachedCableId: nearOther.cableId,
+                      cablePositionT: nearOther.projection.t,
+                      x: Math.round(nearOther.projection.point.x),
+                      y: Math.round(nearOther.projection.point.y),
+                    }
+                  : s
+              )
+            );
+          } else if (pts && pts.length >= 2) {
+            const proj = projectPointOntoPolyline({ x: rawMouseX, y: rawMouseY }, pts, 0.05);
+            onUpdateSymbols(
+              symbols.map((s) =>
+                s.id === sym.id
+                  ? {
+                      ...s,
+                      cablePositionT: proj.t,
+                      x: Math.round(proj.point.x),
+                      y: Math.round(proj.point.y),
+                    }
+                  : s
+              )
+            );
+          }
+        } else if (sym.attachedCableId) {
+          const isLeaderVariant =
+            supportsLeaderLine(sym.variant) &&
+            (sym.variant === 'textbox-callout' ||
+              sym.variant === 'textbox-note' ||
+              sym.variant === 'avixa-conduit-callout' ||
+              sym.variant === 'avixa-signal-flag' ||
+              sym.variant === 'page-ref-detail' ||
+              Math.hypot(draggingSymbol.initialOffset.x, draggingSymbol.initialOffset.y) > 4);
+
+          if (isLeaderVariant) {
+            const nextOffX = Math.round(
+              draggingSymbol.initialOffset.x + (rawMouseX - draggingSymbol.startRawMouse.x)
+            );
+            const nextOffY = Math.round(
+              draggingSymbol.initialOffset.y + (rawMouseY - draggingSymbol.startRawMouse.y)
+            );
+            onUpdateSymbols(
+              symbols.map((s) =>
+                s.id === sym.id ? { ...s, offsetX: nextOffX, offsetY: nextOffY } : s
+              )
+            );
+          } else {
+            // Inline symbol: slide cleanly along its cable (or snap to another cable if dragged right over it)
+            const currentPts = cablePolylineMap.get(sym.attachedCableId);
+            const nearAny = findNearestCableForPoint({ x: rawMouseX, y: rawMouseY }, cablePolylineMap, 26);
+            if (nearAny && nearAny.cableId !== sym.attachedCableId && nearAny.projection.distance < 16) {
+              onUpdateSymbols(
+                symbols.map((s) =>
+                  s.id === sym.id
+                    ? {
+                        ...s,
+                        attachedCableId: nearAny.cableId,
+                        cablePositionT: nearAny.projection.t,
+                        x: Math.round(nearAny.projection.point.x),
+                        y: Math.round(nearAny.projection.point.y),
+                      }
+                    : s
+                )
+              );
+            } else if (currentPts && currentPts.length >= 2) {
+              const proj = projectPointOntoPolyline({ x: rawMouseX, y: rawMouseY }, currentPts, 0.05);
+              onUpdateSymbols(
+                symbols.map((s) =>
+                  s.id === sym.id
+                    ? {
+                        ...s,
+                        cablePositionT: proj.t,
+                        x: Math.round(proj.point.x),
+                        y: Math.round(proj.point.y),
+                      }
+                    : s
+                )
+              );
+            }
+          }
+        } else {
+          // Freestanding symbol on canvas
+          const nextX = draggingSymbol.initialWorld.x + (rawMouseX - draggingSymbol.startRawMouse.x);
+          const nextY = draggingSymbol.initialWorld.y + (rawMouseY - draggingSymbol.startRawMouse.y);
+          const finalX = snapToGrid ? Math.round(nextX / 10) * 10 : Math.round(nextX);
+          const finalY = snapToGrid ? Math.round(nextY / 10) * 10 : Math.round(nextY);
+          onUpdateSymbols(
+            symbols.map((s) => (s.id === sym.id ? { ...s, x: finalX, y: finalY } : s))
+          );
+        }
+      }
+      return;
+    }
+
+    // 0b. Hover snap indicator when Symbol tool is active
+    if (currentTool === 'symbol' && !wiringStart && !selectionBox && activeDraggingIds.length === 0) {
+      const near = findNearestCableForPoint({ x: rawMouseX, y: rawMouseY }, cablePolylineMap, 48);
+      if (near) {
+        setSymbolSnapPreview({
+          cableId: near.cableId,
+          point: near.projection.point,
+          t: near.projection.t,
+        });
+      } else if (symbolSnapPreview) {
+        setSymbolSnapPreview(null);
+      }
+    } else if (symbolSnapPreview && !draggingSymbol) {
+      setSymbolSnapPreview(null);
+    }
 
     // 0. Dragging manual cable bend node
     if (draggingWaypoint) {
@@ -482,7 +961,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 
       for (const d of devices) {
         if (d.id === wiringStart.deviceId) continue;
-        const layout = getDeviceLayout(d);
+        const layout = getLayoutForDevice(d);
         const devX = Math.round(d.x / 20) * 20;
         const devY = Math.round(d.y / 20) * 20;
 
@@ -495,24 +974,23 @@ export const Canvas: React.FC<CanvasProps> = ({
           }
 
           for (const inp of inputCandidates) {
-            const pinX = devX;
+            if (!checkPortCompatibility(wiringStart.port, inp.port)) continue;
+            const pinX = devX - inp.outsetX;
             const pinY = devY + inp.y;
+            const halfBand = Math.max(10, inp.bandHeight / 2);
 
-            // Check if mouse is inside this port row's area (pin + text label on left side of device)
+            // Check if mouse is inside this port row's area (pin + connector tab/breakout + text label on left side of device)
             const inHorizontalSpan =
-              rawMouseX >= devX - 16 && rawMouseX <= devX + layout.deviceWidth * 0.55;
-            const inVerticalSpan = rawMouseY >= pinY - 10 && rawMouseY <= pinY + 10;
+              rawMouseX >= pinX - 16 && rawMouseX <= devX + layout.deviceWidth * 0.55;
+            const inVerticalSpan = rawMouseY >= pinY - halfBand && rawMouseY <= pinY + halfBand;
             const distToPin = Math.hypot(rawMouseX - pinX, rawMouseY - pinY);
 
             let score = Infinity;
             if (inHorizontalSpan && inVerticalSpan) {
-              // Direct hit on the port's row/label: distance from the horizontal center line of the row
               score = Math.abs(rawMouseY - pinY);
             } else if (distToPin < 24) {
-              // Proximity circle around terminal pin outside the device
               score = 10 + distToPin;
-            } else if (inHorizontalSpan && Math.abs(rawMouseY - pinY) <= 14) {
-              // Slight buffer at top/bottom of row
+            } else if (inHorizontalSpan && Math.abs(rawMouseY - pinY) <= halfBand + 4) {
               score = 20 + Math.abs(rawMouseY - pinY);
             }
 
@@ -524,14 +1002,16 @@ export const Canvas: React.FC<CanvasProps> = ({
         } else {
           // Wire originates from an INPUT: candidate targets are OUTPUT ports
           for (const out of layout.outputPositions) {
-            const pinX = devX + layout.deviceWidth;
+            if (!checkPortCompatibility(wiringStart.port, out.port)) continue;
+            const pinX = devX + layout.deviceWidth + out.outsetX;
             const pinY = devY + out.y;
+            const halfBand = Math.max(10, out.bandHeight / 2);
 
-            // Check if mouse is inside this port row's area (pin + text label on right side of device)
+            // Check if mouse is inside this port row's area (pin + connector tab/breakout + text label on right side of device)
             const inHorizontalSpan =
               rawMouseX >= devX + layout.deviceWidth * 0.45 &&
-              rawMouseX <= devX + layout.deviceWidth + 16;
-            const inVerticalSpan = rawMouseY >= pinY - 10 && rawMouseY <= pinY + 10;
+              rawMouseX <= pinX + 16;
+            const inVerticalSpan = rawMouseY >= pinY - halfBand && rawMouseY <= pinY + halfBand;
             const distToPin = Math.hypot(rawMouseX - pinX, rawMouseY - pinY);
 
             let score = Infinity;
@@ -539,7 +1019,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               score = Math.abs(rawMouseY - pinY);
             } else if (distToPin < 24) {
               score = 10 + distToPin;
-            } else if (inHorizontalSpan && Math.abs(rawMouseY - pinY) <= 14) {
+            } else if (inHorizontalSpan && Math.abs(rawMouseY - pinY) <= halfBand + 4) {
               score = 20 + Math.abs(rawMouseY - pinY);
             }
 
@@ -552,7 +1032,11 @@ export const Canvas: React.FC<CanvasProps> = ({
       }
 
       if (bestTarget) {
-        if (!hoveredTargetPort || hoveredTargetPort.port.id !== bestTarget.port.id) {
+        if (
+          !hoveredTargetPort ||
+          hoveredTargetPort.deviceId !== bestTarget.deviceId ||
+          hoveredTargetPort.port.id !== bestTarget.port.id
+        ) {
           handlePortMouseEnter(bestTarget.port, bestTarget.isOutput, bestTarget.deviceId);
         }
       } else if (hoveredTargetPort) {
@@ -560,23 +1044,46 @@ export const Canvas: React.FC<CanvasProps> = ({
       }
     }
 
-    // 3. Synchronized dragging of all selected devices
-    if (activeDraggingIds.length > 0) {
-      const deltaX = coords.x - dragStartMouse.x;
-      const deltaY = coords.y - dragStartMouse.y;
+    // 3. Synchronized dragging of all selected devices (only after exceeding micro-drag threshold)
+    let currentDragIds = activeDraggingIds;
+    let currentDragStart = dragStartMouse;
+    let currentInitialPositions = initialDevicePositions;
+
+    if (currentDragIds.length === 0 && pendingDeviceDrag) {
+      if (
+        !hasExceededDragThreshold(pendingDeviceDrag.startClient, {
+          x: e.clientX,
+          y: e.clientY,
+        })
+      ) {
+        return;
+      }
+      currentDragIds = pendingDeviceDrag.idsToDrag;
+      currentDragStart = pendingDeviceDrag.startCanvas;
+      currentInitialPositions = pendingDeviceDrag.initialPositions;
+      didJustDragDeviceRef.current = true;
+      setActiveDraggingIds(currentDragIds);
+      setDragStartMouse(currentDragStart);
+      setInitialDevicePositions(currentInitialPositions);
+      setPendingDeviceDrag(null);
+    }
+
+    if (currentDragIds.length > 0) {
+      const deltaX = coords.x - currentDragStart.x;
+      const deltaY = coords.y - currentDragStart.y;
       const snapDeltaX = snapToGrid ? Math.round(deltaX / 20) * 20 : deltaX;
       const snapDeltaY = snapToGrid ? Math.round(deltaY / 20) * 20 : deltaY;
 
       // When dragging multiple devices, they move together as a unit and only constrain against stationary devices
-      const staticDevices = devices.filter((dev) => !activeDraggingIds.includes(dev.id));
+      const staticDevices = devices.filter((dev) => !currentDragIds.includes(dev.id));
 
       const updated = devices.map((d) => {
-        const init = initialDevicePositions.get(d.id);
+        const init = currentInitialPositions.get(d.id);
         if (!init) return d;
         const rawX = snapToGrid ? Math.round((init.x + snapDeltaX) / 20) * 20 : init.x + snapDeltaX;
         const rawY = snapToGrid ? Math.round((init.y + snapDeltaY) / 20) * 20 : init.y + snapDeltaY;
 
-        const lay = getDeviceLayout(d);
+        const lay = getLayoutForDevice(d);
         // Enforce 1-space (20px) minimum vertical separation and cable-lane-aware horizontal clearance
         const constrained = constrainDevicePosition(
           d.id,
@@ -601,12 +1108,22 @@ export const Canvas: React.FC<CanvasProps> = ({
 
   // Handle Mouse Up
   const handleMouseUp = () => {
-    if (isPanning) {
+    if (isPanningRef.current) {
+      isPanningRef.current = false;
       setIsPanning(false);
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        applyViewportToDom();
+      }
+      commitViewportToReact();
     }
 
     if (draggingWaypoint) {
       setDraggingWaypoint(null);
+    }
+
+    if (draggingSymbol) {
+      setDraggingSymbol(null);
     }
 
     // Finalize marquee selection box
@@ -621,7 +1138,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         // Enclose all devices intersecting the selection rectangle
         const enclosedIds = devices
           .filter((d) => {
-            const layout = getDeviceLayout(d);
+            const layout = getLayoutForDevice(d);
             const devRight = d.x + layout.deviceWidth;
             const devBottom = d.y + layout.totalHeight;
             return !(d.x > maxX || devRight < minX || d.y > maxY || devBottom < minY);
@@ -641,7 +1158,10 @@ export const Canvas: React.FC<CanvasProps> = ({
       setSelectionBox(null);
     }
 
-    // Finalize device dragging
+    // Finalize device dragging (and clear any below-threshold pending drag)
+    if (pendingDeviceDrag) {
+      setPendingDeviceDrag(null);
+    }
     if (activeDraggingIds.length > 0) {
       setActiveDraggingIds([]);
       setInitialDevicePositions(new Map());
@@ -669,9 +1189,52 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
   };
 
+  // Global window pointer tracking so drags and panning finish cleanly if pointer leaves canvas
+  const latestDragHandlersRef = useRef({
+    move: handleMouseMove,
+    up: handleMouseUp,
+  });
+  latestDragHandlersRef.current = {
+    move: handleMouseMove,
+    up: handleMouseUp,
+  };
+
+  const hasActiveWindowDrag =
+    isPanning ||
+    activeDraggingIds.length > 0 ||
+    pendingDeviceDrag !== null ||
+    selectionBox !== null ||
+    draggingWaypoint !== null ||
+    draggingSymbol !== null;
+
+  useEffect(() => {
+    if (!hasActiveWindowDrag) return;
+    const onWinMove = (ev: MouseEvent) => latestDragHandlersRef.current.move(ev);
+    const onWinUp = () => latestDragHandlersRef.current.up();
+
+    window.addEventListener('mousemove', onWinMove);
+    window.addEventListener('mouseup', onWinUp);
+    window.addEventListener('blur', onWinUp);
+    return () => {
+      window.removeEventListener('mousemove', onWinMove);
+      window.removeEventListener('mouseup', onWinUp);
+      window.removeEventListener('blur', onWinUp);
+    };
+  }, [hasActiveWindowDrag]);
+
   // Start dragging a device (supports dragging all selected devices together)
   const handleStartDeviceDrag = (deviceId: string, e: React.MouseEvent) => {
+    if (e.button !== 0 || currentTool === 'pan' || e.altKey || isOptionHeld) {
+      return;
+    }
+
     e.stopPropagation();
+    didJustDragDeviceRef.current = false;
+
+    if (isCommissionMode) {
+      onSelectElement('device', deviceId, false);
+      return;
+    }
 
     // If Shift/Cmd/Ctrl is pressed, toggle selection
     if (e.shiftKey || e.metaKey || e.ctrlKey) {
@@ -683,16 +1246,13 @@ export const Canvas: React.FC<CanvasProps> = ({
     let idsToDrag: string[] = [];
 
     if (selectedIds.has(deviceId)) {
-      // Keep multi-selection active and drag all selected devices together
+      // Keep multi-selection active and prepare to drag all selected devices together
       idsToDrag = Array.from(selectedIds);
     } else {
-      // Select only this single device and drag it
+      // Select only this single device and prepare to drag it
       onSelectElement('device', deviceId, false);
       idsToDrag = [deviceId];
     }
-
-    setActiveDraggingIds(idsToDrag);
-    setDragStartMouse(coords);
 
     const posMap = new Map<string, Point>();
     devices.forEach((d) => {
@@ -700,7 +1260,13 @@ export const Canvas: React.FC<CanvasProps> = ({
         posMap.set(d.id, { x: d.x, y: d.y });
       }
     });
-    setInitialDevicePositions(posMap);
+
+    setPendingDeviceDrag({
+      idsToDrag,
+      startClient: { x: e.clientX, y: e.clientY },
+      startCanvas: coords,
+      initialPositions: posMap,
+    });
   };
 
   // Start wiring from a port
@@ -710,7 +1276,15 @@ export const Canvas: React.FC<CanvasProps> = ({
     deviceId: string,
     e: React.MouseEvent
   ) => {
+    if (e.button !== 0 || currentTool === 'pan' || e.altKey || isOptionHeld) {
+      return;
+    }
+
     e.stopPropagation();
+    if (isCommissionMode) {
+      onSelectElement('device', deviceId, false);
+      return;
+    }
     const portCoords = getPortCoordinates(deviceId, port.id, isOutput);
     if (!portCoords) return;
 
@@ -732,6 +1306,7 @@ export const Canvas: React.FC<CanvasProps> = ({
     e: React.MouseEvent
   ) => {
     e.stopPropagation();
+    if (isCommissionMode) return;
     if (wiringStart) {
       handleCompleteWire(port, isOutput, deviceId);
     }
@@ -825,14 +1400,121 @@ export const Canvas: React.FC<CanvasProps> = ({
     setWirePreviewValidation(null);
   };
 
-  // HTML5 Drag and Drop from Sidebar
+  // Helper: place a symbol preset at a canvas point (snaps to nearest cable within 48px, or explicit cableId)
+  const placeSymbolAtCanvasPoint = (
+    preset: SymbolPreset,
+    rawPoint: Point,
+    explicitCableId?: string
+  ) => {
+    if (isCommissionMode || !onUpdateSymbols) return;
+    let attachedCableId: string | null = null;
+    let cablePositionT: number | undefined;
+    let anchorPt: Point = rawPoint;
+
+    if (explicitCableId) {
+      const pts = cablePolylineMap.get(explicitCableId);
+      if (pts && pts.length >= 2) {
+        const proj = projectPointOntoPolyline(rawPoint, pts, 0.06);
+        attachedCableId = explicitCableId;
+        cablePositionT = proj.t;
+        anchorPt = proj.point;
+      } else {
+        attachedCableId = explicitCableId;
+        cablePositionT = 0.5;
+      }
+    } else {
+      const near = findNearestCableForPoint(rawPoint, cablePolylineMap, 48);
+      if (near) {
+        attachedCableId = near.cableId;
+        cablePositionT = near.projection.t;
+        anchorPt = near.projection.point;
+      }
+    }
+
+    const otherSheet = sheets.find((s) => s.id !== currentSheetId) || sheets[0];
+    const newSym = createSymbolFromPreset(preset, {
+      x: anchorPt.x,
+      y: anchorPt.y,
+      attachedCableId,
+      cablePositionT,
+      targetSheetNumber: otherSheet?.sheetNumber,
+      targetSheetId: otherSheet && otherSheet.id !== currentSheetId ? otherSheet.id : undefined,
+    });
+
+    onUpdateSymbols([...symbols, newSym]);
+    onSelectElement('symbol', newSym.id);
+    setSymbolSnapPreview(null);
+  };
+
+  // Helper: quick-attach a symbol to a specific cable from Cable Inspector
+  const handleQuickAttachSymbolToCable = (cableId: string, variant: CanvasSymbol['variant']) => {
+    if (isCommissionMode || !onUpdateSymbols) return;
+    const preset = getPresetByVariant(variant);
+    const existingOnCable = symbols.filter((s) => s.attachedCableId === cableId).length;
+    const staggeredT = Math.min(
+      0.82,
+      Math.max(0.18, 0.5 + (existingOnCable % 2 === 0 ? 1 : -1) * Math.ceil(existingOnCable / 2) * 0.14)
+    );
+    const otherSheet = sheets.find((s) => s.id !== currentSheetId) || sheets[0];
+    const newSym = createSymbolFromPreset(preset, {
+      x: 400,
+      y: 200,
+      attachedCableId: cableId,
+      cablePositionT: staggeredT,
+      targetSheetNumber: otherSheet?.sheetNumber,
+      targetSheetId: otherSheet && otherSheet.id !== currentSheetId ? otherSheet.id : undefined,
+    });
+    onUpdateSymbols([...symbols, newSym]);
+    onSelectElement('symbol', newSym.id);
+  };
+
+  // HTML5 Drag and Drop from Sidebar (Devices AND Cable Symbols)
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
+    if (isCommissionMode) {
+      e.dataTransfer.dropEffect = 'none';
+      return;
+    }
     e.dataTransfer.dropEffect = 'copy';
+
+    if (e.dataTransfer.types.includes('application/x-schemav-symbol') && containerRef.current) {
+      const rect = containerRef.current.getBoundingClientRect();
+      const cur = viewportRef.current;
+      const rawX = (e.clientX - rect.left - cur.x) / cur.zoom;
+      const rawY = (e.clientY - rect.top - cur.y) / cur.zoom;
+      const near = findNearestCableForPoint({ x: rawX, y: rawY }, cablePolylineMap, 52);
+      if (near) {
+        setSymbolSnapPreview({
+          cableId: near.cableId,
+          point: near.projection.point,
+          t: near.projection.t,
+        });
+      } else if (symbolSnapPreview) {
+        setSymbolSnapPreview(null);
+      }
+    }
   };
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
+    setSymbolSnapPreview(null);
+    if (isCommissionMode) return;
+
+    const symbolRaw = e.dataTransfer.getData('application/x-schemav-symbol');
+    if (symbolRaw) {
+      try {
+        const preset: SymbolPreset = JSON.parse(symbolRaw);
+        const rect = containerRef.current?.getBoundingClientRect();
+        const cur = viewportRef.current;
+        const rawX = rect ? (e.clientX - rect.left - cur.x) / cur.zoom : 300;
+        const rawY = rect ? (e.clientY - rect.top - cur.y) / cur.zoom : 200;
+        placeSymbolAtCanvasPoint(preset, { x: rawX, y: rawY });
+      } catch (err) {
+        console.error('Failed to drop symbol preset', err);
+      }
+      return;
+    }
+
     const rawData = e.dataTransfer.getData('application/json');
     if (!rawData) return;
 
@@ -845,207 +1527,92 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
   };
 
-  // Selected cable inspector properties
+  // Selected cable & symbol inspector properties
   const selectedCable = cables.find((c) => c.id === selectedCableId);
+  const selectedSymbol = symbols.find((s) => s.id === selectedSymbolId);
 
-  // Precompute orthogonal routes and vertical segments for all intra-sheet cables to enable crossover jump arcs
-  const { cableRouteMap, allVerticalSegments, allRoutedSegments } = useMemo(() => {
-    const routeMap = new Map<
-      string,
-      {
-        pathResult: { pathD: string; midPoint: Point; points?: Point[]; lengthEstimate: number };
-        p1: Point;
-        p2: Point;
-        points: Point[];
-      }
-    >();
-    const vSegs: VerticalSegment[] = [];
-    let routedSegs: RoutedSegment[] = [];
+  // Precompute orthogonal routes and vertical segments via shared two-pass routing engine
+  const { cableRouteMap, allVerticalSegments, allRoutedSegments } = useMemo(
+    () => computeSheetCableRoutes(cables, obstacles, getPortCoordinates),
+    [cables, devices, obstacles, wiredPortMap, euroblockMode]
+  );
 
-    // Track cables leaving from the same device and same device-pair to guarantee non-overlapping parallel lanes
-    const devOutCounts = new Map<string, number>();
-    const pairCounts = new Map<string, number>();
-
+  // Sampled polyline lookup for accurate symbol projection & dynamic cable tracking
+  const cablePolylineMap = useMemo(() => {
+    const map = new Map<string, Point[]>();
     cables.forEach((cable) => {
+      const route = cableRouteMap.get(cable.id);
+      if (route && route.points.length >= 2) {
+        map.set(cable.id, getPolylineSamplePoints(cable, route.points));
+        return;
+      }
+      // Also support cross-sheet stub lines so symbols can attach to off-page cables too
       const p1 = getPortCoordinates(cable.fromDeviceId, cable.fromPortId, true);
       const p2 = getPortCoordinates(cable.toDeviceId, cable.toPortId, false);
-      if (!p1 || !p2) return;
-
-      const stubLength = getCableStubLength(cable.cableIdTag);
-
-      // Dedicated raceway lane separation:
-      // 1. Category base offset (different signal categories route in separated parallel corridors)
-      const catBase = CATEGORY_LANE_OFFSETS[cable.signalCategory] ?? 0;
-
-      // 2. Intra-device / port-level sub-lane offset:
-      // Cables branching in opposite vertical directions (one up, one down) share the same vertical space!
-      // Only separate cables that travel in the same vertical direction.
-      const vDir = p2.y < p1.y - 10 ? 'up' : p2.y > p1.y + 10 ? 'down' : 'flat';
-      const devDirKey = `${cable.fromDeviceId}-${vDir}`;
-      const outIdx = devOutCounts.get(devDirKey) || 0;
-      devOutCounts.set(devDirKey, outIdx + 1);
-
-      const pairKey = `${cable.fromDeviceId}->${cable.toDeviceId}`;
-      const pairIdx = pairCounts.get(pairKey) || 0;
-      pairCounts.set(pairKey, pairIdx + 1);
-
-      const subOffset = (outIdx + pairIdx) * 20;
-      const laneOffset = catBase >= 0 ? catBase + subOffset : catBase - subOffset;
-      const orthoLaneOffset = cable.signalCategory === 'video' ? 0 : laneOffset;
-
-      let pathResult: { pathD: string; midPoint: Point; points?: Point[]; lengthEstimate: number };
-
-      if (cable.lineStyle === 'orthogonal') {
-        pathResult = generateSmartOrthogonalPath(p1, p2, {
-          obstacles,
-          fromDeviceId: cable.fromDeviceId,
-          toDeviceId: cable.toDeviceId,
-          laneOffset: orthoLaneOffset,
-          signalCategory: cable.signalCategory,
-          waypoints: cable.waypoints,
-          radius: 0,
-          stubLength,
-          existingSegments: routedSegs,
-        });
-      } else if (cable.lineStyle === 'curved') {
-        pathResult = generateCurvedPath(p1, p2, laneOffset);
-      } else if (cable.lineStyle === 'wireless') {
-        pathResult = {
-          pathD: `M ${p1.x} ${p1.y} L ${p1.x + 20} ${p1.y} M ${p2.x - 20} ${p2.y} L ${p2.x} ${p2.y}`,
-          midPoint: { x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2 },
-          points: [p1, { x: p1.x + 20, y: p1.y }, { x: p2.x - 20, y: p2.y }, p2],
-          lengthEstimate: 0,
-        };
-      } else {
-        pathResult = generateDirectPath(p1, p2);
-      }
-
-      const points = pathResult.points || [p1, p2];
-      routeMap.set(cable.id, { pathResult, p1, p2, points });
-
-      if (cable.lineStyle === 'orthogonal' && points.length >= 2) {
-        vSegs.push(...extractVerticalSegments(cable.id, points));
-        routedSegs.push(
-          ...extractRoutedSegments(
-            cable.id,
-            cable.signalCategory,
-            points,
-            cable.fromDeviceId,
-            cable.toDeviceId
-          )
-        );
+      if (p1 && !p2) {
+        map.set(cable.id, [p1, { x: p1.x + 88, y: p1.y }]);
+      } else if (!p1 && p2) {
+        map.set(cable.id, [{ x: p2.x - 88, y: p2.y }, p2]);
       }
     });
+    return map;
+  }, [cables, cableRouteMap, devices]);
 
-    // Pass 2: Minimal Hops Refinement
-    // Re-evaluate orthogonal cables against all other routed cables to prefer minimal hops
-    if (cables.length > 1) {
-      cables.forEach((cable) => {
-        if (cable.lineStyle !== 'orthogonal') return;
-        if (cable.waypoints && cable.waypoints.length > 0) return;
-
-        const p1 = getPortCoordinates(cable.fromDeviceId, cable.fromPortId, true);
-        const p2 = getPortCoordinates(cable.toDeviceId, cable.toPortId, false);
-        if (!p1 || !p2) return;
-
-        const currentEntry = routeMap.get(cable.id);
-        if (!currentEntry) return;
-
-        const otherSegments = routedSegs.filter((s) => s.cableId !== cable.id);
-        const currentHops = countPathHops(currentEntry.points, otherSegments);
-
-        // If current path already has 0 hops, it's already optimal
-        if (currentHops === 0) return;
-
-        const stubLength = getCableStubLength(cable.cableIdTag);
-        const catBase = CATEGORY_LANE_OFFSETS[cable.signalCategory] ?? 0;
-        const orthoLaneOffset = cable.signalCategory === 'video' ? 0 : catBase;
-
-        const refinedResult = generateSmartOrthogonalPath(p1, p2, {
-          obstacles,
-          fromDeviceId: cable.fromDeviceId,
-          toDeviceId: cable.toDeviceId,
-          laneOffset: orthoLaneOffset,
-          signalCategory: cable.signalCategory,
-          waypoints: cable.waypoints,
-          radius: 0,
-          stubLength,
-          existingSegments: otherSegments,
-        });
-
-        const refinedPoints = refinedResult.points || [p1, p2];
-        const refinedHops = countPathHops(refinedPoints, otherSegments);
-
-        if (refinedHops < currentHops) {
-          routeMap.set(cable.id, {
-            pathResult: refinedResult,
-            p1,
-            p2,
-            points: refinedPoints,
-          });
-          routedSegs = [
-            ...otherSegments,
-            ...extractRoutedSegments(
-              cable.id,
-              cable.signalCategory,
-              refinedPoints,
-              cable.fromDeviceId,
-              cable.toDeviceId
-            ),
-          ];
-        }
-      });
-    }
-
-    // Rebuild final vertical segments from finalized routes to ensure jump arcs match perfectly
-    const finalVSegs: VerticalSegment[] = [];
-    routeMap.forEach((entry, cableId) => {
-      const c = cables.find((cb) => cb.id === cableId);
-      if (c && c.lineStyle === 'orthogonal' && entry.points.length >= 2) {
-        finalVSegs.push(...extractVerticalSegments(cableId, entry.points));
-      }
-    });
-
-    return { cableRouteMap: routeMap, allVerticalSegments: finalVSegs, allRoutedSegments: routedSegs };
-  }, [cables, devices, obstacles]);
+  const liveVp = viewportRef.current;
+  const liveMajorGridStep = 100 * liveVp.zoom;
+  const liveGridTile = computeGridTileOffset(liveVp.x, liveVp.y, liveVp.zoom);
 
   return (
     <div
       ref={containerRef}
+      data-testid="cad-canvas"
+      data-pan-x={Math.round(liveVp.x)}
+      data-pan-y={Math.round(liveVp.y)}
+      data-zoom={liveVp.zoom}
+      data-pan-locked={isPanLocked ? 'true' : 'false'}
+      onMouseDownCapture={handleCanvasMouseDownCapture}
       onMouseDown={handleCanvasMouseDown}
-      onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
+      onMouseMove={hasActiveWindowDrag ? undefined : handleMouseMove}
+      onMouseUp={hasActiveWindowDrag ? undefined : handleMouseUp}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
+      onDragLeave={() => {
+        if (symbolSnapPreview) setSymbolSnapPreview(null);
+      }}
       className={`flex-1 relative overflow-hidden bg-slate-950 select-none ${
-        currentTool === 'pan' || isPanning
-          ? 'cursor-grab active:cursor-grabbing'
-          : currentTool === 'wire'
+        isPanning
+          ? 'cursor-grabbing'
+          : isPanLocked
+          ? 'cursor-grab'
+          : currentTool === 'wire' || currentTool === 'symbol'
           ? 'cursor-crosshair'
           : currentTool === 'annotate'
           ? 'cursor-cell'
           : 'cursor-default'
       }`}
     >
-      {/* Precision CAD Dotted Grid Background */}
+      {/* Precision CAD Dotted Grid Background (GPU-composited tile translation) */}
       <div
+        ref={gridRef}
         id="cad-canvas-bg"
-        className="absolute inset-0 pointer-events-none"
+        className="absolute top-0 left-0 -right-[300px] -bottom-[300px] pointer-events-none will-change-transform"
         style={{
           backgroundImage: `
             radial-gradient(circle, rgba(148, 163, 184, 0.40) 1.5px, transparent 1.5px),
             radial-gradient(circle, rgba(148, 163, 184, 0.20) 1px, transparent 1px)
           `,
-          backgroundSize: `${100 * zoom}px ${100 * zoom}px, ${20 * zoom}px ${20 * zoom}px`,
-          backgroundPosition: `${pan.x}px ${pan.y}px, ${pan.x}px ${pan.y}px`,
+          backgroundSize: `${liveMajorGridStep}px ${liveMajorGridStep}px, ${20 * liveVp.zoom}px ${20 * liveVp.zoom}px`,
+          transform: `translate3d(${liveGridTile.x - liveMajorGridStep}px, ${liveGridTile.y - liveMajorGridStep}px, 0)`,
         }}
       />
 
-      {/* Main World Container with Pan & Zoom Transform */}
+      {/* Main World Container with GPU-Composited Pan & Zoom Transform */}
       <div
-        className="absolute origin-top-left"
+        ref={worldRef}
+        data-canvas-world="true"
+        className="absolute origin-top-left z-10 will-change-transform"
         style={{
-          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+          transform: `translate3d(${liveVp.x}px, ${liveVp.y}px, 0) scale(${liveVp.zoom})`,
         }}
       >
         {/* Visual CAD Page Sheet Border */}
@@ -1189,12 +1756,17 @@ export const Canvas: React.FC<CanvasProps> = ({
           {cables.map((cable) => {
             const p1 = getPortCoordinates(cable.fromDeviceId, cable.fromPortId, true);
             const p2 = getPortCoordinates(cable.toDeviceId, cable.toPortId, false);
+            const commOverlay = isCommissionMode ? getCommissionCableOverlay(cable) : null;
 
             // Case 2: Outgoing Cross-Sheet Link (wire stub line)
             if (p1 && !p2) {
               const isSelected = selectedCableId === cable.id;
               const isTraced = tracedCableIds.has(cable.id);
-              const cableColor = isTraced ? '#10b981' : cable.color;
+              const cableColor = isTraced
+                ? '#10b981'
+                : commOverlay
+                ? commOverlay.stroke
+                : cable.color;
 
               const tagText = cable.cableIdTag;
               const tagWidth = Math.max(34, tagText.length * 6.2 + 8);
@@ -1232,6 +1804,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                     y2={p1.y}
                     stroke={cableColor}
                     strokeWidth={isSelected ? '2.5' : '2'}
+                    strokeDasharray={commOverlay?.dash}
                   />
                 </g>
               );
@@ -1241,7 +1814,11 @@ export const Canvas: React.FC<CanvasProps> = ({
             if (!p1 && p2) {
               const isSelected = selectedCableId === cable.id;
               const isTraced = tracedCableIds.has(cable.id);
-              const cableColor = isTraced ? '#10b981' : cable.color;
+              const cableColor = isTraced
+                ? '#10b981'
+                : commOverlay
+                ? commOverlay.stroke
+                : cable.color;
 
               const tagText = cable.cableIdTag;
               const tagWidth = Math.max(34, tagText.length * 6.2 + 8);
@@ -1281,6 +1858,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                     y2={p2.y}
                     stroke={cableColor}
                     strokeWidth={isSelected ? '2.5' : '2'}
+                    strokeDasharray={commOverlay?.dash}
                   />
                 </g>
               );
@@ -1306,9 +1884,17 @@ export const Canvas: React.FC<CanvasProps> = ({
 
             const cableColor = isTraced
               ? '#10b981'
+              : commOverlay
+              ? commOverlay.stroke
               : hasError
               ? '#ef4444'
               : cable.color;
+
+            const baseStrokeWidth = isSelected
+              ? '2.8'
+              : commOverlay && (commOverlay.status === 'fault' || commOverlay.status === 'verified')
+              ? '2.5'
+              : '2';
 
             if (cable.lineStyle === 'wireless') {
               const ctrlY = Math.min(p1.y, p2.y) - 35;
@@ -1334,7 +1920,8 @@ export const Canvas: React.FC<CanvasProps> = ({
                     x2={p1.x + 20}
                     y2={p1.y}
                     stroke={cableColor}
-                    strokeWidth={isSelected ? '2.5' : '2'}
+                    strokeWidth={baseStrokeWidth}
+                    strokeDasharray={commOverlay?.dash}
                   />
                   <line
                     x1={p2.x - 20}
@@ -1342,7 +1929,8 @@ export const Canvas: React.FC<CanvasProps> = ({
                     x2={p2.x}
                     y2={p2.y}
                     stroke={cableColor}
-                    strokeWidth={isSelected ? '2.5' : '2'}
+                    strokeWidth={baseStrokeWidth}
+                    strokeDasharray={commOverlay?.dash}
                   />
 
                   {/* Wireless connection trajectory when selected or traced */}
@@ -1363,10 +1951,20 @@ export const Canvas: React.FC<CanvasProps> = ({
             return (
               <g
                 key={`line-${cable.id}`}
+                data-testid={`cable-line-${cable.id}`}
+                data-commission-status={commOverlay ? commOverlay.status : undefined}
                 className="pointer-events-auto cursor-pointer group"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onSelectElement('cable', cable.id);
+                  if (!isCommissionMode && currentTool === 'symbol' && containerRef.current) {
+                    const rect = containerRef.current.getBoundingClientRect();
+                    const cur = viewportRef.current;
+                    const rawX = (e.clientX - rect.left - cur.x) / cur.zoom;
+                    const rawY = (e.clientY - rect.top - cur.y) / cur.zoom;
+                    placeSymbolAtCanvasPoint(activeSymbolPreset, { x: rawX, y: rawY }, cable.id);
+                  } else {
+                    onSelectElement('cable', cable.id);
+                  }
                 }}
               >
                 {/* Wide invisible path for easy clicking / hover */}
@@ -1406,7 +2004,8 @@ export const Canvas: React.FC<CanvasProps> = ({
                   d={cablePathD}
                   fill="none"
                   stroke={cableColor}
-                  strokeWidth={isSelected ? '2.5' : '2'}
+                  strokeWidth={baseStrokeWidth}
+                  strokeDasharray={commOverlay?.dash}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   className="transition-colors"
@@ -1432,6 +2031,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           {cables.map((cable) => {
             const p1 = getPortCoordinates(cable.fromDeviceId, cable.fromPortId, true);
             const p2 = getPortCoordinates(cable.toDeviceId, cable.toPortId, false);
+            const commOverlay = isCommissionMode ? getCommissionCableOverlay(cable) : null;
 
             // Case 2: Outgoing Cross-Sheet Link Badges
             if (p1 && !p2) {
@@ -1445,7 +2045,11 @@ export const Canvas: React.FC<CanvasProps> = ({
 
               const isSelected = selectedCableId === cable.id;
               const isTraced = tracedCableIds.has(cable.id);
-              const cableColor = isTraced ? '#10b981' : cable.color;
+              const cableColor = isTraced
+                ? '#10b981'
+                : commOverlay
+                ? commOverlay.stroke
+                : cable.color;
 
               const sheetLabel = destSheet?.sheetNumber || 'DEST';
               const devLabel = destDev ? (destDev.customName || destDev.model) : 'Device';
@@ -1460,6 +2064,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 
               const pillX = p1.x + wireStubLen;
               const chevX = pillX + pillWidth - overlap;
+              const statusW = commOverlay ? Math.max(44, commOverlay.label.length * 5.2 + 10) : 0;
 
               return (
                 <g key={`label-out-${cable.id}`} className="pointer-events-auto">
@@ -1481,6 +2086,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                       fill="#0b0f19"
                       stroke={isSelected ? '#38bdf8' : cableColor}
                       strokeWidth="1.2"
+                      strokeDasharray={commOverlay?.dash ? '3 2' : undefined}
                       className="shadow-sm"
                     />
                     <text
@@ -1527,6 +2133,41 @@ export const Canvas: React.FC<CanvasProps> = ({
                       {sheetLabel}
                     </text>
                   </g>
+
+                  {/* Explicit Commissioning Status Marker beside cross-sheet chevron */}
+                  {commOverlay && (
+                    <g
+                      data-testid={`cable-status-marker-${cable.id}`}
+                      transform={`translate(${chevX + chevWidth + 4}, ${p1.y})`}
+                      className="cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectElement('cable', cable.id);
+                      }}
+                    >
+                      <rect
+                        x="0"
+                        y="-7.5"
+                        width={statusW}
+                        height="15"
+                        rx="2.5"
+                        fill={commOverlay.fill}
+                        stroke={commOverlay.stroke}
+                        strokeWidth="1.1"
+                      />
+                      <text
+                        x={statusW / 2}
+                        y="2.8"
+                        textAnchor="middle"
+                        fill={commOverlay.text}
+                        fontSize="7"
+                        fontFamily="monospace"
+                        fontWeight="700"
+                      >
+                        {commOverlay.label}
+                      </text>
+                    </g>
+                  )}
                 </g>
               );
             }
@@ -1543,7 +2184,11 @@ export const Canvas: React.FC<CanvasProps> = ({
 
               const isSelected = selectedCableId === cable.id;
               const isTraced = tracedCableIds.has(cable.id);
-              const cableColor = isTraced ? '#10b981' : cable.color;
+              const cableColor = isTraced
+                ? '#10b981'
+                : commOverlay
+                ? commOverlay.stroke
+                : cable.color;
 
               const sheetLabel = srcSheet?.sheetNumber || 'SRC';
               const devLabel = srcDev ? (srcDev.customName || srcDev.model) : 'Device';
@@ -1560,9 +2205,45 @@ export const Canvas: React.FC<CanvasProps> = ({
               // Chevron/page on the LEFT side, label pill on the RIGHT side near input port
               const chevX = p2.x - totalWidth;
               const pillX = chevX + chevWidth - overlap;
+              const statusW = commOverlay ? Math.max(44, commOverlay.label.length * 5.2 + 10) : 0;
 
               return (
                 <g key={`label-in-${cable.id}`} className="pointer-events-auto">
+                  {/* Explicit Commissioning Status Marker left of incoming chevron */}
+                  {commOverlay && (
+                    <g
+                      data-testid={`cable-status-marker-${cable.id}`}
+                      transform={`translate(${chevX - statusW - 4}, ${p2.y})`}
+                      className="cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectElement('cable', cable.id);
+                      }}
+                    >
+                      <rect
+                        x="0"
+                        y="-7.5"
+                        width={statusW}
+                        height="15"
+                        rx="2.5"
+                        fill={commOverlay.fill}
+                        stroke={commOverlay.stroke}
+                        strokeWidth="1.1"
+                      />
+                      <text
+                        x={statusW / 2}
+                        y="2.8"
+                        textAnchor="middle"
+                        fill={commOverlay.text}
+                        fontSize="7"
+                        fontFamily="monospace"
+                        fontWeight="700"
+                      >
+                        {commOverlay.label}
+                      </text>
+                    </g>
+                  )}
+
                   {/* Cable ID Tag Badge Pill on the RIGHT side near input port */}
                   <g
                     transform={`translate(${pillX}, ${p2.y})`}
@@ -1581,6 +2262,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                       fill="#0b0f19"
                       stroke={isSelected ? '#38bdf8' : cableColor}
                       strokeWidth="1.2"
+                      strokeDasharray={commOverlay?.dash ? '3 2' : undefined}
                       className="shadow-sm"
                     />
                     <text
@@ -1647,6 +2329,8 @@ export const Canvas: React.FC<CanvasProps> = ({
             const badgeWidth = getCableBadgeWidth(cable.cableIdTag);
             const cableColor = isTraced
               ? '#10b981'
+              : commOverlay
+              ? commOverlay.stroke
               : hasError
               ? '#ef4444'
               : cable.color;
@@ -1659,6 +2343,10 @@ export const Canvas: React.FC<CanvasProps> = ({
               ((isSameHorizontal && horizontalDist < 260) ||
               (p2.x > p1.x && horizontalDist < 180));
 
+            const statusMarkerW = commOverlay
+              ? Math.max(46, commOverlay.label.length * 5.2 + 10)
+              : 0;
+
             return (
               <g key={`labels-${cable.id}`} className="pointer-events-auto">
                 {/* Cable Tag Label Badge(s) */}
@@ -1667,8 +2355,8 @@ export const Canvas: React.FC<CanvasProps> = ({
                   <g
                     transform={
                       isSameHorizontal
-                        ? `translate(${(p1.x + p2.x) / 2 - badgeWidth / 2}, ${p1.y})`
-                        : `translate(${pathResult.midPoint.x - badgeWidth / 2}, ${pathResult.midPoint.y})`
+                        ? `translate(${(p1.x + p2.x) / 2 - (badgeWidth + (commOverlay ? statusMarkerW + 3 : 0)) / 2}, ${p1.y})`
+                        : `translate(${pathResult.midPoint.x - (badgeWidth + (commOverlay ? statusMarkerW + 3 : 0)) / 2}, ${pathResult.midPoint.y})`
                     }
                     className="cursor-pointer"
                     onClick={(e) => {
@@ -1685,6 +2373,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                       fill="#0b0f19"
                       stroke={isSelected ? '#38bdf8' : cableColor}
                       strokeWidth="1.5"
+                      strokeDasharray={commOverlay?.dash ? '3 2' : undefined}
                       className="shadow-sm"
                     />
                     <text
@@ -1698,6 +2387,34 @@ export const Canvas: React.FC<CanvasProps> = ({
                     >
                       {cable.cableIdTag}
                     </text>
+                    {commOverlay && (
+                      <g
+                        data-testid={`cable-status-marker-${cable.id}`}
+                        transform={`translate(${badgeWidth + 3}, 0)`}
+                      >
+                        <rect
+                          x="0"
+                          y="-8"
+                          width={statusMarkerW}
+                          height="16"
+                          rx="2.5"
+                          fill={commOverlay.fill}
+                          stroke={commOverlay.stroke}
+                          strokeWidth="1.2"
+                        />
+                        <text
+                          x={statusMarkerW / 2}
+                          y="3"
+                          textAnchor="middle"
+                          fill={commOverlay.text}
+                          fontSize="7"
+                          fontFamily="monospace"
+                          fontWeight="700"
+                        >
+                          {commOverlay.label}
+                        </text>
+                      </g>
+                    )}
                   </g>
                 ) : (
                   <>
@@ -1720,6 +2437,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                         fill="#0b0f19"
                         stroke={isSelected ? '#38bdf8' : cableColor}
                         strokeWidth="1.5"
+                        strokeDasharray={commOverlay?.dash ? '3 2' : undefined}
                         className="shadow-sm"
                       />
                       <text
@@ -1767,6 +2485,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                         fill="#0b0f19"
                         stroke={isSelected ? '#38bdf8' : cableColor}
                         strokeWidth="1.5"
+                        strokeDasharray={commOverlay?.dash ? '3 2' : undefined}
                         className="shadow-sm"
                       />
                       <text
@@ -1794,11 +2513,65 @@ export const Canvas: React.FC<CanvasProps> = ({
                         </g>
                       )}
                     </g>
+
+                    {/* Explicit Midpoint Commissioning Status Marker (text + icon, never color-only) */}
+                    {commOverlay && (() => {
+                      const rawX = pathResult.midPoint.x - statusMarkerW / 2;
+                      const rawY = pathResult.midPoint.y;
+                      const sLeft = rawX - 2;
+                      const sRight = rawX + statusMarkerW + 2;
+                      const sTop = rawY - 9;
+                      const sBottom = rawY + 9;
+                      const overlapsSrc =
+                        sRight > p1.x + 18 &&
+                        sLeft < p1.x + 22 + badgeWidth &&
+                        sBottom > p1.y - 11 &&
+                        sTop < p1.y + 11;
+                      const overlapsDst =
+                        sRight > p2.x - 22 - badgeWidth &&
+                        sLeft < p2.x - 18 &&
+                        sBottom > p2.y - 11 &&
+                        sTop < p2.y + 11;
+                      const markerY = overlapsSrc || overlapsDst ? rawY + 18 : rawY;
+                      return (
+                        <g
+                          data-testid={`cable-status-marker-${cable.id}`}
+                          transform={`translate(${rawX}, ${markerY})`}
+                          className="cursor-pointer"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectElement('cable', cable.id);
+                          }}
+                        >
+                          <rect
+                            x="0"
+                            y="-8"
+                            width={statusMarkerW}
+                            height="16"
+                            rx="2.5"
+                            fill={commOverlay.fill}
+                            stroke={isSelected ? '#38bdf8' : commOverlay.stroke}
+                            strokeWidth={isSelected ? '1.6' : '1.2'}
+                          />
+                          <text
+                            x={statusMarkerW / 2}
+                            y="3"
+                            textAnchor="middle"
+                            fill={commOverlay.text}
+                            fontSize="7"
+                            fontFamily="monospace"
+                            fontWeight="700"
+                          >
+                            {commOverlay.label}
+                          </text>
+                        </g>
+                      );
+                    })()}
                   </>
                 )}
 
-                {/* Manual Cable Bend Waypoint Nodes (Request 7) */}
-                {isSelected && (
+                {/* Manual Cable Bend Waypoint Nodes (Design Mode Only) */}
+                {isSelected && !isCommissionMode && (
                   <g className="cursor-default">
                     {/* Draggable manual bend waypoint handles */}
                     {(cable.waypoints || []).map((wp, wpIdx) => (
@@ -1976,14 +2749,14 @@ export const Canvas: React.FC<CanvasProps> = ({
           {activeDraggingIds.length === 1 && (() => {
             const draggedDev = devices.find((d) => d.id === activeDraggingIds[0]);
             if (!draggedDev) return null;
-            const dLay = getDeviceLayout(draggedDev);
+            const dLay = getLayoutForDevice(draggedDev);
 
             return (
               <g className="pointer-events-none">
                 {devices
                   .filter((other) => other.id !== draggedDev.id)
                   .map((other) => {
-                    const otherLay = getDeviceLayout(other);
+                    const otherLay = getLayoutForDevice(other);
 
                     // 1. Vertical 1-Space (20px) Clearance Guide
                     const sharesCol =
@@ -2171,6 +2944,84 @@ export const Canvas: React.FC<CanvasProps> = ({
               </g>
             );
           })()}
+
+          {/* Layer 3: Cable-Attached & Canvas Text Boxes, AVIXA Symbols, and Page References */}
+          {symbols.map((sym) => {
+            const geom = resolveSymbolWorldPosition(sym, cables, cablePolylineMap);
+            const targetSheet = sym.targetSheetId
+              ? sheets.find((s) => s.id === sym.targetSheetId)
+              : undefined;
+            const isSelected = selectedSymbolId === sym.id;
+
+            return (
+              <CableSymbolSvg
+                key={sym.id}
+                symbol={sym}
+                geometry={geom}
+                isSelected={isSelected}
+                targetSheetNumber={targetSheet?.sheetNumber}
+                onSelect={(e) => {
+                  e.stopPropagation();
+                  if (!isCommissionMode) {
+                    onSelectElement('symbol', sym.id);
+                  }
+                }}
+                onStartDragBody={(e) => {
+                  if (isCommissionMode || e.button !== 0 || isPanLocked || e.altKey) return;
+                  e.stopPropagation();
+                  onSelectElement('symbol', sym.id);
+                  const rect = containerRef.current?.getBoundingClientRect();
+                  const cur = viewportRef.current;
+                  const rawX = rect ? (e.clientX - rect.left - cur.x) / cur.zoom : 0;
+                  const rawY = rect ? (e.clientY - rect.top - cur.y) / cur.zoom : 0;
+                  setDraggingSymbol({
+                    id: sym.id,
+                    mode: 'body',
+                    startRawMouse: { x: rawX, y: rawY },
+                    initialOffset: { x: sym.offsetX ?? 0, y: sym.offsetY ?? 0 },
+                    initialWorld: { x: sym.x, y: sym.y },
+                  });
+                }}
+                onStartDragAnchor={(e) => {
+                  if (isCommissionMode || e.button !== 0 || isPanLocked || e.altKey) return;
+                  e.stopPropagation();
+                  onSelectElement('symbol', sym.id);
+                  const rect = containerRef.current?.getBoundingClientRect();
+                  const cur = viewportRef.current;
+                  const rawX = rect ? (e.clientX - rect.left - cur.x) / cur.zoom : 0;
+                  const rawY = rect ? (e.clientY - rect.top - cur.y) / cur.zoom : 0;
+                  setDraggingSymbol({
+                    id: sym.id,
+                    mode: 'anchor',
+                    startRawMouse: { x: rawX, y: rawY },
+                    initialOffset: { x: sym.offsetX ?? 0, y: sym.offsetY ?? 0 },
+                    initialWorld: { x: sym.x, y: sym.y },
+                  });
+                }}
+                onNavigateTargetSheet={onNavigateToSheet}
+              />
+            );
+          })}
+
+          {/* Live Cable Snap Preview Ring while Dragging or Stamping a Symbol */}
+          {symbolSnapPreview && (
+            <g
+              transform={`translate(${symbolSnapPreview.point.x}, ${symbolSnapPreview.point.y})`}
+              className="pointer-events-none"
+            >
+              <circle
+                cx="0"
+                cy="0"
+                r="11"
+                fill="#38bdf8"
+                fillOpacity="0.18"
+                stroke="#38bdf8"
+                strokeWidth="1.8"
+                strokeDasharray="3, 2"
+              />
+              <circle cx="0" cy="0" r="3.2" fill="#38bdf8" />
+            </g>
+          )}
         </svg>
 
         {/* Render Placed Hardware Devices */}
@@ -2203,23 +3054,81 @@ export const Canvas: React.FC<CanvasProps> = ({
             <DeviceNode
               key={device.id}
               device={device}
+              workspaceMode={workspaceMode}
+              wiredPortIds={wiredPortMap.get(device.id)}
+              euroblockMode={euroblockMode}
+              onTogglePortExpand={(portId, isOutput) => {
+                if (isCommissionMode) return;
+                const devWired = wiredPortMap.get(device.id);
+                onUpdateDevices(
+                  devices.map((d) => {
+                    if (d.id !== device.id) return d;
+                    const toggleList = (list: PortDefinition[]) =>
+                      list.map((p) => {
+                        if (p.id !== portId) return p;
+                        const currentlyExpanded = shouldExpandEuroblock(
+                          p,
+                          Boolean(devWired?.has(p.id)),
+                          euroblockMode
+                        );
+                        return { ...p, isExpanded: !currentlyExpanded };
+                      });
+                    return isOutput
+                      ? { ...d, outputs: toggleList(d.outputs) }
+                      : { ...d, inputs: toggleList(d.inputs) };
+                  })
+                );
+              }}
+              onEditPortPinout={
+                isCommissionMode
+                  ? undefined
+                  : (port, isOutput) => {
+                      setEditingEuroblockPort({
+                        deviceId: device.id,
+                        deviceTag: device.deviceTag || device.customName || device.model,
+                        port: {
+                          ...port,
+                          euroblockPins: port.euroblockPins
+                            ? port.euroblockPins.map((p) => ({ ...p }))
+                            : undefined,
+                        },
+                        isOutput,
+                      });
+                    }
+              }
               isSelected={isSelected}
               isTraced={isTraced}
               hasErrors={hasErrors}
               isSimulating={isSimulatingSignal}
-              isWiringActive={Boolean(wiringStart)}
+              isWiringActive={!isCommissionMode && Boolean(wiringStart)}
               validTargetPortIds={validTargetPortIds}
               isAnyPortHovered={Boolean(hoveredTargetPort)}
               is70vOverloaded={Boolean(speakerZone?.isOverloaded)}
               amp70vLoadSummary={!isSpeaker && amp70vSummary.length > 0 ? amp70vSummary : undefined}
               recommendedTapWatts={speakerZone?.recommendedSmartTapWatts}
-              onOpenSmartTap={onOpenSmartTap}
+              onOpenSmartTap={isCommissionMode ? undefined : onOpenSmartTap}
               onSelect={(e) => {
+                if (isPanLocked || e.altKey) {
+                  return;
+                }
                 e.stopPropagation();
-                onSelectElement('device', device.id, e.shiftKey || e.metaKey || e.ctrlKey);
+                if (didJustDragDeviceRef.current) {
+                  didJustDragDeviceRef.current = false;
+                  return;
+                }
+                onSelectElement(
+                  'device',
+                  device.id,
+                  isCommissionMode ? false : e.shiftKey || e.metaKey || e.ctrlKey
+                );
               }}
               onStartDrag={(e) => handleStartDeviceDrag(device.id, e)}
               onPortMouseDown={(port, isOutput, e) => {
+                if (isCommissionMode) {
+                  e.stopPropagation();
+                  onSelectElement('device', device.id, false);
+                  return;
+                }
                 if (wiringStart) {
                   handleCompleteWire(port, isOutput, device.id);
                 } else {
@@ -2227,18 +3136,21 @@ export const Canvas: React.FC<CanvasProps> = ({
                 }
               }}
               onPortMouseUp={(port, isOutput, e) => {
+                if (isCommissionMode) return;
                 handlePortMouseUp(port, isOutput, device.id, e);
               }}
               onPortMouseEnter={(port, isOutput) => {
+                if (isCommissionMode) return;
                 handlePortMouseEnter(port, isOutput, device.id);
               }}
               onPortMouseLeave={handlePortMouseLeave}
               hoveredPortId={
-                hoveredTargetPort?.deviceId === device.id
+                !isCommissionMode && hoveredTargetPort?.deviceId === device.id
                   ? hoveredTargetPort.port.id
                   : null
               }
               onDelete={() => {
+                if (isCommissionMode) return;
                 onUpdateDevices(devices.filter((d) => d.id !== device.id));
                 onUpdateCables(
                   cables.filter(
@@ -2247,18 +3159,27 @@ export const Canvas: React.FC<CanvasProps> = ({
                 );
                 onSelectElement(null, null);
               }}
-              onEdit={() => setEditingDevice(device)}
+              onEdit={() => {
+                if (isCommissionMode) return;
+                setSelectedPropEuroblockKey(null);
+                setEditingDevice(device);
+              }}
               onTraceSignal={() => {
+                onSelectTool?.('tracer');
                 onSelectElement('device', device.id);
               }}
-              onCrossSheetLink={(port, isOutput) => {
-                setCrossSheetModal({
-                  isOpen: true,
-                  sourceDeviceId: device.id,
-                  sourcePort: port,
-                  isOutput,
-                });
-              }}
+              onCrossSheetLink={
+                isCommissionMode
+                  ? undefined
+                  : (port, isOutput) => {
+                      setCrossSheetModal({
+                        isOpen: true,
+                        sourceDeviceId: device.id,
+                        sourcePort: port,
+                        isOutput,
+                      });
+                    }
+              }
             />
           );
         })}
@@ -2325,9 +3246,18 @@ export const Canvas: React.FC<CanvasProps> = ({
         ))}
       </div>
 
+      {/* Pan Surface Shield: sits above canvas world (z-10) and below floating HUDs (z-30+)
+          so Pan mode and Option+drag block all accidental selection, hover, dragging, and wiring */}
+      {isPanLocked && (
+        <div
+          data-testid="canvas-pan-shield"
+          className={`absolute inset-0 z-20 ${isPanning ? 'cursor-grabbing' : 'cursor-grab'}`}
+        />
+      )}
+
       {/* Floating Real-Time Wire Compatibility HUD during Connection */}
       {wiringStart && hoveredTargetPort && (
-        <Surface className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-surface/95 border border-border rounded-xl px-4 py-2.5 shadow-2xl z-40 text-xs flex items-center gap-3 select-none backdrop-blur-md">
+        <Surface data-canvas-hud="true" className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-surface/95 border border-border rounded-xl px-4 py-2.5 shadow-2xl z-40 text-xs flex items-center gap-3 select-none backdrop-blur-md">
           {wirePreviewValidation && wirePreviewValidation.length > 0 ? (
             wirePreviewValidation[0].severity === 'error' ? (
               <div className="flex items-center gap-2 text-rose-400">
@@ -2389,7 +3319,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 
       {/* Floating Bottom Wire Helper when Dragging in Open Canvas */}
       {wiringStart && !hoveredTargetPort && (
-        <Surface className="absolute bottom-6 left-1/2 -translate-x-1/2 bg-surface/95 border border-accent/50 px-4 py-2 rounded-xl shadow-2xl flex items-center gap-3 z-40 backdrop-blur-md text-xs select-none">
+        <Surface data-canvas-hud="true" className="absolute bottom-6 left-1/2 -translate-x-1/2 bg-surface/95 border border-accent/50 px-4 py-2 rounded-xl shadow-2xl flex items-center gap-3 z-40 backdrop-blur-md text-xs select-none">
           <div className="flex items-center gap-2 text-sky-300">
             <Zap className="w-4 h-4 text-sky-400 animate-pulse" />
             <span>
@@ -2425,9 +3355,59 @@ export const Canvas: React.FC<CanvasProps> = ({
         </Surface>
       )}
 
-      {/* Floating Multi-Device Selection Action Bar */}
-      {selectedIds.size > 1 && (
-        <Surface className="absolute top-4 left-1/2 -translate-x-1/2 bg-surface/95 border border-border px-3 py-1.5 rounded-xl shadow-2xl flex items-center gap-2 z-40 backdrop-blur-md text-xs select-none">
+      {/* Floating Bottom Symbol Stamp Bar when Symbol Tool (S) is active */}
+      {currentTool === 'symbol' && !wiringStart && (
+        <Surface
+          data-testid="symbol-stamp-hud"
+          data-canvas-hud="true"
+          className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-surface/95 border border-accent/50 px-3 py-2 rounded-xl shadow-2xl flex items-center gap-2 z-40 backdrop-blur-md text-xs select-none max-w-[92%]"
+        >
+          <div className="flex items-center gap-1.5 text-sky-300 shrink-0">
+            <Shapes className="w-3.5 h-3.5 text-sky-400" />
+            <span className="font-medium whitespace-nowrap">Click any cable to attach:</span>
+          </div>
+          <Separator orientation="vertical" className="h-4" />
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {[
+              'textbox-callout',
+              'textbox-inline',
+              'avixa-conduit-callout',
+              'avixa-signal-flag',
+              'avixa-shield-ground',
+              'avixa-wall-plate',
+              'page-ref-out',
+              'page-ref-detail',
+            ].map((variant) => {
+              const preset = getPresetByVariant(variant as CanvasSymbol['variant']);
+              const isActive = activeSymbolPreset.variant === preset.variant;
+              return (
+                <Button
+                  key={preset.id}
+                  size="sm"
+                  variant={isActive ? 'primary' : 'secondary'}
+                  onPress={() => onChangeActiveSymbolPreset?.(preset)}
+                  className="h-6 px-2 text-[10px] rounded-md whitespace-nowrap shrink-0"
+                >
+                  {preset.shortName}
+                </Button>
+              );
+            })}
+          </div>
+          <Separator orientation="vertical" className="h-4" />
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => onSelectTool?.('select')}
+            className="h-6 px-2 text-[10px] text-muted shrink-0"
+          >
+            Done
+          </Button>
+        </Surface>
+      )}
+
+      {/* Floating Multi-Device Selection Action Bar (Design mode only) */}
+      {!isCommissionMode && selectedIds.size > 1 && (
+        <Surface data-canvas-hud="true" className="absolute top-4 left-1/2 -translate-x-1/2 bg-surface/95 border border-border px-3 py-1.5 rounded-xl shadow-2xl flex items-center gap-2 z-40 backdrop-blur-md text-xs select-none">
           <Chip size="sm" variant="soft" color="accent" className="font-semibold text-xs h-6">
             <Layers className="w-3.5 h-3.5 mr-1" />
             {selectedIds.size} devices selected
@@ -2485,9 +3465,9 @@ export const Canvas: React.FC<CanvasProps> = ({
         </Surface>
       )}
 
-      {/* Floating 70V Smart Tap Quick Inspector Panel when a 70V Speaker or Amp is Selected */}
+      {/* Floating 70V Smart Tap Quick Inspector Panel when a 70V Speaker or Amp is Selected (Design mode only) */}
       {(() => {
-        if (selectedCable || selectedIds.size !== 1) return null;
+        if (isCommissionMode || selectedCable || selectedIds.size !== 1) return null;
         const selDev = devices.find((d) => selectedIds.has(d.id));
         if (!selDev) return null;
 
@@ -2510,7 +3490,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           const availableTaps = getSpeakerAvailableTaps(selDev, zone.voltageMode);
 
           return (
-            <Surface className="absolute top-4 right-4 bg-surface/95 border border-border rounded-xl p-3.5 shadow-2xl w-76 z-35 text-xs backdrop-blur-md">
+            <Surface data-canvas-hud="true" className="absolute top-4 right-4 bg-surface/95 border border-border rounded-xl p-3.5 shadow-2xl w-76 z-35 text-xs backdrop-blur-md">
               <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-separator">
                 <div className="flex items-center gap-1.5 font-semibold text-foreground">
                   <Zap className="w-3.5 h-3.5 text-amber-400" />
@@ -2639,7 +3619,7 @@ export const Canvas: React.FC<CanvasProps> = ({
           if (ampZones.length === 0) return null;
 
           return (
-            <Surface className="absolute top-4 right-4 bg-surface/95 border border-border rounded-xl p-3.5 shadow-2xl w-76 z-35 text-xs backdrop-blur-md">
+            <Surface data-canvas-hud="true" className="absolute top-4 right-4 bg-surface/95 border border-border rounded-xl p-3.5 shadow-2xl w-76 z-35 text-xs backdrop-blur-md">
               <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-separator">
                 <div className="flex items-center gap-1.5 font-semibold text-foreground">
                   <Zap className="w-3.5 h-3.5 text-amber-400" />
@@ -2715,9 +3695,9 @@ export const Canvas: React.FC<CanvasProps> = ({
         return null;
       })()}
 
-      {/* Floating Selected Cable Inspector Panel */}
-      {selectedCable && (
-        <Surface className="absolute top-4 right-4 bg-surface/95 border border-border rounded-xl p-3.5 shadow-2xl w-76 max-h-[calc(100%-2rem)] overflow-y-auto z-35 text-xs backdrop-blur-md">
+      {/* Floating Selected Cable Inspector Panel (Design mode only) */}
+      {!isCommissionMode && selectedCable && (
+        <Surface data-canvas-hud="true" className="absolute top-4 right-4 bg-surface/95 border border-border rounded-xl p-3.5 shadow-2xl w-76 max-h-[calc(100%-2rem)] overflow-y-auto z-35 text-xs backdrop-blur-md">
           <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-separator">
             <div className="flex items-center gap-2 min-w-0">
               <span
@@ -2762,6 +3742,83 @@ export const Canvas: React.FC<CanvasProps> = ({
                 className="w-full h-8 text-xs px-2.5 font-mono"
               />
             </div>
+
+            {/* Attached Symbols: Text Boxes, AVIXA Symbols & Page References */}
+            <Card className="p-2.5 bg-background/80 border border-border space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[9.5px] font-semibold text-muted uppercase tracking-wider">
+                  Attach to Cable
+                </span>
+                <span className="text-[9.5px] font-mono text-sky-400 tabular-nums">
+                  {symbols.filter((s) => s.attachedCableId === selectedCable.id).length} attached
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => handleQuickAttachSymbolToCable(selectedCable.id, 'textbox-callout')}
+                  aria-label="Attach Text Box to selected cable"
+                  className="h-7 px-1.5 text-[10px] gap-1 whitespace-nowrap"
+                >
+                  <Type className="w-3 h-3 text-sky-400 shrink-0" />
+                  <span>Text Box</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => handleQuickAttachSymbolToCable(selectedCable.id, 'avixa-conduit-callout')}
+                  aria-label="Attach AVIXA Symbol to selected cable"
+                  className="h-7 px-1.5 text-[10px] gap-1 whitespace-nowrap"
+                >
+                  <Compass className="w-3 h-3 text-amber-400 shrink-0" />
+                  <span>AVIXA</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => handleQuickAttachSymbolToCable(selectedCable.id, 'page-ref-out')}
+                  aria-label="Attach Page Reference to selected cable"
+                  className="h-7 px-1.5 text-[10px] gap-1 whitespace-nowrap"
+                >
+                  <FileSymlink className="w-3 h-3 text-cyan-400 shrink-0" />
+                  <span>Page Ref</span>
+                </Button>
+              </div>
+
+              {symbols.some((s) => s.attachedCableId === selectedCable.id) && (
+                <div className="space-y-1 pt-1.5 border-t border-separator max-h-24 overflow-y-auto">
+                  {symbols
+                    .filter((s) => s.attachedCableId === selectedCable.id)
+                    .map((sym) => (
+                      <div
+                        key={sym.id}
+                        className="flex items-center justify-between gap-1.5 px-2 py-1 bg-surface/80 rounded-md border border-border/80 text-[10px]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onSelectElement('symbol', sym.id)}
+                          className="flex-1 text-left truncate font-mono text-foreground hover:text-sky-300 cursor-pointer"
+                        >
+                          {sym.text}
+                        </button>
+                        <Button
+                          isIconOnly
+                          size="sm"
+                          variant="ghost"
+                          onPress={() =>
+                            onUpdateSymbols?.(symbols.filter((s) => s.id !== sym.id))
+                          }
+                          aria-label={`Remove symbol ${sym.text}`}
+                          className="h-5 w-5 min-w-5 text-muted hover:text-rose-400"
+                        >
+                          <X className="w-3 h-3" />
+                        </Button>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </Card>
 
             {/* Quick AV CAD Labeling Tools */}
             <Card className="p-2.5 bg-background/80 border border-border space-y-2">
@@ -3289,6 +4346,24 @@ export const Canvas: React.FC<CanvasProps> = ({
         </Surface>
       )}
 
+      {/* Floating Selected Symbol Inspector Panel (Design mode only) */}
+      {!isCommissionMode && selectedSymbol && !selectedCable && (
+        <SymbolInspectorPanel
+          symbol={selectedSymbol}
+          cables={cables}
+          sheets={sheets}
+          onUpdateSymbol={(id, updates) => {
+            onUpdateSymbols?.(symbols.map((s) => (s.id === id ? { ...s, ...updates } : s)));
+          }}
+          onDeleteSymbol={(id) => {
+            onUpdateSymbols?.(symbols.filter((s) => s.id !== id));
+            onSelectElement(null, null);
+          }}
+          onClose={() => onSelectElement(null, null)}
+          onNavigateToSheet={onNavigateToSheet}
+        />
+      )}
+
       {/* Pending Annotation Modal */}
       <AppModal
         isOpen={Boolean(pendingAnnotationPos)}
@@ -3344,14 +4419,24 @@ export const Canvas: React.FC<CanvasProps> = ({
       {/* Edit Device Name / Properties Modal */}
       <AppModal
         isOpen={Boolean(editingDevice)}
-        onClose={() => setEditingDevice(null)}
-        maxWidthClass="max-w-lg"
+        onClose={() => {
+          setEditingDevice(null);
+          setSelectedPropEuroblockKey(null);
+        }}
+        maxWidthClass="max-w-2xl"
         icon={<Edit2 className="w-4 h-4" />}
         title="Edit Device Properties & Network"
         subtitle={editingDevice ? `${editingDevice.manufacturer} ${editingDevice.model}` : undefined}
         footer={
           <>
-            <Button size="sm" variant="ghost" onPress={() => setEditingDevice(null)}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                setEditingDevice(null);
+                setSelectedPropEuroblockKey(null);
+              }}
+            >
               Cancel
             </Button>
             <Button
@@ -3363,6 +4448,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                   devices.map((d) => (d.id === editingDevice.id ? editingDevice : d))
                 );
                 setEditingDevice(null);
+                setSelectedPropEuroblockKey(null);
               }}
             >
               Save Changes
@@ -3372,19 +4458,36 @@ export const Canvas: React.FC<CanvasProps> = ({
       >
         {editingDevice && (
           <div className="space-y-3.5">
-            <div>
-              <Label className="text-[10px] text-muted font-mono uppercase block mb-1">
-                Custom Display Name
-              </Label>
-              <Input
-                type="text"
-                aria-label="Custom Display Name"
-                value={editingDevice.customName || editingDevice.productName || editingDevice.model}
-                onChange={(e) =>
-                  setEditingDevice({ ...editingDevice, customName: e.target.value })
-                }
-                className="w-full h-8 text-xs px-2.5"
-              />
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <Label className="text-[10px] text-muted font-mono uppercase block mb-1">
+                  Device Tag / ID
+                </Label>
+                <Input
+                  type="text"
+                  aria-label="Device Tag or ID"
+                  value={editingDevice.deviceTag || ''}
+                  placeholder="e.g. SW-01"
+                  onChange={(e) =>
+                    setEditingDevice({ ...editingDevice, deviceTag: e.target.value })
+                  }
+                  className="w-full h-8 text-xs px-2.5 font-mono font-bold uppercase"
+                />
+              </div>
+              <div className="col-span-2">
+                <Label className="text-[10px] text-muted font-mono uppercase block mb-1">
+                  Custom Display Name
+                </Label>
+                <Input
+                  type="text"
+                  aria-label="Custom Display Name"
+                  value={editingDevice.customName || editingDevice.productName || editingDevice.model}
+                  onChange={(e) =>
+                    setEditingDevice({ ...editingDevice, customName: e.target.value })
+                  }
+                  className="w-full h-8 text-xs px-2.5"
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
@@ -3683,6 +4786,72 @@ export const Canvas: React.FC<CanvasProps> = ({
               );
             })()}
 
+            {/* CS-X Euroblock Pinouts & Wire Colors Editor */}
+            {(() => {
+              const euroPorts: { key: string; port: PortDefinition; isOutput: boolean }[] = [
+                ...editingDevice.inputs
+                  .filter(isEuroblockPort)
+                  .map((port) => ({ key: `in:${port.id}`, port, isOutput: false })),
+                ...editingDevice.outputs
+                  .filter(isEuroblockPort)
+                  .map((port) => ({ key: `out:${port.id}`, port, isOutput: true })),
+              ];
+              if (euroPorts.length === 0) return null;
+
+              const activeEntry =
+                euroPorts.find((e) => e.key === selectedPropEuroblockKey) || euroPorts[0];
+
+              return (
+                <div className="space-y-2.5 pt-1 border-t border-border">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-[10px] text-sky-400 font-mono uppercase tracking-wider flex items-center gap-1.5">
+                      <SlidersHorizontal className="w-3 h-3" />
+                      <span>CS-X Euroblock Pinouts &amp; Wire Colors ({euroPorts.length})</span>
+                    </Label>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1">
+                    {euroPorts.map((entry) => {
+                      const isActive = entry.key === activeEntry.key;
+                      return (
+                        <button
+                          key={entry.key}
+                          type="button"
+                          onClick={() => setSelectedPropEuroblockKey(entry.key)}
+                          className={`px-2 py-1 rounded border font-mono text-[10px] transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-sky-500/20 border-sky-400 text-sky-300 font-semibold'
+                              : 'bg-surface border-border text-muted hover:text-foreground hover:border-slate-500'
+                          }`}
+                        >
+                          {getCleanPortLabel(entry.port)} ({getShortConnectorTag(entry.port)})
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <EuroblockPinoutEditor
+                    port={activeEntry.port}
+                    onChange={(updatedPort) => {
+                      setEditingDevice({
+                        ...editingDevice,
+                        inputs: activeEntry.isOutput
+                          ? editingDevice.inputs
+                          : editingDevice.inputs.map((p) =>
+                              p.id === activeEntry.port.id ? updatedPort : p
+                            ),
+                        outputs: activeEntry.isOutput
+                          ? editingDevice.outputs.map((p) =>
+                              p.id === activeEntry.port.id ? updatedPort : p
+                            )
+                          : editingDevice.outputs,
+                      });
+                    }}
+                  />
+                </div>
+              );
+            })()}
+
             <div>
               <Label className="text-[10px] text-muted font-mono uppercase block mb-1">
                 Engineering Notes
@@ -3698,6 +4867,67 @@ export const Canvas: React.FC<CanvasProps> = ({
               />
             </div>
           </div>
+        )}
+      </AppModal>
+
+      {/* Direct CS-X Euroblock Pinout & Wire Color Modal */}
+      <AppModal
+        isOpen={Boolean(editingEuroblockPort)}
+        onClose={() => setEditingEuroblockPort(null)}
+        maxWidthClass="max-w-2xl"
+        icon={<SlidersHorizontal className="w-4 h-4" />}
+        title="Customize CS-X Euroblock Pinout & Wire Colors"
+        subtitle={
+          editingEuroblockPort
+            ? `${editingEuroblockPort.deviceTag} · ${getCleanPortLabel(editingEuroblockPort.port)} (${getShortConnectorTag(editingEuroblockPort.port)})`
+            : undefined
+        }
+        footer={
+          <>
+            <Button size="sm" variant="ghost" onPress={() => setEditingEuroblockPort(null)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              onPress={() => {
+                if (!editingEuroblockPort) return;
+                onUpdateDevices(
+                  devices.map((d) => {
+                    if (d.id !== editingEuroblockPort.deviceId) return d;
+                    return editingEuroblockPort.isOutput
+                      ? {
+                          ...d,
+                          outputs: d.outputs.map((p) =>
+                            p.id === editingEuroblockPort.port.id ? editingEuroblockPort.port : p
+                          ),
+                        }
+                      : {
+                          ...d,
+                          inputs: d.inputs.map((p) =>
+                            p.id === editingEuroblockPort.port.id ? editingEuroblockPort.port : p
+                          ),
+                        };
+                  })
+                );
+                setEditingEuroblockPort(null);
+              }}
+            >
+              Save Pinout
+            </Button>
+          </>
+        }
+      >
+        {editingEuroblockPort && (
+          <EuroblockPinoutEditor
+            port={editingEuroblockPort.port}
+            onChange={(updatedPort) =>
+              setEditingEuroblockPort({
+                ...editingEuroblockPort,
+                port: updatedPort,
+              })
+            }
+          />
         )}
       </AppModal>
 
@@ -3750,7 +4980,8 @@ export const Canvas: React.FC<CanvasProps> = ({
                 crossSheetModal.sourcePort.id,
                 cableTag,
                 cableType,
-                crossSheetModal.sourcePort.signalCategory
+                crossSheetModal.sourcePort.signalCategory,
+                crossSheetModal.isOutput
               );
             }
             setCrossSheetModal(null);

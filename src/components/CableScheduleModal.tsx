@@ -6,6 +6,7 @@ import {
   Ruler,
   Cable as CableIcon,
   MapPin,
+  Tag,
 } from 'lucide-react';
 import {
   Button,
@@ -28,6 +29,7 @@ interface CableScheduleModalProps {
   sheets: CanvasSheet[];
   activeSheetId: string;
   onUpdateCable?: (cableId: string, updates: Partial<CableConnection>) => void;
+  onOpenWireLabelStudio?: () => void;
 }
 
 const SIGNAL_OPTIONS = [
@@ -49,6 +51,7 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
   sheets,
   activeSheetId,
   onUpdateCable,
+  onOpenWireLabelStudio,
 }) => {
   const [filterScope, setFilterScope] = useState<'current' | 'all'>('all');
   const [search, setSearch] = useState('');
@@ -228,6 +231,20 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
               </strong>
             </span>
             <div className="flex items-center gap-2">
+              {onOpenWireLabelStudio && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => {
+                    onClose();
+                    onOpenWireLabelStudio();
+                  }}
+                  className="gap-1.5 border border-border whitespace-nowrap"
+                >
+                  <Tag className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Wire Labels</span>
+                </Button>
+              )}
               <Button size="sm" variant="primary" onPress={handleExportCsv} className="gap-1.5">
                 <Download className="w-3.5 h-3.5" />
                 <span>Export CSV</span>
@@ -511,25 +528,35 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
         </div>
       </AppModal>
 
-      {modelPickerTargetCableId && (
-        <CableModelLibraryModal
-          isOpen={Boolean(modelPickerTargetCableId)}
-          onClose={() => setModelPickerTargetCableId(null)}
-          onSelectModel={(model) => {
-            if (modelPickerTargetCableId && onUpdateCable) {
-              onUpdateCable(modelPickerTargetCableId, {
-                cableModelId: model.id,
-                cableModelName: model.model,
-                cableManufacturer: model.manufacturer,
-                cablePartNumber: model.partNumber,
-                cableType: model.fullName,
-                color: model.defaultColorHex,
-              });
-            }
-            setModelPickerTargetCableId(null);
-          }}
-        />
-      )}
+      {modelPickerTargetCableId && (() => {
+        const targetCable = sheets
+          .flatMap((s) => s.cables)
+          .find((c) => c.id === modelPickerTargetCableId);
+        return (
+          <CableModelLibraryModal
+            isOpen={Boolean(modelPickerTargetCableId)}
+            onClose={() => setModelPickerTargetCableId(null)}
+            initialCategory={targetCable?.signalCategory}
+            selectedModelId={targetCable?.cableModelId}
+            onSelectModel={(model) => {
+              if (modelPickerTargetCableId && onUpdateCable) {
+                const updates: Partial<CableConnection> = {
+                  cableModelId: model.id,
+                  cableModelName: model.model,
+                  cableManufacturer: model.manufacturer,
+                  cablePartNumber: model.partNumber,
+                  cableType: model.fullName,
+                };
+                if (model.defaultColorHex) {
+                  updates.color = model.defaultColorHex;
+                }
+                onUpdateCable(modelPickerTargetCableId, updates);
+              }
+              setModelPickerTargetCableId(null);
+            }}
+          />
+        );
+      })()}
     </>
   );
 };

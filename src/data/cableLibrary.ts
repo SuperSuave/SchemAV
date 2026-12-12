@@ -359,6 +359,19 @@ export const DEFAULT_CABLE_MODELS: CableModel[] = [
 
   // --- USB & FIBER ---
   {
+    id: 'liberty-hdmi-aoc',
+    model: 'DL-HDM-AOC',
+    manufacturer: 'Liberty AV',
+    partNumber: 'DL-HDM-AOC-15M',
+    fullName: 'Liberty Active Optical 4K60 HDMI 2.0 Cable',
+    description: 'Plenum-rated Active Optical Cable (AOC) transmitting uncompressed 18Gbps 4K60 4:4:4 HDR HDMI video up to 50m.',
+    signalCategory: 'video',
+    jacketRating: 'CMP (Plenum)',
+    gaugeOrConstruction: 'Hybrid OM3 Fiber + Copper HDMI 2.0 AOC',
+    defaultColorHex: '#EAB308',
+    recommendedMaxDistanceMeters: 50,
+  },
+  {
     id: 'liberty-usb3-aoc',
     model: 'DL-USB3-AOC',
     manufacturer: 'Liberty AV',

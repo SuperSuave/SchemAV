@@ -17,6 +17,7 @@ import {
   ToggleButtonGroup,
 } from '@heroui/react';
 import { METERS_TO_FEET } from '../data/cableLibrary';
+import { DEFAULT_DEVICE_TEMPLATES } from '../data/defaultComponents';
 import { AppModal } from './ui/HeroHelpers';
 
 interface BomModalProps {
@@ -49,6 +50,19 @@ export const BomModal: React.FC<BomModalProps> = ({ isOpen, onClose, sheets }) =
     sheet.devices.forEach((dev) => {
       const key = `${dev.manufacturer}___${dev.model}`;
       if (!deviceGroups[key]) {
+        const matchedTemplate = DEFAULT_DEVICE_TEMPLATES.find(
+          (t) =>
+            t.id === dev.templateId ||
+            (t.manufacturer === dev.manufacturer && t.model === dev.model)
+        );
+        const resolvedPowerWatts =
+          typeof dev.powerConsumptionWatts === 'number'
+            ? dev.powerConsumptionWatts
+            : typeof matchedTemplate?.powerConsumptionWatts === 'number'
+            ? matchedTemplate.powerConsumptionWatts
+            : dev.category === 'speaker'
+            ? 0
+            : 45;
         deviceGroups[key] = {
           model: dev.productName ? `${dev.productName} (${dev.modelNumber || dev.model})` : dev.model,
           rawModel: dev.modelNumber || dev.model,
@@ -56,7 +70,7 @@ export const BomModal: React.FC<BomModalProps> = ({ isOpen, onClose, sheets }) =
           category: dev.category,
           rackUnits: dev.rackUnits || 0,
           qty: 1,
-          powerWatts: 45,
+          powerWatts: resolvedPowerWatts,
           locations: dev.location ? [dev.location] : [],
           devices: [dev],
         };

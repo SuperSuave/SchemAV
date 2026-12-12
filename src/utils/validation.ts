@@ -1,9 +1,10 @@
-import { CableConnection, PlacedDevice, PortDefinition, ValidationIssue } from '../types/cad';
+import { CableConnection, EuroblockDisplayMode, PlacedDevice, PortDefinition, ValidationIssue } from '../types/cad';
 import {
   getDeviceLayout,
   calculateRequiredHorizontalGap,
   MIN_VERTICAL_DEVICE_GAP,
 } from './cadLayout';
+import { buildWiredPortMap } from './euroblock';
 import { findConstantVoltageZones } from './constantVoltage';
 
 export function validateCable(
@@ -195,11 +196,12 @@ export function validateCable(
     });
   }
 
-  // AC Mains into DC low voltage
-  if (
-    fromPort.voltageOrLevel === 'line-ac' &&
-    toPort.voltageOrLevel === 'low-voltage'
-  ) {
+  // AC Mains into DC low voltage (check both connector type and voltage level in either direction)
+  const isFromAc = fromPort.connectorType === 'IEC-AC' || fromPort.voltageOrLevel === 'line-ac';
+  const isToAc = toPort.connectorType === 'IEC-AC' || toPort.voltageOrLevel === 'line-ac';
+  const isFromDc = fromPort.connectorType === 'DC-Barrel' || fromPort.voltageOrLevel === 'low-voltage';
+  const isToDc = toPort.connectorType === 'DC-Barrel' || toPort.voltageOrLevel === 'low-voltage';
+  if ((isFromAc && isToDc) || (isToAc && isFromDc)) {
     issues.push({
       id: `err-ac-to-dc-${cable.id}`,
       cableId: cable.id,
@@ -249,7 +251,9 @@ export function validateCable(
 
 export function validateAllCables(
   devices: PlacedDevice[],
-  cables: CableConnection[]
+  cables: CableConnection[],
+  sheetDevices?: PlacedDevice[],
+  euroblockMode: EuroblockDisplayMode = 'wired'
 ): ValidationIssue[] {
   const allIssues: ValidationIssue[] = [];
   for (const cable of cables) {
@@ -257,12 +261,17 @@ export function validateAllCables(
     allIssues.push(...issues);
   }
 
-  // 3. LAYOUT & RACEWAY CLEARANCE VALIDATION
-  // Check horizontal spacing between connected blocks
+  // 3. LAYOUT & RACEWAY CLEARANCE VALIDATION (strictly scoped to current sheet devices)
+  const layoutDevices = sheetDevices ?? devices;
+  const layoutDeviceMap = new Map(layoutDevices.map((d) => [d.id, d]));
+  const wiredPortMap = buildWiredPortMap(cables);
+
+  // Check horizontal spacing between connected blocks on the same sheet
   const checkedPairs = new Set<string>();
   for (const cable of cables) {
-    const fromDev = devices.find((d) => d.id === cable.fromDeviceId);
-    const toDev = devices.find((d) => d.id === cable.toDeviceId);
+    if (cable.isCrossSheet) continue;
+    const fromDev = layoutDeviceMap.get(cable.fromDeviceId);
+    const toDev = layoutDeviceMap.get(cable.toDeviceId);
     if (!fromDev || !toDev) continue;
 
     const pairKey = [fromDev.id, toDev.id].sort().join('<->');
@@ -271,7 +280,10 @@ export function validateAllCables(
 
     const leftDev = fromDev.x <= toDev.x ? fromDev : toDev;
     const rightDev = fromDev.x <= toDev.x ? toDev : fromDev;
-    const leftLayout = getDeviceLayout(leftDev);
+    const leftLayout = getDeviceLayout(leftDev, {
+      wiredPortIds: wiredPortMap.get(leftDev.id),
+      euroblockMode,
+    });
     const actualGap = rightDev.x - (leftDev.x + leftLayout.deviceWidth);
     const requiredGap = calculateRequiredHorizontalGap(leftDev, rightDev, cables);
 
@@ -291,13 +303,19 @@ export function validateAllCables(
     }
   }
 
-  // Check vertical 1-space clearance between blocks sharing a column
-  for (let i = 0; i < devices.length; i++) {
-    for (let j = i + 1; j < devices.length; j++) {
-      const devA = devices[i];
-      const devB = devices[j];
-      const aLayout = getDeviceLayout(devA);
-      const bLayout = getDeviceLayout(devB);
+  // Check vertical 1-space clearance & overlaps between blocks sharing a column on the same sheet
+  for (let i = 0; i < layoutDevices.length; i++) {
+    for (let j = i + 1; j < layoutDevices.length; j++) {
+      const devA = layoutDevices[i];
+      const devB = layoutDevices[j];
+      const aLayout = getDeviceLayout(devA, {
+        wiredPortIds: wiredPortMap.get(devA.id),
+        euroblockMode,
+      });
+      const bLayout = getDeviceLayout(devB, {
+        wiredPortIds: wiredPortMap.get(devB.id),
+        euroblockMode,
+      });
 
       const sharesColumn =
         devA.x < devB.x + bLayout.deviceWidth &&
@@ -309,14 +327,20 @@ export function validateAllCables(
         const topLayout = devA.y <= devB.y ? aLayout : bLayout;
         const actualVGap = bottomDev.y - (topDev.y + topLayout.totalHeight);
 
-        if (actualVGap >= 0 && actualVGap < MIN_VERTICAL_DEVICE_GAP) {
+        if (actualVGap < MIN_VERTICAL_DEVICE_GAP) {
+          const isOverlap = actualVGap < 0;
           allIssues.push({
             id: `warn-v-clearance-${devA.id}-${devB.id}`,
             cableId: '',
             severity: 'warning',
-            title: 'Vertical Spacing Below Minimum (1 Space)',
-            message: `"${topDev.model}" and "${bottomDev.model}" have only ${actualVGap}px vertical space (minimum 1 space / 20px required).`,
-            recommendation: 'Maintain at least 1 grid square (20px) vertical space between stacked blocks.',
+            title: isOverlap
+              ? 'Overlapping Device Blocks'
+              : 'Vertical Spacing Below Minimum (1 Space)',
+            message: isOverlap
+              ? `"${topDev.model}" and "${bottomDev.model}" overlap vertically by ${Math.abs(actualVGap)}px.`
+              : `"${topDev.model}" and "${bottomDev.model}" have only ${actualVGap}px vertical space (minimum 1 space / 20px required).`,
+            recommendation:
+              'Maintain at least 1 grid square (20px) vertical space between stacked blocks.',
             fromDeviceId: topDev.id,
             fromPortName: '',
             toDeviceId: bottomDev.id,
@@ -434,84 +458,22 @@ export function checkPortCompatibility(
   fromPort: PortDefinition,
   toPort: PortDefinition
 ): boolean {
-  if (fromPort.id === toPort.id) return false;
-
   // Direction check: must connect Output to Input (or Bidirectional)
   if (fromPort.direction === 'output' && toPort.direction === 'output') return false;
   if (fromPort.direction === 'input' && toPort.direction === 'input') return false;
 
-  // Power ports (IEC-AC / DC)
+  // Power ports (IEC-AC / DC): block hazardous AC mains <-> DC low-voltage mismatches
   if (isPowerPort(fromPort) || isPowerPort(toPort)) {
-    return isPowerPort(fromPort) && isPowerPort(toPort);
-  }
-
-  // Strict connector type matching:
-  // HDMI to HDMI only
-  if (fromPort.connectorType === 'HDMI' || toPort.connectorType === 'HDMI') {
-    return fromPort.connectorType === 'HDMI' && toPort.connectorType === 'HDMI';
-  }
-
-  // SDI to SDI only
-  if (fromPort.connectorType === 'SDI' || toPort.connectorType === 'SDI') {
-    return fromPort.connectorType === 'SDI' && toPort.connectorType === 'SDI';
-  }
-
-  // DisplayPort to DisplayPort only
-  if (fromPort.connectorType === 'DisplayPort' || toPort.connectorType === 'DisplayPort') {
-    return fromPort.connectorType === 'DisplayPort' && toPort.connectorType === 'DisplayPort';
-  }
-
-  // HDBaseT to HDBaseT only
-  if (fromPort.connectorType === 'HDBaseT' || toPort.connectorType === 'HDBaseT') {
-    return fromPort.connectorType === 'HDBaseT' && toPort.connectorType === 'HDBaseT';
-  }
-
-  // USB-C to USB-C only
-  if (fromPort.connectorType === 'USB-C' || toPort.connectorType === 'USB-C') {
-    return fromPort.connectorType === 'USB-C' && toPort.connectorType === 'USB-C';
-  }
-
-  // Other USB types (A / B)
-  if (fromPort.signalCategory === 'usb' || toPort.signalCategory === 'usb') {
-    return fromPort.signalCategory === 'usb' && toPort.signalCategory === 'usb';
-  }
-
-  // Speakon to Speakon only (speaker level)
-  if (fromPort.connectorType === 'Speakon' || toPort.connectorType === 'Speakon') {
-    return fromPort.connectorType === 'Speakon' && toPort.connectorType === 'Speakon';
-  }
-
-  // XLR to XLR with gain structure safety
-  if (fromPort.connectorType === 'XLR' || toPort.connectorType === 'XLR') {
-    if (fromPort.connectorType !== toPort.connectorType) return false;
-    // Don't feed line into mic without padding
-    if (fromPort.voltageOrLevel === 'line' && toPort.voltageOrLevel === 'mic') return false;
+    if (!isPowerPort(fromPort) || !isPowerPort(toPort)) return false;
+    const isFromAc = fromPort.connectorType === 'IEC-AC' || fromPort.voltageOrLevel === 'line-ac';
+    const isToAc = toPort.connectorType === 'IEC-AC' || toPort.voltageOrLevel === 'line-ac';
+    const isFromDc = fromPort.connectorType === 'DC-Barrel' || fromPort.voltageOrLevel === 'low-voltage';
+    const isToDc = toPort.connectorType === 'DC-Barrel' || toPort.voltageOrLevel === 'low-voltage';
+    if ((isFromAc && isToDc) || (isToAc && isFromDc)) return false;
     return true;
   }
 
-  // RS-232 to RS-232 only
-  if (fromPort.connectorType === 'RS-232' || toPort.connectorType === 'RS-232') {
-    return fromPort.connectorType === 'RS-232' && toPort.connectorType === 'RS-232';
-  }
-
-  // RJ45 (Network & Dante)
-  if (fromPort.connectorType === 'RJ45' || toPort.connectorType === 'RJ45') {
-    if (fromPort.connectorType !== toPort.connectorType) return false;
-    const isNetOrDante1 = fromPort.signalCategory === 'network' || fromPort.signalCategory === 'dante';
-    const isNetOrDante2 = toPort.signalCategory === 'network' || toPort.signalCategory === 'dante';
-    return isNetOrDante1 && isNetOrDante2;
-  }
-
-  // Euroblock
-  if (fromPort.connectorType === 'Euroblock' || toPort.connectorType === 'Euroblock') {
-    if (fromPort.connectorType !== toPort.connectorType) return false;
-    if (fromPort.signalCategory === 'audio-speaker' || toPort.signalCategory === 'audio-speaker') {
-      return fromPort.signalCategory === 'audio-speaker' && toPort.signalCategory === 'audio-speaker';
-    }
-    return fromPort.signalCategory === toPort.signalCategory;
-  }
-
-  // Dangerous overload prevention
+  // Dangerous speaker overload prevention
   if (
     fromPort.signalCategory === 'audio-speaker' &&
     (toPort.signalCategory === 'audio-line' || toPort.signalCategory === 'audio-mic')
@@ -525,6 +487,93 @@ export function checkPortCompatibility(
     return false;
   }
 
+  // Strict video digital connectors:
+  if (fromPort.connectorType === 'HDMI' || toPort.connectorType === 'HDMI') {
+    return fromPort.connectorType === 'HDMI' && toPort.connectorType === 'HDMI';
+  }
+  if (fromPort.connectorType === 'SDI' || toPort.connectorType === 'SDI') {
+    return fromPort.connectorType === 'SDI' && toPort.connectorType === 'SDI';
+  }
+  if (fromPort.connectorType === 'DisplayPort' || toPort.connectorType === 'DisplayPort') {
+    return fromPort.connectorType === 'DisplayPort' && toPort.connectorType === 'DisplayPort';
+  }
+  if (fromPort.connectorType === 'HD15' || toPort.connectorType === 'HD15') {
+    return fromPort.connectorType === 'HD15' && toPort.connectorType === 'HD15';
+  }
+
+  // HDBaseT <-> HDBaseT or HDBaseT <-> RJ45 video (DTP / Digital Link)
+  if (fromPort.connectorType === 'HDBaseT' || toPort.connectorType === 'HDBaseT') {
+    const other = fromPort.connectorType === 'HDBaseT' ? toPort : fromPort;
+    return (
+      other.connectorType === 'HDBaseT' ||
+      (other.connectorType === 'RJ45' && other.signalCategory === 'video')
+    );
+  }
+
+  // USB ports (USB-C, USB-A, USB-B can interconnect via standard USB cables)
+  if (fromPort.signalCategory === 'usb' || toPort.signalCategory === 'usb') {
+    return fromPort.signalCategory === 'usb' && toPort.signalCategory === 'usb';
+  }
+
+  // Speakon to Speakon only (speaker level)
+  if (fromPort.connectorType === 'Speakon' || toPort.connectorType === 'Speakon') {
+    return fromPort.connectorType === 'Speakon' && toPort.connectorType === 'Speakon';
+  }
+
+  // RS-232 to RS-232 or RS-232 <-> Euroblock control (captive screw COM ports)
+  if (fromPort.connectorType === 'RS-232' || toPort.connectorType === 'RS-232') {
+    const other = fromPort.connectorType === 'RS-232' ? toPort : fromPort;
+    return (
+      other.connectorType === 'RS-232' ||
+      (other.connectorType === 'Euroblock' && other.signalCategory === 'control')
+    );
+  }
+
+  // RJ45: Video (DTP/Digital Link), Network, Dante, and IP Control
+  if (fromPort.connectorType === 'RJ45' || toPort.connectorType === 'RJ45') {
+    if (fromPort.connectorType !== toPort.connectorType) return false;
+    // RJ45 video only connects to RJ45 video (HDBaseT case already handled above)
+    if (fromPort.signalCategory === 'video' || toPort.signalCategory === 'video') {
+      return fromPort.signalCategory === 'video' && toPort.signalCategory === 'video';
+    }
+    const ipCategories = new Set(['network', 'dante', 'control']);
+    return ipCategories.has(fromPort.signalCategory) && ipCategories.has(toPort.signalCategory);
+  }
+
+  // Balanced Analog Audio (XLR <-> XLR, Euroblock <-> Euroblock, and XLR <-> Euroblock)
+  const isBalancedAudioConnector = (c: PortDefinition['connectorType']) =>
+    c === 'XLR' || c === 'Euroblock';
+  const isAnalogMicOrLine = (s: PortDefinition['signalCategory']) =>
+    s === 'audio-mic' || s === 'audio-line';
+
+  if (
+    isBalancedAudioConnector(fromPort.connectorType) &&
+    isBalancedAudioConnector(toPort.connectorType) &&
+    isAnalogMicOrLine(fromPort.signalCategory) &&
+    isAnalogMicOrLine(toPort.signalCategory)
+  ) {
+    // Don't feed line level directly into a mic-only input without pad
+    if (
+      (fromPort.voltageOrLevel === 'line' || fromPort.signalCategory === 'audio-line') &&
+      toPort.voltageOrLevel === 'mic'
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  // Euroblock speaker or control
+  if (fromPort.connectorType === 'Euroblock' || toPort.connectorType === 'Euroblock') {
+    if (fromPort.connectorType !== toPort.connectorType) return false;
+    if (fromPort.signalCategory === 'audio-speaker' || toPort.signalCategory === 'audio-speaker') {
+      return fromPort.signalCategory === 'audio-speaker' && toPort.signalCategory === 'audio-speaker';
+    }
+    return fromPort.signalCategory === toPort.signalCategory;
+  }
+
   // Fallback: exact connector and category match
-  return fromPort.connectorType === toPort.connectorType && fromPort.signalCategory === toPort.signalCategory;
+  return (
+    fromPort.connectorType === toPort.connectorType &&
+    fromPort.signalCategory === toPort.signalCategory
+  );
 }

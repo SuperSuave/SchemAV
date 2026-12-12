@@ -14,6 +14,7 @@ export type ConnectorType =
   | 'SDI'
   | 'DisplayPort'
   | 'HDBaseT'
+  | 'HD15'
   | 'XLR'
   | 'Euroblock'
   | 'Speakon'
@@ -29,6 +30,14 @@ export type ConnectorType =
   | 'IEC-AC'
   | 'DC-Barrel';
 
+export type EuroblockDisplayMode = 'wired' | 'expanded' | 'collapsed';
+
+export interface EuroblockPin {
+  pinNumber: number; // 1-based captive screw slot index (e.g. 1..5)
+  label: string; // Pin function label inside bracket (e.g. "L+", "L-", "⏚", "TX", "RX", "GND")
+  wireColor?: string; // Conductor color code outside pin box (e.g. "RED", "BLK", "SH", "WHT", "GRN")
+}
+
 export interface PortDefinition {
   id: string;
   name: string;
@@ -39,6 +48,10 @@ export interface PortDefinition {
   voltageOrLevel?: 'mic' | 'line' | 'speaker-8ohm' | 'speaker-70v' | 'poe' | 'line-ac' | 'low-voltage';
   maxBandwidthOrFormat?: string; // e.g. "4K60 4:4:4", "1080p", "1Gbps Dante", "+4dBu"
   amplifierRatedPowerWatts?: number; // Rated output power for 70V/100V or 8-ohm amplifier channels (e.g. 600W)
+  portGroup?: string; // Optional section group label for tall devices (e.g. "VIDEO / AUDIO IN", "DTP INPUTS")
+  connectorLabel?: string; // Optional explicit external border tag (e.g. "CS-5", "HD15", "RJ45")
+  euroblockPins?: EuroblockPin[]; // Captive screw terminal pinout & conductor color mapping
+  isExpanded?: boolean; // Optional per-port override for expanding/collapsing CS-X conductor breakout
 }
 
 export type EquipmentCategory =
@@ -56,6 +69,7 @@ export type EquipmentCategory =
 
 export interface DeviceTemplate {
   id: string;
+  deviceTag?: string; // Standardized schematic reference designator (e.g. "SW-01", "ERX-07", "DSP-01")
   model: string; // Model number or primary identifier
   productName?: string; // Product name (e.g. "Core 110f Unified DSP")
   modelNumber?: string; // Specific model / SKU (e.g. "Q-SYS-CORE-110F")
@@ -84,6 +98,7 @@ export interface DeviceTemplate {
 export interface PlacedDevice {
   id: string;
   templateId: string;
+  deviceTag?: string; // Standardized schematic reference designator (e.g. "SW-01", "DSP-01")
   customName?: string;
   model: string;
   productName?: string;
@@ -107,7 +122,9 @@ export interface PlacedDevice {
   speakerVoltageMode?: '70v' | '100v'; // Constant-voltage system mode
   availableTaps?: number[]; // Available multi-tap selector options (e.g. [1.87, 3.75, 7.5, 15, 30])
   amplifierChannelWatts?: number; // Rated output wattage per amplifier channel (e.g. 600W)
+  powerConsumptionWatts?: number;
   notes?: string;
+  commissioning?: DeviceCommissioningRecord;
 }
 
 export type RackAccessoryType = 'blank-solid' | 'blank-vented' | 'shelf' | 'cable-manager';
@@ -146,6 +163,9 @@ export interface CableConnection {
   notes?: string;
   isCustomColor?: boolean;
   waypoints?: { x: number; y: number }[]; // Manual user-defined bend nodes
+  fromTerminationDetailId?: string; // Assigned termination detail spec ID at source end (e.g. "109", "131")
+  toTerminationDetailId?: string; // Assigned termination detail spec ID at destination end (e.g. "103", "132")
+  commissioning?: CableCommissioningRecord;
 }
 
 export interface ValidationIssue {
@@ -172,6 +192,64 @@ export interface AnnotationPin {
   createdAt: string;
 }
 
+export type CableSymbolCategory = 'textbox' | 'avixa' | 'page-ref';
+
+export type CableSymbolVariant =
+  // Text Box variants
+  | 'textbox-callout'
+  | 'textbox-inline'
+  | 'textbox-note'
+  // AVIXA Standard Schematic Symbols (AVIXA F501.01 / F502.01)
+  | 'avixa-signal-flag'
+  | 'avixa-conduit-callout'
+  | 'avixa-shield-ground'
+  | 'avixa-wall-plate'
+  | 'avixa-rack-boundary'
+  | 'avixa-inline-pad'
+  | 'avixa-bulkhead'
+  | 'avixa-bundle-slash'
+  // Page Reference / Off-Page Connector Symbols
+  | 'page-ref-out'
+  | 'page-ref-in'
+  | 'page-ref-bi'
+  | 'page-ref-detail';
+
+export type TextBoxBorderStyle = 'solid' | 'dashed' | 'none';
+
+export interface CanvasSymbol {
+  id: string;
+  category: CableSymbolCategory;
+  variant: CableSymbolVariant;
+  /** Primary display text (e.g. text box content, AVIXA tag like '1" EMT', or sheet ref like 'AV-102') */
+  text: string;
+  /** Optional secondary line (e.g. signal description, grid zone 'C4', or conductor spec) */
+  subtext?: string;
+  /** Optional cable ID this symbol is attached to. When set, position tracks the cable path dynamically. */
+  attachedCableId?: string | null;
+  /** Normalized position along the attached cable polyline [0.05..0.95] */
+  cablePositionT?: number;
+  /** Offset from cable anchor point (e.g. for leader callouts, text boxes, or above/below cable flags) */
+  offsetX?: number;
+  offsetY?: number;
+  /** World coordinates used when freestanding (not attached to a cable) or as fallback */
+  x: number;
+  y: number;
+  /** Optional target sheet ID for Page Reference symbols to enable click-to-jump */
+  targetSheetId?: string;
+  /** Optional drawing zone coordinate for Page Reference symbols (e.g. 'B4') */
+  sheetZone?: string;
+  /** Optional custom stroke/accent color (if omitted and attached to cable, inherits cable color) */
+  color?: string;
+  /** Whether to inherit color from the attached cable (default true) */
+  inheritCableColor?: boolean;
+  /** Text box styling */
+  borderStyle?: TextBoxBorderStyle;
+  fontSize?: number;
+  width?: number;
+  /** Optional flip direction for directional flags & page references */
+  flipped?: boolean;
+}
+
 export interface CanvasSheet {
   id: string;
   name: string;
@@ -180,6 +258,7 @@ export interface CanvasSheet {
   devices: PlacedDevice[];
   cables: CableConnection[];
   annotations: AnnotationPin[];
+  symbols?: CanvasSymbol[];
 }
 
 export interface RevisionEntry {
@@ -201,6 +280,62 @@ export interface ProjectMetadata {
   date: string;
   notes: string;
   revisions?: RevisionEntry[];
+  signOff?: {
+    signed: boolean;
+    signee: string;
+    signedAt?: string;
+  };
+  commissioningSignOff?: ProjectCommissioningSignOff;
+}
+
+export type WorkspaceMode = 'design' | 'commission';
+
+export type CableCommissioningStatus =
+  | 'unpulled'
+  | 'pulled'
+  | 'terminated'
+  | 'tested'
+  | 'verified'
+  | 'fault';
+
+export type ContinuityTestResult = 'not-tested' | 'pass' | 'fail';
+
+export interface CableCommissioningRecord {
+  status: CableCommissioningStatus;
+  measuredLengthMeters?: number;
+  continuityResult?: ContinuityTestResult;
+  signalTestNote?: string;
+  faultNote?: string;
+  testedBy?: string;
+  updatedAt?: string;
+}
+
+export type DeviceCommissioningStatus =
+  | 'pending'
+  | 'mounted'
+  | 'powered'
+  | 'configured'
+  | 'verified'
+  | 'fault';
+
+export interface DeviceCommissioningRecord {
+  status: DeviceCommissioningStatus;
+  serialNumber?: string;
+  macAddress?: string;
+  firmwareVersion?: string;
+  verifiedIp?: string;
+  installedLocation?: string;
+  verifiedBy?: string;
+  updatedAt?: string;
+  notes?: string;
+}
+
+export interface ProjectCommissioningSignOff {
+  leadTechnician?: string;
+  clientRepresentative?: string;
+  commissioningDate?: string;
+  acceptanceStatus?: 'in-progress' | 'conditional' | 'accepted';
+  generalNotes?: string;
 }
 
 export interface CableColorStandard {

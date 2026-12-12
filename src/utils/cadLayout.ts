@@ -1,95 +1,209 @@
-import { PlacedDevice, PortDefinition, CableConnection } from '../types/cad';
+import {
+  PlacedDevice,
+  PortDefinition,
+  CableConnection,
+  EuroblockDisplayMode,
+  EuroblockPin,
+} from '../types/cad';
 import { isPowerPort } from './validation';
+import {
+  getEuroblockPins,
+  getExpandedEuroblockRowSpan,
+  shouldExpandEuroblock,
+} from './euroblock';
 
 export const GRID_SIZE = 20;
-export const HEADER_HEIGHT = 40; // Exactly 2 squares high (y: 0 to 40)
-export const PORT_ROW_HEIGHT = 20; // Exactly 1 square per port row (60, 80, 100...)
+export const HEADER_HEIGHT = 60; // Exactly 3 squares high (y: 0 to 60) for Device Tag, Product Name & Make/Model
+export const PORT_ROW_HEIGHT = 20; // Exactly 1 square per port row
 export const SPACE_BEFORE_FOOTER = 20; // Exactly 1 square empty space between bottom port and footer
 export const FOOTER_HEIGHT = 20; // Exactly 1 square high
+
+// External border connector & CS-X breakout horizontal outsets (exact 20px CAD grid multiples)
+export const CONNECTOR_TAB_OUTSET = 40; // 2 grid squares for external border connector tabs (HDMI, RJ45, CS-5)
+export const EUROBLOCK_BREAKOUT_OUTSET = 60; // 3 grid squares for expanded CS-X pin box + conductors + jacket capsule
 
 // Standards for CAD component spacing:
 export const MIN_VERTICAL_DEVICE_GAP = 20; // Exactly 1 grid space (20px) minimum between devices vertically
 export const BASE_HORIZONTAL_BADGE_CLEARANCE = 200; // 100px source stub + 100px destination stub (20px gap + 60px badge + 20px buffer)
 export const CABLE_LANE_WIDTH = 20; // 1 grid space (20px) per distinct cable type / raceway lane
 
+export interface DeviceLayoutOptions {
+  wiredPortIds?: Set<string>;
+  euroblockMode?: EuroblockDisplayMode;
+}
+
+export interface PortLayoutEntry {
+  port: PortDefinition;
+  y: number; // Exact center anchor Y (always a multiple of 20px)
+  topY: number; // Visual top of this port's allocated vertical band
+  bandHeight: number; // Total allocated vertical band height (20px for standard, 60px/100px for expanded CS-X)
+  rowSpan: number; // Integer number of 20px rows consumed
+  isExpanded: boolean;
+  pins: EuroblockPin[] | null;
+  outsetX: number; // Horizontal distance outside device wall to the cable connection pin (40px or 60px)
+}
+
+export interface PortGroupHeaderEntry {
+  label: string;
+  y: number; // Center Y of the 20px group divider band
+  side: 'left' | 'right';
+}
+
 export interface DeviceLayout {
   totalPortRows: number;
   totalHeight: number;
   deviceWidth: number;
+  maxLeftOutset: number;
+  maxRightOutset: number;
   // Relative coordinates inside the device (y relative to device.y)
-  signalInputPositions: { port: PortDefinition; y: number }[];
-  outputPositions: { port: PortDefinition; y: number }[];
-  powerPortPosition: { port: PortDefinition; y: number } | null;
+  signalInputPositions: PortLayoutEntry[];
+  outputPositions: PortLayoutEntry[];
+  groupHeaders: PortGroupHeaderEntry[];
+  powerPortPosition: PortLayoutEntry | null;
   footerTop: number;
+}
+
+function layoutPortColumn(
+  ports: PortDefinition[],
+  side: 'left' | 'right',
+  options: DeviceLayoutOptions
+): {
+  entries: PortLayoutEntry[];
+  headers: PortGroupHeaderEntry[];
+  rowsUsed: number;
+  maxOutset: number;
+} {
+  const wiredPortIds = options.wiredPortIds;
+  const mode = options.euroblockMode ?? 'wired';
+  const hasAnyGroup = ports.some((p) => Boolean(p.portGroup));
+
+  const entries: PortLayoutEntry[] = [];
+  const headers: PortGroupHeaderEntry[] = [];
+  let cursorRow = 1; // Row 1 center is HEADER_HEIGHT + 20
+  let lastGroup: string | undefined = undefined;
+  let maxOutset = ports.length > 0 ? CONNECTOR_TAB_OUTSET : 0;
+
+  for (const port of ports) {
+    if (hasAnyGroup && port.portGroup && port.portGroup !== lastGroup) {
+      headers.push({
+        label: port.portGroup,
+        y: HEADER_HEIGHT + cursorRow * PORT_ROW_HEIGHT,
+        side,
+      });
+      lastGroup = port.portGroup;
+      cursorRow += 1;
+    }
+
+    const isWired = Boolean(wiredPortIds?.has(port.id));
+    const pins = getEuroblockPins(port);
+    const expanded = Boolean(pins && shouldExpandEuroblock(port, isWired, mode));
+    const rowSpan = expanded && pins ? getExpandedEuroblockRowSpan(pins.length) : 1;
+    const centerRow = cursorRow + Math.floor(rowSpan / 2);
+    const y = HEADER_HEIGHT + centerRow * PORT_ROW_HEIGHT;
+    const bandHeight = rowSpan * PORT_ROW_HEIGHT;
+    const topY = y - bandHeight / 2;
+    const outsetX = expanded ? EUROBLOCK_BREAKOUT_OUTSET : CONNECTOR_TAB_OUTSET;
+
+    maxOutset = Math.max(maxOutset, outsetX);
+
+    entries.push({
+      port,
+      y,
+      topY,
+      bandHeight,
+      rowSpan,
+      isExpanded: expanded,
+      pins,
+      outsetX,
+    });
+
+    cursorRow += rowSpan;
+  }
+
+  const rowsUsed = cursorRow - 1;
+  return { entries, headers, rowsUsed, maxOutset };
 }
 
 /**
  * Computes deterministic, grid-snapped layout for any device:
- * - Header: exactly 2 squares high (40px)
- * - Row 1 (first in/out): 1 square below header (y = 60px)
- * - Each following in/out: 1 square below (y = 80px, 100px, ...)
- * - Power in port: always lower-left corner (y = 40 + totalPortRows * 20)
- * - Square space of 20px before footer (from bottom port to footerTop)
- * - Footer: exactly 1 square high (20px), starting after the square space
- * - Total height: (4 + totalPortRows) * 20 (always a whole grid multiple)
+ * - Header: exactly 3 squares high (60px)
+ * - Section group dividers: 1 square (20px) whenever portGroup changes
+ * - Compact port: 1 square (20px), outer pin at ±40px
+ * - Expanded CS-X Euroblock: odd grid span (3 or 5 squares), center anchor strictly on 20px grid, outer pin at ±60px
+ * - Power in port: lower-left corner with 1 square gap below last signal input
+ * - Square space of 20px before footer
+ * - Footer: 20px high
+ * - Total height: always an exact 20px CAD grid multiple
  */
 export function getDeviceLayout(
-  device: PlacedDevice | { inputs: PortDefinition[]; outputs: PortDefinition[]; width?: number }
+  device: PlacedDevice | { inputs: PortDefinition[]; outputs: PortDefinition[]; width?: number },
+  options: DeviceLayoutOptions = {}
 ): DeviceLayout {
   const powerPort = device.inputs.find(isPowerPort);
   const signalInputs = device.inputs.filter((p) => !isPowerPort(p));
   const outputs = device.outputs;
 
+  const leftCol = layoutPortColumn(signalInputs, 'left', options);
+  const rightCol = layoutPortColumn(outputs, 'right', options);
+
   // Power port has exactly a single 20px gap row between the last signal input and the power inlet
-  const powerRow = powerPort
-    ? (signalInputs.length > 0 ? signalInputs.length + 2 : 1)
-    : 0;
-  const totalPortRows = Math.max(signalInputs.length, outputs.length, powerRow, 2);
+  const powerPins = powerPort ? getEuroblockPins(powerPort) : null;
+  const powerIsWired = Boolean(powerPort && options.wiredPortIds?.has(powerPort.id));
+  const powerExpanded = Boolean(
+    powerPort &&
+      powerPins &&
+      shouldExpandEuroblock(powerPort, powerIsWired, options.euroblockMode ?? 'wired')
+  );
+  const powerRowSpan = powerExpanded && powerPins ? getExpandedEuroblockRowSpan(powerPins.length) : 1;
+  const powerStartRow = powerPort ? (leftCol.rowsUsed > 0 ? leftCol.rowsUsed + 2 : 1) : 0;
+  const powerCenterRow = powerPort ? powerStartRow + Math.floor(powerRowSpan / 2) : 0;
+  const powerEndRow = powerPort ? powerStartRow + powerRowSpan - 1 : 0;
+  const totalPortRows = Math.max(leftCol.rowsUsed, rightCol.rowsUsed, powerEndRow, 2);
 
-  // Each port center is aligned with a CAD grid line (multiples of 20):
-  // Row 1: y = 40 + 1 * 20 = 60px
-  // Row 2: y = 40 + 2 * 20 = 80px
-  // Row k: y = 40 + k * 20
-  const signalInputPositions = signalInputs.map((port, idx) => ({
-    port,
-    y: HEADER_HEIGHT + (idx + 1) * PORT_ROW_HEIGHT,
-  }));
-
-  const outputPositions = outputs.map((port, idx) => ({
-    port,
-    y: HEADER_HEIGHT + (idx + 1) * PORT_ROW_HEIGHT,
-  }));
-
-  const powerPortPosition = powerPort
+  const powerPortPosition: PortLayoutEntry | null = powerPort
     ? {
         port: powerPort,
-        y: HEADER_HEIGHT + powerRow * PORT_ROW_HEIGHT, // Exactly 1 gap below the last signal input
+        y: HEADER_HEIGHT + powerCenterRow * PORT_ROW_HEIGHT,
+        topY:
+          HEADER_HEIGHT +
+          powerCenterRow * PORT_ROW_HEIGHT -
+          (powerRowSpan * PORT_ROW_HEIGHT) / 2,
+        bandHeight: powerRowSpan * PORT_ROW_HEIGHT,
+        rowSpan: powerRowSpan,
+        isExpanded: powerExpanded,
+        pins: powerPins,
+        outsetX: powerExpanded ? EUROBLOCK_BREAKOUT_OUTSET : CONNECTOR_TAB_OUTSET,
       }
     : null;
 
-  // Bottom-most port is at HEADER_HEIGHT + totalPortRows * 20.
+  // Bottom-most row center is at HEADER_HEIGHT + totalPortRows * 20.
   // One square space of 20px before the footer starts:
   const footerTop = HEADER_HEIGHT + (totalPortRows + 1) * PORT_ROW_HEIGHT;
-  // Footer is 20px high (1 square):
-  const totalHeight = footerTop + FOOTER_HEIGHT; // = HEADER_HEIGHT + (totalPortRows + 2) * 20
+  const totalHeight = footerTop + FOOTER_HEIGHT;
 
   const deviceWidth = Math.round((device.width || 260) / GRID_SIZE) * GRID_SIZE;
+  const maxLeftOutset = Math.max(leftCol.maxOutset, powerPortPosition ? powerPortPosition.outsetX : 0);
+  const maxRightOutset = rightCol.maxOutset;
 
   return {
     totalPortRows,
     totalHeight,
     deviceWidth,
-    signalInputPositions,
-    outputPositions,
+    maxLeftOutset,
+    maxRightOutset,
+    signalInputPositions: leftCol.entries,
+    outputPositions: rightCol.entries,
+    groupHeaders: [...leftCol.headers, ...rightCol.headers],
     powerPortPosition,
     footerTop,
   };
 }
 
 export function calculateDeviceHeight(
-  device: PlacedDevice | { inputs: PortDefinition[]; outputs: PortDefinition[] }
+  device: PlacedDevice | { inputs: PortDefinition[]; outputs: PortDefinition[] },
+  options: DeviceLayoutOptions = {}
 ): number {
-  return getDeviceLayout(device).totalHeight;
+  return getDeviceLayout(device, options).totalHeight;
 }
 
 /**
@@ -181,8 +295,18 @@ export function constrainDevicePosition(
     outputs: [],
   };
 
+  const wiredMap = new Map<string, Set<string>>();
+  for (const c of cables) {
+    if (!wiredMap.has(c.fromDeviceId)) wiredMap.set(c.fromDeviceId, new Set());
+    if (!wiredMap.has(c.toDeviceId)) wiredMap.set(c.toDeviceId, new Set());
+    wiredMap.get(c.fromDeviceId)!.add(c.fromPortId);
+    wiredMap.get(c.toDeviceId)!.add(c.toPortId);
+  }
+
   for (const other of otherDevices) {
-    const otherLayout = getDeviceLayout(other);
+    const otherLayout = getDeviceLayout(other, {
+      wiredPortIds: wiredMap.get(other.id),
+    });
 
     // 1. Vertical Separation Constraint (Single 20px space minimum when sharing column)
     const sharesColumn =
@@ -240,7 +364,7 @@ export function constrainDevicePosition(
   }
 
   // Keep devices strictly within canvas bounds
-  snapX = Math.max(20, Math.min(3200 - targetLayout.deviceWidth - 20, snapX));
+  snapX = Math.max(60, Math.min(3200 - targetLayout.deviceWidth - 60, snapX));
   snapY = Math.max(20, Math.min(2400 - targetLayout.totalHeight - 20, snapY));
 
   return {
@@ -256,9 +380,18 @@ export function constrainDevicePosition(
  */
 export function autoSpaceSheetDevices(
   devices: PlacedDevice[],
-  cables: CableConnection[] = []
+  cables: CableConnection[] = [],
+  euroblockMode: EuroblockDisplayMode = 'wired'
 ): PlacedDevice[] {
   if (devices.length <= 1) return devices;
+
+  const wiredMap = new Map<string, Set<string>>();
+  for (const c of cables) {
+    if (!wiredMap.has(c.fromDeviceId)) wiredMap.set(c.fromDeviceId, new Set());
+    if (!wiredMap.has(c.toDeviceId)) wiredMap.set(c.toDeviceId, new Set());
+    wiredMap.get(c.fromDeviceId)!.add(c.fromPortId);
+    wiredMap.get(c.toDeviceId)!.add(c.toPortId);
+  }
 
   // Group devices into horizontal columns (within 100px X of each other)
   const sortedByX = [...devices].sort((a, b) => a.x - b.x);
@@ -293,7 +426,10 @@ export function autoSpaceSheetDevices(
 
     for (let rIdx = 0; rIdx < col.length; rIdx++) {
       const dev = col[rIdx];
-      const layout = getDeviceLayout(dev);
+      const layout = getDeviceLayout(dev, {
+        wiredPortIds: wiredMap.get(dev.id),
+        euroblockMode,
+      });
       maxColWidth = Math.max(maxColWidth, layout.deviceWidth);
 
       if (rIdx > 0) {
@@ -312,7 +448,7 @@ export function autoSpaceSheetDevices(
     // Determine required gap to the next column
     if (cIdx < columns.length - 1) {
       const nextCol = columns[cIdx + 1];
-      let maxReqGap = BASE_HORIZONTAL_BADGE_CLEARANCE + 40; // minimum 200px
+      let maxReqGap = BASE_HORIZONTAL_BADGE_CLEARANCE + 40; // minimum 240px
 
       for (const devA of col) {
         for (const devB of nextCol) {
