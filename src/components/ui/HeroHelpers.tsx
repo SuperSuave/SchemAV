@@ -6,6 +6,7 @@ import {
   Checkbox,
   Label,
 } from '@heroui/react';
+import { ESCAPE_PRIORITY, useEscapeDismiss } from '../../hooks/useEscapeDismiss';
 
 export interface AppModalProps {
   isOpen: boolean;
@@ -40,11 +41,13 @@ export const AppModal: React.FC<AppModalProps> = ({
   bodyClassName = 'p-5',
   children,
 }) => {
+  useEscapeDismiss(isOpen, onClose, ESCAPE_PRIORITY.MODAL);
+
   if (!isOpen) return null;
 
   return (
     <Modal isOpen={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <Modal.Backdrop variant="blur" isDismissable>
+      <Modal.Backdrop variant="blur" isDismissable isKeyboardDismissDisabled>
         <Modal.Container size={containerSize} scroll="inside" placement="center" className="p-4">
           <Modal.Dialog
             className={`w-full ${maxWidthClass} ${dialogClassName} flex flex-col overflow-hidden bg-surface border border-border rounded-xl shadow-2xl p-0`}

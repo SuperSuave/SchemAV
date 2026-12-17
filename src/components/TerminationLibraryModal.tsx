@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -24,6 +24,7 @@ import {
   WORKMANSHIP_LEGEND_RULES,
 } from '../data/terminationDetails';
 import { TerminationDetailSvg, TerminationLegendSvg } from './TerminationDetailSvg';
+import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 
 export interface TerminationContextCable {
   cable: CableConnection;
@@ -87,7 +88,7 @@ export const TerminationLibraryModal: React.FC<TerminationLibraryModalProps> = (
   onAssignDetailToCableEnd,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('project');
   const [selectedDetailId, setSelectedDetailId] = useState<string>(
     initialDetailId || TERMINATION_DETAILS[0].id
   );
@@ -96,31 +97,8 @@ export const TerminationLibraryModal: React.FC<TerminationLibraryModalProps> = (
   // On mobile (< lg), toggle between list view and detail inspector
   const [mobileShowDetail, setMobileShowDetail] = useState<boolean>(Boolean(initialDetailId));
 
-  // Reset view when modal opens with a new target detail or cable context
-  useEffect(() => {
-    if (!isOpen) return;
-    if (initialDetailId && TERMINATION_DETAIL_BY_ID.has(initialDetailId)) {
-      setSelectedDetailId(initialDetailId);
-      setMobileShowDetail(true);
-    } else {
-      setMobileShowDetail(false);
-    }
-    setSearchQuery('');
-    setCategoryFilter('all');
-  }, [isOpen, initialDetailId, contextCable?.cable.id, contextCable?.direction]);
-
-  // Close on Escape
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, onClose]);
+  // Close on Escape (participates in centralized LIFO escape stack)
+  useEscapeDismiss(isOpen, onClose, ESCAPE_PRIORITY.MODAL);
 
   const projectUsages = useMemo(() => collectProjectTerminationUsage(sheets), [sheets]);
 
@@ -128,6 +106,27 @@ export const TerminationLibraryModal: React.FC<TerminationLibraryModalProps> = (
     () => new Map(projectUsages.map((u) => [u.detail.id, u])),
     [projectUsages]
   );
+
+  const projectUsageRef = useRef({ projectUsages, projectUsageById });
+  projectUsageRef.current = { projectUsages, projectUsageById };
+
+  // Reset view when modal opens with a new target detail or cable context
+  useEffect(() => {
+    if (!isOpen) return;
+    const { projectUsages: usages, projectUsageById: usageMap } = projectUsageRef.current;
+    if (initialDetailId && TERMINATION_DETAIL_BY_ID.has(initialDetailId)) {
+      setSelectedDetailId(initialDetailId);
+      setMobileShowDetail(true);
+      setCategoryFilter(usageMap.has(initialDetailId) ? 'project' : 'all');
+    } else {
+      setMobileShowDetail(false);
+      setCategoryFilter('project');
+      if (usages.length > 0) {
+        setSelectedDetailId(usages[0].detail.id);
+      }
+    }
+    setSearchQuery('');
+  }, [isOpen, initialDetailId, contextCable?.cable.id, contextCable?.direction]);
 
   // Live cable lookup from sheets so explicit assignment state stays reactive
   const liveContextCable = useMemo(() => {
@@ -163,6 +162,7 @@ export const TerminationLibraryModal: React.FC<TerminationLibraryModalProps> = (
         d.shortTitle.toLowerCase().includes(q) ||
         d.sheetRef.toLowerCase().includes(q) ||
         d.recommendedFor.toLowerCase().includes(q) ||
+        Boolean(d.searchAliases?.some((alias) => alias.toLowerCase().includes(q))) ||
         d.pins.some(
           (p) =>
             p.wireLabel.toLowerCase().includes(q) ||
@@ -189,7 +189,7 @@ export const TerminationLibraryModal: React.FC<TerminationLibraryModalProps> = (
       role="dialog"
       aria-modal="true"
       aria-label="Termination Standards Library"
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center sm:p-4"
+      className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -403,7 +403,7 @@ export const TerminationLibraryModal: React.FC<TerminationLibraryModalProps> = (
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search #101–132, Phoenix, XLR, eBUS, RJ45..."
+                  placeholder="Search #101–132, Captive Screw, Phoenix, XLR, eBUS, RJ45..."
                   aria-label="Search termination standards"
                   className="w-full h-10 pl-9 pr-9 rounded-xl bg-field-background border border-field-border text-xs sm:text-sm text-foreground placeholder:text-field-placeholder focus:outline-none focus:border-focus"
                 />
@@ -423,8 +423,8 @@ export const TerminationLibraryModal: React.FC<TerminationLibraryModalProps> = (
               <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                 {(
                   [
-                    { id: 'all', label: `All (${TERMINATION_DETAILS.length})` },
                     { id: 'project', label: `In Project (${projectUsages.length})` },
+                    { id: 'all', label: `All (${TERMINATION_DETAILS.length})` },
                     ...TERMINATION_CATEGORIES.map((c) => ({
                       id: c.id,
                       label: c.label,
@@ -534,7 +534,7 @@ export const TerminationLibraryModal: React.FC<TerminationLibraryModalProps> = (
                   className="min-h-[38px] px-3 rounded-xl border border-border bg-surface text-xs font-medium text-sky-300 inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Browse All 32 Standards</span>
+                  <span>Browse All {TERMINATION_DETAILS.length} Standards</span>
                 </button>
                 <span className="font-mono text-xs text-muted">
                   Sheet {activeDetail.sheetRef}
@@ -581,10 +581,18 @@ export const TerminationLibraryModal: React.FC<TerminationLibraryModalProps> = (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div className="rounded-xl bg-surface border border-border px-3 py-2.5">
                   <div className="text-[11px] text-muted">
-                    {activeDetail.stripSpecs.jacketStrip ? 'Jacket Strip' : 'Bare Conductor'}
+                    {activeDetail.stripSpecs.jacketStrip &&
+                    activeDetail.stripSpecs.jacketStrip !== activeDetail.stripSpecs.bareConductor
+                      ? 'Jacket / Bare Strip'
+                      : activeDetail.stripSpecs.jacketStrip
+                      ? 'Jacket Strip'
+                      : 'Bare Conductor'}
                   </div>
-                  <div className="font-mono text-sm font-bold text-foreground tabular-nums mt-0.5">
-                    {activeDetail.stripSpecs.jacketStrip || activeDetail.stripSpecs.bareConductor}
+                  <div className="font-mono text-sm font-bold text-foreground tabular-nums mt-0.5 truncate">
+                    {activeDetail.stripSpecs.jacketStrip &&
+                    activeDetail.stripSpecs.jacketStrip !== activeDetail.stripSpecs.bareConductor
+                      ? `${activeDetail.stripSpecs.jacketStrip} · ${activeDetail.stripSpecs.bareConductor}`
+                      : activeDetail.stripSpecs.jacketStrip || activeDetail.stripSpecs.bareConductor}
                   </div>
                 </div>
                 <div className="rounded-xl bg-surface border border-border px-3 py-2.5">
@@ -594,7 +602,13 @@ export const TerminationLibraryModal: React.FC<TerminationLibraryModalProps> = (
                   </div>
                 </div>
                 <div className="rounded-xl bg-surface border border-border px-3 py-2.5">
-                  <div className="text-[11px] text-muted">Heat-Shrink Collar</div>
+                  <div className="text-[11px] text-muted">
+                    {activeDetail.category === 'audio-xlr'
+                      ? 'Collar Past Housing'
+                      : activeDetail.geometry === 'rj45-plug'
+                      ? 'Strain Relief'
+                      : 'Collar Overhang'}
+                  </div>
                   <div className="font-mono text-sm font-bold text-foreground tabular-nums mt-0.5 flex items-center gap-1.5">
                     <span
                       className="w-2.5 h-2.5 rounded-xs border border-white/20 shrink-0"
@@ -602,12 +616,13 @@ export const TerminationLibraryModal: React.FC<TerminationLibraryModalProps> = (
                       aria-hidden="true"
                     />
                     <span className="truncate">
-                      {activeDetail.stripSpecs.collarLength} {collarMeta.shortLabel}
+                      {activeDetail.stripSpecs.collarLength}{' '}
+                      {activeDetail.stripSpecs.collarLength === 'N/A' ? '' : collarMeta.shortLabel}
                     </span>
                   </div>
                 </div>
                 <div className="rounded-xl bg-surface border border-border px-3 py-2.5">
-                  <div className="text-[11px] text-muted">Wrap Label</div>
+                  <div className="text-[11px] text-muted">Label Gap</div>
                   <div className="font-mono text-sm font-bold text-foreground tabular-nums mt-0.5">
                     {activeDetail.stripSpecs.labelOffset} · 8pt
                   </div>
@@ -665,8 +680,10 @@ export const TerminationLibraryModal: React.FC<TerminationLibraryModalProps> = (
                             : pin.isNc
                             ? 'No Connect'
                             : pin.isShield
-                            ? '3/16" Clear Shrink'
-                            : '1/8" Bare'}
+                            ? 'Clear Heat Shrink'
+                            : activeDetail.geometry.startsWith('rj45')
+                            ? 'T568B Pair'
+                            : `${activeDetail.stripSpecs.bareConductor} Bare`}
                         </div>
                       </div>
                     );

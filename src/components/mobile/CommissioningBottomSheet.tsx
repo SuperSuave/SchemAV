@@ -27,6 +27,7 @@ import {
   SIGNAL_CATEGORY_LABELS,
 } from '../../utils/mobileField';
 import { FEET_TO_METERS, METERS_TO_FEET } from '../../data/cableLibrary';
+import { ESCAPE_PRIORITY, useEscapeDismiss } from '../../hooks/useEscapeDismiss';
 
 interface CommissioningBottomSheetProps {
   cable: CableConnection | null;
@@ -103,14 +104,7 @@ export const CommissioningBottomSheet: React.FC<CommissioningBottomSheetProps> =
     }
   }, [cable, deviceRecord]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, onClose]);
+  useEscapeDismiss(isOpen, onClose, ESCAPE_PRIORITY.MODAL);
 
   if (!isOpen) return null;
 

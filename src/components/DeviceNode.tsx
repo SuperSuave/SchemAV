@@ -142,12 +142,15 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
   const devY = Math.round(device.y / 20) * 20;
 
   const primaryTag = device.deviceTag || device.customName || device.model;
-  const functionalTitle = device.deviceTag
+  const rawFunctionalTitle = device.deviceTag
     ? device.customName || device.productName || device.model
     : device.productName || device.model;
+  const functionalTitle = rawFunctionalTitle !== primaryTag ? rawFunctionalTitle : '';
   const modelMeta = [
     device.manufacturer,
-    device.model,
+    device.model && device.model !== primaryTag && device.model !== functionalTitle
+      ? device.model
+      : null,
     device.modelNumber && device.modelNumber !== device.model ? device.modelNumber : null,
   ]
     .filter(Boolean)

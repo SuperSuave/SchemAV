@@ -52,6 +52,7 @@ import { collectProjectTerminationUsage } from '../data/terminationDetails';
 import {
   appendTerminationDetailPages,
   computeTerminationDetailPageCount,
+  prerenderTerminationDetailImages,
 } from './terminationPdfExport';
 
 export interface PdfExportOptions {
@@ -161,7 +162,8 @@ function resolvePortPoint(
 export function createProjectPdfDocument(
   sheets: CanvasSheet[],
   metadata: ProjectMetadata,
-  options: PdfExportOptions
+  options: PdfExportOptions,
+  preRenderedTerminationImages?: Record<string, string>
 ): jsPDF {
   const resolvedPage = resolvePdfPageDimensions({
     pageSize: options.pageSize as PdfPageSizeId,
@@ -1692,6 +1694,7 @@ export function createProjectPdfDocument(
       onPageDone: () => {
         currentPageNum++;
       },
+      preRenderedImages: preRenderedTerminationImages,
     });
   }
 
@@ -1707,12 +1710,30 @@ export function createProjectPdfDocument(
   return doc;
 }
 
-export function exportProjectToPdf(
+export async function exportProjectToPdf(
   sheets: CanvasSheet[],
   metadata: ProjectMetadata,
   options: PdfExportOptions
 ) {
-  const doc = createProjectPdfDocument(sheets, metadata, options);
+  let preRenderedTerminationImages: Record<string, string> | undefined;
+  if (options.includeTerminationDetails) {
+    const selectedSheets = sheets.filter((s) => options.sheetIds.includes(s.id));
+    const sheetsToRender = selectedSheets.length > 0 ? selectedSheets : sheets;
+    const terminationUsages = collectProjectTerminationUsage(
+      sheets,
+      sheetsToRender.map((s) => s.id)
+    );
+    if (terminationUsages.length > 0) {
+      preRenderedTerminationImages = await prerenderTerminationDetailImages(terminationUsages);
+    }
+  }
+
+  const doc = createProjectPdfDocument(
+    sheets,
+    metadata,
+    options,
+    preRenderedTerminationImages
+  );
   const resolvedPage = resolvePdfPageDimensions({
     pageSize: options.pageSize as PdfPageSizeId,
     orientation: options.orientation,

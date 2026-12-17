@@ -28,6 +28,7 @@ import {
   getProjectDevices,
   getUniqueProjectCables,
 } from '../utils/commissioning';
+import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 
 export type CommissioningFilter = 'all' | 'remaining' | 'faults' | 'verified';
 export type CommissioningEntityTab = 'cables' | 'devices';
@@ -72,6 +73,12 @@ export const CommissioningSidebar: React.FC<CommissioningSidebarProps> = ({
     const t = window.setTimeout(() => setConfirmReset(false), 4000);
     return () => window.clearTimeout(t);
   }, [confirmReset]);
+
+  useEscapeDismiss(
+    confirmReset,
+    () => setConfirmReset(false),
+    ESCAPE_PRIORITY.POPOVER_INLINE_CANCEL
+  );
 
   const stats = useMemo(() => computeCommissioningStats(sheets), [sheets]);
   const uniqueCables = useMemo(() => getUniqueProjectCables(sheets), [sheets]);

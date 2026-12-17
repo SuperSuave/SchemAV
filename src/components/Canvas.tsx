@@ -144,6 +144,7 @@ import {
   ToggleButtonGroup,
 } from '@heroui/react';
 import { AppModal, AppSelect } from './ui/HeroHelpers';
+import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 import {
   CableModel,
   getAllCableModels,
@@ -680,6 +681,26 @@ export const Canvas: React.FC<CanvasProps> = ({
   // Cable inspector length unit & library modal state
   const [cableLengthUnit, setCableLengthUnit] = useState<'meters' | 'feet'>('meters');
   const [isCableLibraryOpen, setIsCableLibraryOpen] = useState(false);
+
+  // Cancel active wiring or in-progress marquee/zone draw on Escape
+  useEscapeDismiss(
+    Boolean(wiringStart),
+    () => {
+      setWiringStart(null);
+      setHoveredTargetPort(null);
+      setWirePreviewValidation(null);
+    },
+    ESCAPE_PRIORITY.GESTURE
+  );
+
+  useEscapeDismiss(
+    Boolean(selectionBox || draftZone),
+    () => {
+      setSelectionBox(null);
+      setDraftZone(null);
+    },
+    ESCAPE_PRIORITY.GESTURE
+  );
 
   // Coordinate transformation from screen to live canvas world coordinates
   const getCanvasCoords = (clientX: number, clientY: number): Point => {

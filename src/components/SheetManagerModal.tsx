@@ -20,6 +20,7 @@ import {
   TextArea,
 } from '@heroui/react';
 import { AppModal } from './ui/HeroHelpers';
+import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 
 interface SheetManagerModalProps {
   isOpen: boolean;
@@ -52,6 +53,12 @@ export const SheetManagerModal: React.FC<SheetManagerModalProps> = ({
       setDeleteConfirmId(null);
     }
   }, [isOpen, sheets, activeSheetId]);
+
+  useEscapeDismiss(
+    isOpen && deleteConfirmId !== null,
+    () => setDeleteConfirmId(null),
+    ESCAPE_PRIORITY.INLINE_CANCEL
+  );
 
   const selectedSheet =
     localSheets.find((s) => s.id === selectedEditId) || localSheets[0];

@@ -17,8 +17,8 @@ import { createAsBuiltReportPdf } from './asBuiltPdfExport';
 import { getUniqueProjectCables } from './commissioning';
 import { PROJECT_TEMPLATES } from '../data/templates';
 
-test('defaults match AVIXA F501.01 and Panduit PanTher LS8EQ standards (10 pt, Auto repeat)', () => {
-  assert.equal(DEFAULT_WIRE_LABEL_CONFIG.fontSizePt, 10);
+test('defaults match AVIXA F501.01 and Panduit PanTher LS8EQ standards (8 pt, Auto repeat)', () => {
+  assert.equal(DEFAULT_WIRE_LABEL_CONFIG.fontSizePt, 8);
   assert.equal(DEFAULT_WIRE_LABEL_CONFIG.repeatLines, 'auto');
   assert.equal(DEFAULT_WIRE_LABEL_CONFIG.copiesPerCable, 2);
   assert.equal(DEFAULT_WIRE_LABEL_CONFIG.includeColorBar, false);
@@ -80,20 +80,19 @@ test('generates strict Cable-ID-only CSV exports (single-line auto-repeat by def
   const entries = getUniqueProjectCables(PROJECT_TEMPLATES[0].sheets).slice(0, 2);
   const firstId = entries[0].cable.cableIdTag;
 
-  // Panduit LS8EQ Auto mode (default 10 pt): outputs single Cable_ID column (LS8EQ repeats until full)
+  // Panduit LS8EQ Auto mode (default 8 pt): outputs single Cable_ID column (LS8EQ repeats until full)
   const panduitAutoCsv = generatePanduitLs8eqCsv(entries, {
     ...DEFAULT_WIRE_LABEL_CONFIG,
     printerProfile: 'panduit-ls8eq',
     presetId: 'S100X150VAC',
-    fontSizePt: 10,
     repeatLines: 'auto',
     copiesPerCable: 2,
   });
   const autoLines = panduitAutoCsv.split('\r\n');
   assert.equal(autoLines.length, 5);
   assert.equal(autoLines[0], 'Cassette_Part,Font_Size_Pt,End_Copy,Repeat_Mode,Cable_ID');
-  assert.equal(autoLines[1], `S100X150VAC,10pt,END-A,AUTO (3x),${firstId}`);
-  assert.equal(autoLines[2], `S100X150VAC,10pt,END-B,AUTO (3x),${firstId}`);
+  assert.equal(autoLines[1], `S100X150VAC,8pt,END-A,AUTO (5x),${firstId}`);
+  assert.equal(autoLines[2], `S100X150VAC,8pt,END-B,AUTO (5x),${firstId}`);
 
   // Panduit LS8EQ Manual repeat mode (explicit Line_1..Line_N columns)
   const panduitManualCsv = generatePanduitLs8eqCsv(entries, {
@@ -115,7 +114,7 @@ test('generates strict Cable-ID-only CSV exports (single-line auto-repeat by def
     copiesPerCable: 2,
   });
   assert.equal(bradyCsv.split('\r\n').length, 5);
-  assert.ok(bradyCsv.includes(`M6-32-427,${firstId},AUTO (3x),1`));
+  assert.ok(bradyCsv.includes(`M6-32-427,${firstId},AUTO (5x),1`));
 
   // Brother P-Touch CSV starts with UTF-8 BOM (auto single-line)
   const brotherCsv = generateBrotherPTouchCsv(entries, {

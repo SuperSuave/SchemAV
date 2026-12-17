@@ -65,8 +65,15 @@ import { LibrarySidebar } from './components/LibrarySidebar';
 import { Canvas } from './components/Canvas';
 import { SignalValidationPanel } from './components/SignalValidationPanel';
 import { CustomDeviceModal } from './components/CustomDeviceModal';
+import { VssxDuplicatePolicy, VssxImportModal } from './components/VssxImportModal';
+import { findExistingTemplateDuplicate } from './utils/vssxParser';
 import { CableScheduleModal } from './components/CableScheduleModal';
 import { SmartTapCalculatorModal } from './components/SmartTapCalculatorModal';
+import { PlaceMultipleSpeakersModal } from './components/PlaceMultipleSpeakersModal';
+import {
+  buildSpeakerBatchPlacement,
+  SpeakerBatchConfig,
+} from './utils/speakerBatchPlacement';
 import { BomModal } from './components/BomModal';
 import { RackElevationModal } from './components/RackElevationModal';
 import { TemplatesModal } from './components/TemplatesModal';
@@ -105,6 +112,7 @@ import {
   computeFitToContentViewport,
   zoomAroundAnchor,
 } from './utils/canvasNavigation';
+import { ESCAPE_PRIORITY, useEscapeDismiss } from './hooks/useEscapeDismiss';
 
 export default function App() {
   // --- PROJECT STATE (auto-persisted to localStorage) ---
@@ -172,7 +180,10 @@ export default function App() {
   };
 
   const handleSaveTemplate = (savedTemplate: DeviceTemplate) => {
-    const isCustom = customTemplates.some((t) => t.id === savedTemplate.id) || savedTemplate.id.startsWith('custom-');
+    const isCustom =
+      customTemplates.some((t) => t.id === savedTemplate.id) ||
+      savedTemplate.id.startsWith('custom-') ||
+      savedTemplate.id.startsWith('vssx-');
 
     if (isCustom) {
       setCustomTemplates((prev) => {
@@ -193,6 +204,80 @@ export default function App() {
         return next;
       });
     }
+  };
+
+  const handleImportVssxTemplates = (
+    importedTemplates: DeviceTemplate[],
+    duplicatePolicy: VssxDuplicatePolicy
+  ) => {
+    if (importedTemplates.length === 0) return;
+
+    let addedCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+
+    const next = [...customTemplates];
+    const existingIds = new Set(next.map((t) => t.id));
+
+    for (const incoming of importedTemplates) {
+      const match = findExistingTemplateDuplicate(incoming, next, []);
+
+      if (match && match.source === 'custom') {
+        if (duplicatePolicy === 'skip') {
+          skippedCount += 1;
+          continue;
+        }
+        if (duplicatePolicy === 'replace') {
+          const idx = next.findIndex((t) => t.id === match.template.id);
+          if (idx >= 0) {
+            next[idx] = { ...incoming, id: match.template.id };
+            updatedCount += 1;
+            continue;
+          }
+        }
+        // keep-both: generate unique ID
+        let uniqueId = `${incoming.id}-${Date.now()}`;
+        let suffix = 2;
+        while (existingIds.has(uniqueId)) {
+          uniqueId = `${incoming.id}-${Date.now()}-${suffix++}`;
+        }
+        existingIds.add(uniqueId);
+        next.push({ ...incoming, id: uniqueId });
+        addedCount += 1;
+      } else {
+        let finalId = incoming.id;
+        let suffix = 2;
+        while (existingIds.has(finalId)) {
+          finalId = `${incoming.id}-${suffix++}`;
+        }
+        existingIds.add(finalId);
+        next.push({ ...incoming, id: finalId });
+        addedCount += 1;
+      }
+    }
+
+    localStorage.setItem('av_custom_templates', JSON.stringify(next));
+    setCustomTemplates(next);
+    setWorkspaceMode('design');
+    setIsLibraryOpen(true);
+    setCustomTabFocusSignal((c) => c + 1);
+
+    const summaryParts: string[] = [];
+    if (addedCount > 0) summaryParts.push(`${addedCount} added`);
+    if (updatedCount > 0) summaryParts.push(`${updatedCount} updated`);
+    if (skippedCount > 0) summaryParts.push(`${skippedCount} skipped`);
+
+    setZoneNotice({
+      message: `Visio stencil import complete (${summaryParts.join(', ') || '0 changes'}) in Custom Library.`,
+    });
+  };
+
+  const handleDeleteCustomTemplate = (templateId: string) => {
+    setCustomTemplates((prev) => {
+      const next = prev.filter((t) => t.id !== templateId);
+      localStorage.setItem('av_custom_templates', JSON.stringify(next));
+      return next;
+    });
   };
 
   // Active Tool & Settings
@@ -236,8 +321,11 @@ export default function App() {
   // Modals Visibility
   const [isValidationDrawerOpen, setIsValidationDrawerOpen] = useState(false);
   const [isCustomDeviceModalOpen, setIsCustomDeviceModalOpen] = useState(false);
+  const [isVssxImportModalOpen, setIsVssxImportModalOpen] = useState(false);
+  const [customTabFocusSignal, setCustomTabFocusSignal] = useState(0);
   const [isCableScheduleOpen, setIsCableScheduleOpen] = useState(false);
   const [isSmartTapOpen, setIsSmartTapOpen] = useState(false);
+  const [bulkSpeakerTemplate, setBulkSpeakerTemplate] = useState<DeviceTemplate | null>(null);
   const [isBomOpen, setIsBomOpen] = useState(false);
   const [isRackOpen, setIsRackOpen] = useState(false);
   const [isTemplatesModalOpen, setIsTemplatesModalOpen] = useState(false);
@@ -1212,7 +1300,9 @@ export default function App() {
         ipAddress: template.ipAddress,
         location: template.location,
         rackWidth: template.rackWidth || 'full',
+        rackDepthInches: template.rackDepthInches,
         rackHorizontalPosition: template.rackHorizontalPosition || 0,
+        rackScrewCount: template.rackScrewCount,
         speakerTapWatts: template.speakerTapWatts,
         speakerVoltageMode: template.speakerVoltageMode || '70v',
         availableTaps: template.availableTaps ? [...template.availableTaps] : undefined,
@@ -1238,6 +1328,69 @@ export default function App() {
       }
     },
     [currentSheet, handleUpdateDevices, showLocationZones, euroblockMode]
+  );
+
+  // Atomically place multiple speakers with optional daisy-chaining and amplifier wiring
+  const handlePlaceMultipleSpeakers = useCallback(
+    (config: SpeakerBatchConfig) => {
+      if (!currentSheet || !bulkSpeakerTemplate) return;
+      const canvasX = Math.max(50, Math.round((-pan.x + 300) / zoom / 20) * 20);
+      const canvasY = Math.max(50, Math.round((-pan.y + 200) / zoom / 20) * 20);
+      const physicalRoutingStyle = routingStyle === 'wireless' ? 'orthogonal' : routingStyle;
+
+      const result = buildSpeakerBatchPlacement({
+        template: bulkSpeakerTemplate,
+        config,
+        existingDevices: currentSheet.devices,
+        existingCables: currentSheet.cables,
+        locationGroups: currentSheet.locationGroups || [],
+        showLocationZones,
+        viewportAnchor: { x: canvasX, y: canvasY },
+        activeColorStandard,
+        routingStyle: physicalRoutingStyle,
+        euroblockMode,
+      });
+
+      setSheets((prev) =>
+        prev.map((s) =>
+          s.id === activeSheetId
+            ? {
+                ...s,
+                devices: [...s.devices, ...result.devices],
+                cables: [...s.cables, ...result.cables],
+              }
+            : s
+        )
+      );
+
+      setSelectedDeviceIds(new Set(result.devices.map((d) => d.id)));
+      setSelectedCableId(null);
+      setSelectedSymbolId(null);
+      setSelectedLocationGroupId(null);
+
+      const cableSummary =
+        result.cables.length > 0
+          ? ` and auto-wired ${result.cables.length} cable${result.cables.length > 1 ? 's' : ''} (${
+              result.cableTags[0] === result.cableTags[result.cableTags.length - 1]
+                ? result.cableTags[0]
+                : `${result.cableTags[0]} → ${result.cableTags[result.cableTags.length - 1]}`
+            })`
+          : '';
+      setZoneNotice({
+        message: `Placed ${result.devices.length} speakers${cableSummary}. Drag to reposition the selected group.`,
+      });
+    },
+    [
+      currentSheet,
+      bulkSpeakerTemplate,
+      pan,
+      zoom,
+      routingStyle,
+      showLocationZones,
+      activeColorStandard,
+      euroblockMode,
+      activeSheetId,
+    ]
   );
 
   // Auto-space current sheet devices maintaining 20px vertical space minimum and cable-type-aware horizontal raceways
@@ -1448,12 +1601,6 @@ export default function App() {
       if (e.key === '[') {
         handleToggleSidebar();
       }
-      if (e.key === 'Escape') {
-        setSelectedDeviceIds(new Set());
-        setSelectedCableId(null);
-        setSelectedSymbolId(null);
-        setSelectedLocationGroupId(null);
-      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
@@ -1467,6 +1614,41 @@ export default function App() {
     handleFitToView,
     handleSaveCurrentProject,
   ]);
+
+  const hasCanvasSelection =
+    selectedDeviceIds.size > 0 ||
+    selectedCableId !== null ||
+    selectedSymbolId !== null ||
+    selectedLocationGroupId !== null;
+
+  // Close floating inspectors / Commissioning drawer / selection on Escape (even while focused in an input)
+  useEscapeDismiss(
+    hasCanvasSelection,
+    () => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      setSelectedDeviceIds(new Set());
+      setSelectedCableId(null);
+      setSelectedSymbolId(null);
+      setSelectedLocationGroupId(null);
+    },
+    ESCAPE_PRIORITY.PANEL
+  );
+
+  // Close Signal Flow Validation Inspector drawer on Escape
+  useEscapeDismiss(
+    isValidationDrawerOpen,
+    () => setIsValidationDrawerOpen(false),
+    ESCAPE_PRIORITY.PANEL
+  );
+
+  // Exit active canvas tool (closes floating Symbol Stamp / Location Zone HUD bars) on Escape
+  useEscapeDismiss(
+    currentTool !== 'select',
+    () => setCurrentTool('select'),
+    ESCAPE_PRIORITY.TOOL
+  );
 
   // Calculate live 70V / 100V overload status across project sheets
   const has70vOverload = useMemo(() => {
@@ -1572,6 +1754,7 @@ export default function App() {
             onOpenRack={() => setIsRackOpen(true)}
             onOpenCollab={() => setIsCollabOpen(true)}
             onOpenTerminationLibrary={() => handleOpenTerminationLibrary()}
+            onOpenVssxImport={() => setIsVssxImportModalOpen(true)}
           />
 
           {/* Slim Scrollbar-Free CAD Toolbar */}
@@ -1646,6 +1829,7 @@ export default function App() {
                 const canvasY = Math.round((-pan.y + 200) / zoom / 20) * 20;
                 handleAddDeviceFromTemplate(template, Math.max(50, canvasX), Math.max(50, canvasY));
               }}
+              onOpenPlaceMultipleSpeakers={(template) => setBulkSpeakerTemplate(template)}
               onAddSymbolToCanvas={handleAddSymbolFromSidebar}
               onSelectSymbolPresetForTool={(preset) => {
                 setActiveSymbolPreset(preset);
@@ -1657,7 +1841,10 @@ export default function App() {
                 setEditingTemplate(null);
                 setIsCustomDeviceModalOpen(true);
               }}
+              onOpenVssxImportModal={() => setIsVssxImportModalOpen(true)}
               onEditTemplate={handleEditTemplate}
+              onDeleteCustomTemplate={handleDeleteCustomTemplate}
+              customTabFocusSignal={customTabFocusSignal}
               onCollapse={() => setIsLibraryOpen(false)}
             />
           ))}
@@ -1847,6 +2034,14 @@ export default function App() {
         editingTemplate={editingTemplate}
       />
 
+      <VssxImportModal
+        isOpen={isVssxImportModalOpen}
+        onClose={() => setIsVssxImportModalOpen(false)}
+        customTemplates={customTemplates}
+        standardTemplates={standardTemplates}
+        onImportTemplates={handleImportVssxTemplates}
+      />
+
       <CableScheduleModal
         isOpen={isCableScheduleOpen}
         onClose={() => setIsCableScheduleOpen(false)}
@@ -2032,6 +2227,25 @@ export default function App() {
         sheets={sheets}
         activeSheetId={activeSheetId}
         onSaveAsCopy={handleSaveProjectAsCopy}
+      />
+
+      {/* Place Multiple Speakers Modal */}
+      <PlaceMultipleSpeakersModal
+        isOpen={Boolean(bulkSpeakerTemplate)}
+        template={bulkSpeakerTemplate}
+        onClose={() => setBulkSpeakerTemplate(null)}
+        existingDevices={currentSheet?.devices || []}
+        existingCables={currentSheet?.cables || []}
+        locationGroups={currentSheet?.locationGroups || []}
+        showLocationZones={showLocationZones}
+        viewportAnchor={{
+          x: Math.max(50, Math.round((-pan.x + 300) / zoom / 20) * 20),
+          y: Math.max(50, Math.round((-pan.y + 200) / zoom / 20) * 20),
+        }}
+        activeColorStandard={activeColorStandard}
+        routingStyle={routingStyle === 'wireless' ? 'orthogonal' : routingStyle}
+        euroblockMode={euroblockMode}
+        onConfirmPlacement={handlePlaceMultipleSpeakers}
       />
 
       {/* Close PC Application / Unsaved Changes Guard Modal */}

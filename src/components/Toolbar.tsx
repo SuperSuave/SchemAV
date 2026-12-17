@@ -38,6 +38,7 @@ import {
 import { CABLE_COLOR_STANDARDS } from '../data/defaultComponents';
 import { EuroblockDisplayMode, WorkspaceMode } from '../types/cad';
 import { AppSelect } from './ui/HeroHelpers';
+import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 
 export type ToolMode = 'select' | 'wire' | 'symbol' | 'zone' | 'tracer' | 'annotate' | 'pan';
 
@@ -110,6 +111,12 @@ export const Toolbar: React.FC<ToolbarProps> = ({
       setConfirmClear(false);
     }
   }, [isCommissionMode, confirmClear]);
+
+  useEscapeDismiss(
+    confirmClear,
+    () => setConfirmClear(false),
+    ESCAPE_PRIORITY.POPOVER_INLINE_CANCEL
+  );
 
   const handleClearClick = () => {
     if (isCommissionMode) return;

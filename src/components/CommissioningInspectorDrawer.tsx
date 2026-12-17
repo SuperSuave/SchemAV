@@ -447,7 +447,7 @@ export const CommissioningInspectorDrawer: React.FC<CommissioningInspectorDrawer
               <span className="text-[11px] font-semibold text-muted">
                 Wrap-Around Label Preview (AVIXA F501.01)
               </span>
-              <span className="font-mono text-[10px] text-muted">10 pt · Auto (3×)</span>
+              <span className="font-mono text-[10px] text-muted">8 pt · Auto (5×)</span>
             </div>
 
             <div className="flex items-center gap-3 p-3 rounded-lg bg-background/80 border border-border">
@@ -503,15 +503,15 @@ export const CommissioningInspectorDrawer: React.FC<CommissioningInspectorDrawer
                   strokeWidth="1"
                   strokeDasharray="3 2"
                 />
-                {/* 3x Stacked Cable ID Only */}
-                {[11, 20, 29].map((ly) => (
+                {/* 5x Stacked Cable ID Only (8 pt Auto-Repeat) */}
+                {[7.5, 13.5, 19.5, 25.5, 31.5].map((ly) => (
                   <text
                     key={ly}
                     x="37"
                     y={ly}
                     textAnchor="middle"
                     fill="#0f172a"
-                    fontSize="8"
+                    fontSize="6.2"
                     fontWeight="700"
                     fontFamily="JetBrains Mono, monospace"
                   >
@@ -523,7 +523,7 @@ export const CommissioningInspectorDrawer: React.FC<CommissioningInspectorDrawer
               <div className="flex-1 min-w-0 space-y-2">
                 <p className="text-[11px] text-muted leading-snug">
                   Prints <strong className="text-foreground">Cable ID only</strong> — PanTher LS8EQ
-                  auto-repeats a single line to fill (10 pt = 3×, 8 pt = 5×; 2× both ends).
+                  auto-repeats a single line to fill (8 pt = 5×, 10 pt = 3×; 2× both ends).
                 </p>
                 <Button
                   size="sm"

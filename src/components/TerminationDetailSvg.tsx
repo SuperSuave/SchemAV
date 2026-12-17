@@ -1,9 +1,13 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   COLLAR_COLOR_META,
   TerminationDetailSpec,
   TerminationPinSpec,
 } from '../data/terminationDetails';
+import {
+  getRawTerminationSvg,
+  prepareTerminationSvg,
+} from '../utils/terminationSvgUtils';
 
 interface TerminationDetailSvgProps {
   detail: TerminationDetailSpec;
@@ -1001,6 +1005,32 @@ export const TerminationDetailSvg: React.FC<TerminationDetailSvgProps> = ({
   className = '',
   showTitleBanner = true,
 }) => {
+  const rawCuratedSvg = getRawTerminationSvg(detail.id);
+  const preparedCuratedSvg = useMemo(() => {
+    if (!rawCuratedSvg) return null;
+    return prepareTerminationSvg(rawCuratedSvg, {
+      detailId: detail.id,
+      cableIdTag,
+      theme,
+      showTitleBanner,
+    });
+  }, [rawCuratedSvg, detail.id, cableIdTag, theme, showTitleBanner]);
+
+  if (preparedCuratedSvg) {
+    return (
+      <div
+        role="img"
+        aria-label={`Termination Detail ${detail.code}: ${detail.title}`}
+        data-termination-detail={detail.code}
+        data-termination-theme={theme}
+        className={`w-full block select-none ${
+          theme === 'blueprint' ? 'bg-white' : 'bg-[#0b1120]'
+        } ${className}`}
+        dangerouslySetInnerHTML={{ __html: preparedCuratedSvg }}
+      />
+    );
+  }
+
   const p = getPalette(theme);
   const labelText = cableIdTag?.trim() || 'CABLE #';
   const viewH = showTitleBanner ? 204 : 172;
@@ -1155,13 +1185,13 @@ export const TerminationLegendSvg: React.FC<{ theme?: 'dark' | 'blueprint'; clas
 
       {/* Callout lines & dimension text */}
       <g fontFamily="JetBrains Mono, monospace" fontSize="6.4" fill={p.ink}>
-        {/* 1/8" bare */}
+        {/* 3/16" bare */}
         <line x1={38} y1={cy + 20} x2={56} y2={cy + 20} stroke={p.dimLine} strokeWidth={0.9} />
-        <text x={47} y={cy + 30} textAnchor="middle" fill={p.inkMuted}>1/8&quot;</text>
+        <text x={47} y={cy + 30} textAnchor="middle" fill={p.inkMuted}>3/16&quot;</text>
 
-        {/* 3/16" clear shrink */}
+        {/* Clear shrink */}
         <line x1={56} y1={cy + 36} x2={96} y2={cy + 36} stroke={p.dimLine} strokeWidth={0.9} />
-        <text x={76} y={cy + 46} textAnchor="middle" fill={p.inkMuted}>3/16&quot;</text>
+        <text x={76} y={cy + 46} textAnchor="middle" fill={p.inkMuted}>CLEAR SLEEVE</text>
 
         {/* Top-left callout: Clear heat shrink on drain */}
         <line x1={70} y1={cy - 4} x2={70} y2={24} stroke={p.dimLine} strokeWidth={0.8} />
@@ -1170,18 +1200,18 @@ export const TerminationLegendSvg: React.FC<{ theme?: 'dark' | 'blueprint'; clas
 
         {/* Top-center callout: Colored heat shrink collar */}
         <line x1={140} y1={cy - 10} x2={166} y2={28} stroke={p.dimLine} strokeWidth={0.8} />
-        <text x={170} y={24} fontWeight="700" fill="#38bdf8">1/4&quot; COLORED HEAT SHRINK</text>
-        <text x={170} y={33} fontWeight="700" fill="#38bdf8">COLLAR TUBING</text>
+        <text x={170} y={24} fontWeight="700" fill="#38bdf8">1&quot; HEAT SHRINK COLLAR</text>
+        <text x={170} y={33} fontWeight="700" fill="#38bdf8">(1/4&quot; OVERHANG PAST JACKET)</text>
 
-        {/* 1" label offset dimension */}
-        <line x1={152} y1={cy - 20} x2={252} y2={cy - 20} stroke={p.dimLine} strokeWidth={0.9} />
-        <text x={202} y={cy - 24} textAnchor="middle" fill={p.inkMuted}>1&quot; LABEL</text>
+        {/* 1/4" label gap dimension */}
+        <line x1={152} y1={cy - 20} x2={176} y2={cy - 20} stroke={p.dimLine} strokeWidth={0.9} />
+        <text x={164} y={cy - 24} textAnchor="middle" fill={p.inkMuted}>1/4&quot; GAP</text>
 
         {/* Bottom-right callout: Self-laminating repeating wire label */}
         <line x1={208} y1={cy + 9} x2={228} y2={114} stroke={p.dimLine} strokeWidth={0.8} />
         <text x={232} y={113} fontWeight="700">SELF-LAMINATING WIRE LABEL</text>
-        <text x={232} y={122} fill={p.inkMuted}>REPEATING TEXT · SIZE 8 FONT</text>
-        <text x={232} y={131} fill={p.inkMuted}>CLOSEST TO CONNECTOR</text>
+        <text x={232} y={122} fill={p.inkMuted}>REPEATING TEXT · 1/4&quot; BEHIND COLLAR</text>
+        <text x={232} y={131} fill={p.inkMuted}>BLUE: AUDIO · PURPLE: CTRL · BLK: RJ45</text>
       </g>
     </svg>
   );

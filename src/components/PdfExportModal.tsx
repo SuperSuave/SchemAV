@@ -264,7 +264,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
     setIsExporting(true);
     onUpdateMetadata(formMeta);
 
-    setTimeout(() => {
+    setTimeout(async () => {
       try {
         const options: PdfExportOptions = {
           sheetIds: selectedSheetIds,
@@ -279,7 +279,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
           customUnit: pageConfig.customUnit,
           euroblockMode,
         };
-        exportProjectToPdf(sheets, formMeta, options);
+        await exportProjectToPdf(sheets, formMeta, options);
         onClose();
       } catch (err) {
         console.error('PDF export failed', err);

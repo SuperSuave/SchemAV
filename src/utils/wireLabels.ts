@@ -36,7 +36,7 @@ export interface WireLabelPreset {
   isHeatShrink?: boolean;
   /** Printable sheet paper size (PDF sheet profile only) */
   pdfPaper?: WireLabelPdfPaper;
-  /** Default repeat lines that fit cleanly at 10pt */
+  /** Default repeat lines that fit cleanly at 8pt */
   recommendedRepeats: number;
 }
 
@@ -234,7 +234,7 @@ export interface WireLabelConfig {
 export const DEFAULT_WIRE_LABEL_CONFIG: WireLabelConfig = {
   printerProfile: 'panduit-ls8eq',
   presetId: 'S100X150VAC',
-  fontSizePt: 10,
+  fontSizePt: 8,
   repeatLines: 'auto',
   copiesPerCable: 2,
   includeColorBar: false,

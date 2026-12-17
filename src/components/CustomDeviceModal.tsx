@@ -5,6 +5,7 @@ import {
   PortDefinition,
   SignalCategory,
   ConnectorType,
+  RackWidthFraction,
 } from '../types/cad';
 import {
   Plus,
@@ -98,6 +99,29 @@ const RU_OPTIONS = [
   { value: '4', label: '4 RU (7.0")' },
 ];
 
+const RACK_WIDTH_OPTIONS: { value: RackWidthFraction; label: string }[] = [
+  { value: 'full', label: 'Full Width (19")' },
+  { value: 'half', label: '1/2 Rack (4/8 RSU)' },
+  { value: 'quarter', label: '1/4 Rack (2/8 RSU)' },
+  { value: 'eighth', label: '1/8 Rack (1/8 RSU)' },
+];
+
+const RACK_DEPTH_OPTIONS = [
+  { value: '3', label: '3" (RSU 123/126/129)' },
+  { value: '6', label: '6" (RSU 126/129)' },
+  { value: '9', label: '9" (RSU 129)' },
+  { value: '12', label: '12"+ (Standard Rack)' },
+];
+
+const RACK_SCREW_OPTIONS = [
+  { value: 'auto', label: 'Auto (EIA)' },
+  { value: '4', label: '4× #10-32' },
+  { value: '2', label: '2× #10-32' },
+  { value: '6', label: '6× #10-32' },
+  { value: '8', label: '8× #10-32' },
+  { value: '0', label: '0 (RSU / Shelf)' },
+];
+
 function getNextAutoIncrementPort(
   existingPorts: PortDefinition[],
   direction: 'input' | 'output'
@@ -151,6 +175,9 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
   const [manufacturer, setManufacturer] = useState('');
   const [category, setCategory] = useState<EquipmentCategory>('video-switch');
   const [rackUnits, setRackUnits] = useState<number>(1);
+  const [rackWidth, setRackWidth] = useState<RackWidthFraction>('full');
+  const [rackDepthInches, setRackDepthInches] = useState<number>(6);
+  const [rackScrewCount, setRackScrewCount] = useState<number | undefined>(undefined);
   const [powerWatts, setPowerWatts] = useState<number>(45);
   const [hostname, setHostname] = useState('');
   const [ipAddress, setIpAddress] = useState('');
@@ -171,6 +198,9 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
         setManufacturer(editingTemplate.manufacturer || '');
         setCategory(editingTemplate.category || 'video-switch');
         setRackUnits(editingTemplate.rackUnits || 0);
+        setRackWidth(editingTemplate.rackWidth || 'full');
+        setRackDepthInches(editingTemplate.rackDepthInches || 6);
+        setRackScrewCount(editingTemplate.rackScrewCount);
         setPowerWatts(editingTemplate.powerConsumptionWatts || 0);
         setHostname(editingTemplate.hostname || '');
         setIpAddress(editingTemplate.ipAddress || '');
@@ -184,6 +214,9 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
         setManufacturer('');
         setCategory('video-switch');
         setRackUnits(1);
+        setRackWidth('full');
+        setRackDepthInches(6);
+        setRackScrewCount(undefined);
         setPowerWatts(45);
         setHostname('');
         setIpAddress('');
@@ -266,8 +299,10 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
       hostname: hostname.trim() || undefined,
       ipAddress: ipAddress.trim() || undefined,
       location: location.trim() || undefined,
-      rackWidth: editingTemplate ? editingTemplate.rackWidth : undefined,
-      rackHorizontalPosition: editingTemplate ? editingTemplate.rackHorizontalPosition : undefined,
+      rackWidth: rackUnits > 0 ? rackWidth : undefined,
+      rackDepthInches: rackUnits > 0 ? rackDepthInches : undefined,
+      rackScrewCount: rackUnits > 0 ? rackScrewCount : undefined,
+      rackHorizontalPosition: editingTemplate ? editingTemplate.rackHorizontalPosition : 0,
       notes: notes.trim(),
       inputs,
       outputs,
@@ -453,6 +488,51 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
               />
             </div>
           </div>
+
+          {rackUnits > 0 && (
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="space-y-1">
+                <Label className="text-[10px] uppercase tracking-wider text-muted">
+                  Rack Width
+                </Label>
+                <AppSelect
+                  ariaLabel="Rack Width Fraction"
+                  value={rackWidth}
+                  onChange={(val) => setRackWidth(val as RackWidthFraction)}
+                  options={RACK_WIDTH_OPTIONS}
+                  size="sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-[10px] uppercase tracking-wider text-muted">
+                  Chassis Depth
+                </Label>
+                <AppSelect
+                  ariaLabel="Chassis Depth Inches"
+                  value={String(rackDepthInches)}
+                  onChange={(val) => setRackDepthInches(Number(val))}
+                  options={RACK_DEPTH_OPTIONS}
+                  size="sm"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-[10px] uppercase tracking-wider text-muted">
+                  #10-32 Screws
+                </Label>
+                <AppSelect
+                  ariaLabel="Rack Mounting Screws 10-32"
+                  value={rackScrewCount === undefined ? 'auto' : String(rackScrewCount)}
+                  onChange={(val) =>
+                    setRackScrewCount(val === 'auto' ? undefined : parseInt(val, 10))
+                  }
+                  options={RACK_SCREW_OPTIONS}
+                  size="sm"
+                />
+              </div>
+            </div>
+          )}
 
           <div className="space-y-1">
             <Label className="text-[10px] uppercase tracking-wider text-muted">

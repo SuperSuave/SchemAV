@@ -459,13 +459,13 @@ export const WireLabelStudioModal: React.FC<WireLabelStudioModalProps> = ({
 
             <Separator />
 
-            {/* Formatting Controls: Font Size (10 pt default), Repeat Lines (Auto default), Copies (2× default) */}
+            {/* Formatting Controls: Font Size (8 pt default), Repeat Lines (Auto default), Copies (2× default) */}
             <div className="space-y-3">
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold text-muted">Font Size (pt)</span>
                   <span className="font-mono text-[10px] text-muted tabular-nums">
-                    Fits ≤ {audit.maxChars} chars · Default 10 pt (LS8EQ)
+                    Fits ≤ {audit.maxChars} chars · Default 8 pt (LS8EQ)
                   </span>
                 </div>
                 <ToggleButtonGroup

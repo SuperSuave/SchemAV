@@ -18,6 +18,8 @@ import {
   FileSymlink,
   Shapes,
   PanelLeftClose,
+  FolderArchive,
+  Trash2,
 } from 'lucide-react';
 import {
   Button,
@@ -28,6 +30,7 @@ import {
 } from '@heroui/react';
 import { CableSymbolCategory, DeviceTemplate } from '../types/cad';
 import { SYMBOL_PRESETS, SymbolPreset } from '../utils/cableSymbols';
+import { isSpeakerTemplate } from '../utils/speakerBatchPlacement';
 import { SymbolPreviewIcon } from './CableSymbolSvg';
 import { AppSelect } from './ui/HeroHelpers';
 
@@ -35,12 +38,16 @@ interface LibrarySidebarProps {
   templates: DeviceTemplate[];
   customTemplates: DeviceTemplate[];
   onAddDeviceToCanvas: (template: DeviceTemplate) => void;
+  onOpenPlaceMultipleSpeakers?: (template: DeviceTemplate) => void;
   onAddSymbolToCanvas?: (preset: SymbolPreset) => void;
   onSelectSymbolPresetForTool?: (preset: SymbolPreset) => void;
   activeSymbolPresetId?: string;
   hasSelectedCable?: boolean;
   onOpenCustomDeviceModal: () => void;
+  onOpenVssxImportModal?: () => void;
   onEditTemplate?: (template: DeviceTemplate) => void;
+  onDeleteCustomTemplate?: (templateId: string) => void;
+  customTabFocusSignal?: number;
   onCollapse?: () => void;
 }
 
@@ -74,12 +81,16 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
   templates,
   customTemplates,
   onAddDeviceToCanvas,
+  onOpenPlaceMultipleSpeakers,
   onAddSymbolToCanvas,
   onSelectSymbolPresetForTool,
   activeSymbolPresetId,
   hasSelectedCable = false,
   onOpenCustomDeviceModal,
+  onOpenVssxImportModal,
   onEditTemplate,
+  onDeleteCustomTemplate,
+  customTabFocusSignal,
   onCollapse,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -87,6 +98,13 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
   const [activeSymbolCategory, setActiveSymbolCategory] = useState<'all' | CableSymbolCategory>('all');
   const [activeTab, setActiveTab] = useState<'standard' | 'custom' | 'symbols'>('standard');
   const [groupBy, setGroupBy] = useState<'none' | 'manufacturer' | 'category'>('none');
+
+  React.useEffect(() => {
+    if (customTabFocusSignal && customTabFocusSignal > 0) {
+      setActiveTab('custom');
+      setActiveCategory('all');
+    }
+  }, [customTabFocusSignal]);
 
   const sourceList = activeTab === 'standard' ? templates : customTemplates;
 
@@ -158,12 +176,24 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
             {activeTab === 'symbols' ? 'CAD Symbols Library' : 'Equipment Library'}
           </span>
           <div className="flex items-center gap-1 shrink-0">
+            {onOpenVssxImportModal && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onPress={onOpenVssxImportModal}
+                aria-label="Import Visio .vssx Stencil"
+                className="h-7 px-2 text-[11px] font-medium rounded-md gap-1 whitespace-nowrap"
+              >
+                <FolderArchive className="w-3 h-3 text-sky-400" />
+                <span>.vssx</span>
+              </Button>
+            )}
             <Button
               size="sm"
               variant="primary"
               onPress={onOpenCustomDeviceModal}
               aria-label="Create Custom AV Component"
-              className="h-7 px-2.5 text-[11px] font-medium rounded-md gap-1"
+              className="h-7 px-2 text-[11px] font-medium rounded-md gap-1 whitespace-nowrap"
             >
               <Plus className="w-3 h-3" />
               <span>Custom</span>
@@ -397,14 +427,27 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
               {activeTab === 'custom' ? (
                 <>
                   <p>No custom components saved yet.</p>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onPress={onOpenCustomDeviceModal}
-                    className="h-7 text-xs text-sky-300"
-                  >
-                    Create your first device
-                  </Button>
+                  <div className="flex flex-col gap-1.5 pt-1">
+                    {onOpenVssxImportModal && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onPress={onOpenVssxImportModal}
+                        className="h-7 text-xs gap-1.5"
+                      >
+                        <FolderArchive className="w-3.5 h-3.5" />
+                        <span>Import Visio (.vssx)</span>
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={onOpenCustomDeviceModal}
+                      className="h-7 text-xs text-sky-300"
+                    >
+                      Create custom device
+                    </Button>
+                  </div>
                 </>
               ) : (
                 <p>No equipment matches your filter.</p>
@@ -460,6 +503,18 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                           <Edit2 className="w-3 h-3" />
                         </Button>
                       )}
+                      {activeTab === 'custom' && onDeleteCustomTemplate && (
+                        <Button
+                          isIconOnly
+                          size="sm"
+                          variant="ghost"
+                          onPress={() => onDeleteCustomTemplate(item.id)}
+                          aria-label={`Delete ${item.productName || item.model}`}
+                          className="h-6 w-6 min-w-6 rounded text-muted hover:text-rose-400"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </Button>
+                      )}
                       {item.rackUnits ? (
                         <Chip
                           size="sm"
@@ -479,8 +534,8 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                   )}
 
                   {/* Port Counts & Place Action */}
-                  <div className="flex items-center justify-between text-[10px] text-muted pt-1.5 border-t border-separator">
-                    <div className="flex items-center gap-2 font-mono tabular-nums">
+                  <div className="flex items-center justify-between gap-1.5 text-[10px] text-muted pt-1.5 border-t border-separator">
+                    <div className="flex items-center gap-1.5 font-mono tabular-nums shrink-0">
                       <span>
                         <strong className="text-foreground/90">{item.inputs.length}</strong> In
                       </span>
@@ -490,15 +545,40 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                       </span>
                     </div>
 
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onPress={() => onAddDeviceToCanvas(item)}
-                      className="h-6 px-2 text-[10px] font-medium rounded-md gap-1 group-hover:bg-accent group-hover:text-accent-foreground transition-colors"
-                    >
-                      <Plus className="w-2.5 h-2.5" />
-                      <span>Place</span>
-                    </Button>
+                    {isSpeakerTemplate(item) && onOpenPlaceMultipleSpeakers ? (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onPress={() => onOpenPlaceMultipleSpeakers(item)}
+                          aria-label={`Place multiple ${item.productName || item.model} speakers`}
+                          className="h-6 px-1.5 text-[10px] font-medium rounded-md gap-0.5 text-muted hover:text-sky-300 border border-border/80 hover:border-accent/40 whitespace-nowrap"
+                        >
+                          <Plus className="w-2.5 h-2.5" />
+                          <span>Multiple</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => onAddDeviceToCanvas(item)}
+                          aria-label={`Place single ${item.productName || item.model} speaker`}
+                          className="h-6 px-1.5 text-[10px] font-medium rounded-md gap-0.5 group-hover:bg-accent group-hover:text-accent-foreground transition-colors whitespace-nowrap"
+                        >
+                          <Plus className="w-2.5 h-2.5" />
+                          <span>Single</span>
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => onAddDeviceToCanvas(item)}
+                        className="h-6 px-2 text-[10px] font-medium rounded-md gap-1 group-hover:bg-accent group-hover:text-accent-foreground transition-colors whitespace-nowrap"
+                      >
+                        <Plus className="w-2.5 h-2.5" />
+                        <span>Place</span>
+                      </Button>
+                    )}
                   </div>
                 </Card>
               ))}

@@ -5,6 +5,83 @@ import {
   TerminationDetailSpec,
 } from '../data/terminationDetails';
 import { PdfSheetMetrics } from './pdfPageSizes';
+import { prepareTerminationSvgForPdf } from './terminationSvgUtils';
+
+/**
+ * Rasterizes a standalone Blueprint SVG string into a crisp high-resolution PNG
+ * data URL using an offscreen HTML5 canvas (browser environment only).
+ */
+async function rasterizeSvgToPngDataUrl(
+  svgMarkup: string,
+  widthPx = 1760,
+  heightPx = 1000
+): Promise<string | null> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return null;
+  }
+
+  return new Promise<string | null>((resolve) => {
+    try {
+      const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = widthPx;
+          canvas.height = heightPx;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            URL.revokeObjectURL(url);
+            resolve(null);
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, widthPx, heightPx);
+          ctx.drawImage(img, 0, 0, widthPx, heightPx);
+          const pngDataUrl = canvas.toDataURL('image/png');
+          URL.revokeObjectURL(url);
+          resolve(pngDataUrl);
+        } catch {
+          URL.revokeObjectURL(url);
+          resolve(null);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      };
+      img.src = url;
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * Pre-renders all actively used termination detail SVGs into high-res PNG data URLs
+ * so exported PDFs match the exact on-screen curated CAD drawings 1-for-1.
+ */
+export async function prerenderTerminationDetailImages(
+  usages: ProjectTerminationUsage[]
+): Promise<Record<string, string>> {
+  const images: Record<string, string> = {};
+  if (typeof window === 'undefined' || usages.length === 0) return images;
+
+  await Promise.all(
+    usages.map(async (usage) => {
+      const sampleTag = usage.cableTags.length === 1 ? usage.cableTags[0] : 'CABLE #';
+      const svgMarkup = prepareTerminationSvgForPdf(usage.detail.id, sampleTag);
+      if (!svgMarkup) return;
+      const dataUrl = await rasterizeSvgToPngDataUrl(svgMarkup, 1760, 1000);
+      if (dataUrl) {
+        images[usage.detail.id] = dataUrl;
+      }
+    })
+  );
+
+  return images;
+}
 
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '').trim();
@@ -178,27 +255,27 @@ function drawLegendCell(
   doc.setFontSize(Math.max(4.0, 4.3 * s));
   doc.setTextColor(30, 41, 59);
 
-  // 1/8" bare callout
+  // 3/16" bare callout
   const dimY1 = cy + 9.2 * s;
   doc.line(leftX, cy + 5 * s, leftX, dimY1);
   doc.line(leftX + bareLen, cy + 5 * s, leftX + bareLen, dimY1);
   doc.line(leftX, dimY1 - 1 * s, leftX + bareLen, dimY1 - 1 * s);
-  doc.text('1/8"', leftX + bareLen / 2, dimY1 + 2.6 * s, { align: 'center' });
+  doc.text('3/16"', leftX + bareLen / 2, dimY1 + 2.6 * s, { align: 'center' });
 
-  // 3/16" clear shrink callout
+  // Clear shrink callout
   const clearMidX = leftX + bareLen + insLen * 0.5;
   doc.line(clearMidX, cy - 1.4 * s, clearMidX, cy - 10.5 * s);
-  doc.text('3/16" CLEAR SHRINK', clearMidX, cy - 11.4 * s, { align: 'center' });
+  doc.text('CLEAR SHRINK', clearMidX, cy - 11.4 * s, { align: 'center' });
 
   // Collar callout
   const collarMidX = leftX + bareLen + insLen + collarLen / 2;
   doc.line(collarMidX, cy - 5.4 * s, collarMidX + 4 * s, cy - 8.5 * s);
-  doc.text('1/4" COLOR COLLAR', collarMidX + 5 * s, cy - 8.5 * s);
+  doc.text('1/4" OVERHANG · 1" COLLAR', collarMidX + 5 * s, cy - 8.5 * s);
 
   // Label callout
   const labelMidX = labelStartX + labelW / 2;
   doc.line(labelMidX, cy + 4.4 * s, labelMidX, dimY1);
-  doc.text('1" REPEATING LABEL (8PT)', labelMidX, dimY1 + 2.6 * s, {
+  doc.text('1/4" GAP · REPEATING LABEL', labelMidX, dimY1 + 2.6 * s, {
     align: 'center',
   });
 
@@ -209,9 +286,8 @@ function drawLegendCell(
   doc.line(x + 2 * s, footerY, x + w - 2 * s, footerY);
 
   const keyItems: { label: string; rgb: [number, number, number] }[] = [
-    { label: 'BLK: SPKR', rgb: [30, 41, 59] },
-    { label: 'BLU: AUDIO', rgb: [2, 132, 199] },
-    { label: 'PUR: CTRL', rgb: [124, 58, 237] },
+    { label: 'BLU: ALL AUDIO', rgb: [29, 111, 226] },
+    { label: 'PUR: CONTROL', rgb: [123, 44, 191] },
     { label: '3:1 BLK: RJ45', rgb: [15, 23, 42] },
   ];
   const itemW = (w - 4 * s) / keyItems.length;
@@ -653,11 +729,49 @@ function drawDetailCardCell(
   x: number,
   y: number,
   w: number,
-  h: number
+  h: number,
+  preRenderedPngDataUrl?: string
 ) {
   const { detail, cableTags } = usage;
   const s = Math.min(w / 85, h / 54);
   const lw = Math.max(0.16, 0.24 * s);
+
+  if (preRenderedPngDataUrl) {
+    // Outer CAD Detail Box
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(lw * 1.1);
+    doc.rect(x, y, w, h, 'FD');
+
+    // Reserve concise bottom strip for project cable IDs
+    const cableStripH = 4.6 * s;
+    const pad = 0.8 * s;
+    const availW = Math.max(10, w - pad * 2);
+    const availH = Math.max(10, h - cableStripH - pad * 2);
+    const svgAspect = 880 / 500;
+    let imgW = availW;
+    let imgH = imgW / svgAspect;
+    if (imgH > availH) {
+      imgH = availH;
+      imgW = imgH * svgAspect;
+    }
+    const imgX = x + (w - imgW) / 2;
+    const imgY = y + pad + (availH - imgH) / 2;
+
+    doc.addImage(preRenderedPngDataUrl, 'PNG', imgX, imgY, imgW, imgH, undefined, 'FAST');
+
+    // Matching Project Cable IDs line beneath the curated SVG card
+    const maxShow = 4;
+    const shown = cableTags.slice(0, maxShow).join(', ');
+    const suffix = cableTags.length > maxShow ? ` (+${cableTags.length - maxShow} more)` : '';
+    const cablesText = `USED ON (${cableTags.length}): ${shown}${suffix}`;
+    const cableFontPt = Math.max(3.6, 3.9 * s);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(cableFontPt);
+    doc.setTextColor(71, 85, 105);
+    doc.text(fitText(cablesText, w - 4 * s, cableFontPt), x + 2 * s, y + h - 1.5 * s);
+    return;
+  }
 
   // Outer CAD Detail Box
   doc.setFillColor(255, 255, 255);
@@ -754,11 +868,19 @@ export function appendTerminationDetailPages(
     startNewPage: () => void;
     drawTitleBlock: (sheetNumber: string, sheetTitle: string) => void;
     onPageDone: () => void;
+    preRenderedImages?: Record<string, string>;
   }
 ) {
   if (usages.length === 0) return;
 
-  const { metrics, isLandscape, startNewPage, drawTitleBlock, onPageDone } = options;
+  const {
+    metrics,
+    isLandscape,
+    startNewPage,
+    drawTitleBlock,
+    onPageDone,
+    preRenderedImages,
+  } = options;
   const { cols, rows, slotsPerPage } = getTerminationGridLayout(isLandscape);
   const pageCount = computeTerminationDetailPageCount(usages.length, isLandscape);
 
@@ -800,7 +922,15 @@ export function appendTerminationDetailPages(
       if (slot.kind === 'legend') {
         drawLegendCell(doc, cx, cy, cellW, cellH);
       } else {
-        drawDetailCardCell(doc, slot.usage, cx, cy, cellW, cellH);
+        drawDetailCardCell(
+          doc,
+          slot.usage,
+          cx,
+          cy,
+          cellW,
+          cellH,
+          preRenderedImages?.[slot.usage.detail.id]
+        );
       }
     });
 

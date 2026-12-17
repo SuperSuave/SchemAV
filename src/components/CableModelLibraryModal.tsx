@@ -17,6 +17,7 @@ import {
   Surface,
 } from '@heroui/react';
 import { AppModal, AppSelect } from './ui/HeroHelpers';
+import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 
 interface CableModelLibraryModalProps {
   isOpen: boolean;
@@ -78,6 +79,12 @@ export const CableModelLibraryModal: React.FC<CableModelLibraryModalProps> = ({
       setIsAddingCustom(false);
     }
   }, [isOpen, initialCategory]);
+
+  useEscapeDismiss(
+    isOpen && isAddingCustom,
+    () => setIsAddingCustom(false),
+    ESCAPE_PRIORITY.INLINE_CANCEL
+  );
 
   const manufacturers = Array.from(new Set(models.map((m) => m.manufacturer))).sort();
   const mfrOptions = [

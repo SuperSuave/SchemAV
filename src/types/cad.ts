@@ -86,8 +86,10 @@ export interface DeviceTemplate {
   colorTheme?: string;
   icon?: string;
   powerConsumptionWatts?: number;
-  rackWidth?: 'full' | 'half' | 'quarter';
+  rackWidth?: RackWidthFraction;
+  rackDepthInches?: number; // Physical chassis depth in inches (e.g. 3, 6, 9, 12) for RSU shelf compatibility
   rackHorizontalPosition?: number;
+  rackScrewCount?: number; // #10-32 rack rail mounting screws (omit for EIA-310-E automatic default)
   speakerTapWatts?: number; // Current 70V/100V transformer tap wattage
   speakerVoltageMode?: '70v' | '100v'; // Constant-voltage system mode
   availableTaps?: number[]; // Available multi-tap selector options (e.g. [1.87, 3.75, 7.5, 15, 30])
@@ -116,8 +118,13 @@ export interface PlacedDevice {
   ipAddress?: string;
   location?: string;
   rackUnitPosition?: number; // rack U index if placed in rack (e.g. 1 to 48)
-  rackWidth?: 'full' | 'half' | 'quarter';
+  rackWidth?: RackWidthFraction;
+  rackDepthInches?: number; // Physical chassis depth in inches (e.g. 3, 6, 9, 12)
   rackHorizontalPosition?: number;
+  rackScrewCount?: number; // Optional per-device #10-32 rack rail screw override (0 when bolted to RSU shelf)
+  rackShelfId?: string; // Parent Extron RSU shelf accessory ID when shelf-mounted
+  rackShelfBay?: number; // 0..7 starting 1/8-rack bay index inside parent RSU shelf
+  rackShelfRow?: RsuShelfRow; // 'front' | 'rear' mounting row on parent RSU shelf
   speakerTapWatts?: number; // Current 70V/100V transformer tap wattage
   speakerVoltageMode?: '70v' | '100v'; // Constant-voltage system mode
   availableTaps?: number[]; // Available multi-tap selector options (e.g. [1.87, 3.75, 7.5, 15, 30])
@@ -127,7 +134,18 @@ export interface PlacedDevice {
   commissioning?: DeviceCommissioningRecord;
 }
 
-export type RackAccessoryType = 'blank-solid' | 'blank-vented' | 'shelf' | 'cable-manager';
+export type RackWidthFraction = 'full' | 'half' | 'quarter' | 'eighth';
+
+export type RsuShelfRow = 'front' | 'rear';
+
+export type ExtronRsuModel = 'RSU-129' | 'RSU-126' | 'RSU-123';
+
+export type RackAccessoryType =
+  | 'blank-solid'
+  | 'blank-vented'
+  | 'shelf'
+  | 'rsu-shelf'
+  | 'cable-manager';
 
 export interface RackAccessory {
   id: string;
@@ -136,6 +154,14 @@ export interface RackAccessory {
   rackUnits: number;
   uStart: number;
   notes?: string;
+  /** Extron RSU Universal Rack Shelf specifications (when type === 'rsu-shelf') */
+  rsuModel?: ExtronRsuModel;
+  rsuDepthInches?: 9.5 | 6.5 | 3.5;
+  rsuPartNumber?: string;
+  /** Whether Extron False Front Faceplate Kits fill unused front bays (default true for RSU kits) */
+  includeFalseFronts?: boolean;
+  /** Optional #10-32 rack rail mounting screw override (defaults to EIA-310-E count by RU) */
+  rackScrewCount?: number;
 }
 
 export interface CableConnection {

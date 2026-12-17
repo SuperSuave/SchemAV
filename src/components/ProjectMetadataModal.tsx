@@ -20,6 +20,7 @@ import {
   TextArea,
 } from '@heroui/react';
 import { AppModal } from './ui/HeroHelpers';
+import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 
 interface ProjectMetadataModalProps {
   isOpen: boolean;
@@ -66,6 +67,8 @@ export const ProjectMetadataModal: React.FC<ProjectMetadataModalProps> = ({
       setIsAddingRev(false);
     }
   }, [isOpen, metadata]);
+
+  useEscapeDismiss(isOpen && isAddingRev, () => setIsAddingRev(false), ESCAPE_PRIORITY.INLINE_CANCEL);
 
   const handleAddRevision = (e: React.FormEvent) => {
     e.preventDefault();

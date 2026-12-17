@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { Alert, Button, Card, Chip, Input } from '@heroui/react';
 import { AppCheckbox, AppModal } from './ui/HeroHelpers';
+import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 import { ProjectMetadata } from '../types/cad';
 import {
   downloadProjectJsonFile,
@@ -73,6 +74,12 @@ export const OpenProjectModal: React.FC<OpenProjectModalProps> = ({
       setFileError(null);
     }
   }, [isOpen]);
+
+  useEscapeDismiss(
+    isOpen && pendingDeleteId !== null,
+    () => setPendingDeleteId(null),
+    ESCAPE_PRIORITY.INLINE_CANCEL
+  );
 
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

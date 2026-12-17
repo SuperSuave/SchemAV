@@ -1,10 +1,20 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { CanvasSheet, PlacedDevice, RackAccessory, RackAccessoryType } from '../types/cad';
+import {
+  CanvasSheet,
+  ExtronRsuModel,
+  PlacedDevice,
+  RackAccessory,
+  RackAccessoryType,
+  RackWidthFraction,
+  RsuShelfRow,
+} from '../types/cad';
 import { DEFAULT_DEVICE_TEMPLATES } from '../data/defaultComponents';
 import {
   Server,
   ArrowUp,
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   Trash2,
   Plus,
   Wind,
@@ -30,9 +40,12 @@ import {
   Tabs,
 } from '@heroui/react';
 import { AppModal, AppSelect } from './ui/HeroHelpers';
+import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 import { RackCabinetView, DragPayload } from './RackCabinetView';
+import { RsuShelfInspector, TargetRsuBaySelection } from './RsuShelfInspector';
 import {
   MountedRackItem,
+  RackElevationFace,
   RackItemWidth,
   RackViewMode,
   autoArrangeAvixa,
@@ -41,9 +54,27 @@ import {
   computeRackMetrics,
   computeSlotOccupancy,
   findNextFreeSlot,
+  getDefaultRackScrewCount,
   getDeviceRackUnits,
+  getItemRackScrewCount,
   normalizeHorizontalPosition,
 } from '../utils/rackLayout';
+import {
+  EXTRON_RSU_SPECS,
+  RSU_MODEL_ORDER,
+  RsuShelfLayout,
+  canMountOnRsuShelf,
+  clampRsuBay,
+  computeRsuShelfLayout,
+  createRsuShelfAccessory,
+  findFreeRsuBay,
+  formatFalseFrontSummary,
+  formatRackWidthShort,
+  formatRsuBayRange,
+  getEstimatedDeviceDepthInches,
+  getRsuSpec,
+  getWidthInEighths,
+} from '../utils/rsuShelf';
 
 interface RackElevationModalProps {
   isOpen: boolean;
@@ -55,6 +86,30 @@ interface RackElevationModalProps {
 }
 
 const QUICK_RACK_PRESETS = [12, 18, 24, 32, 36, 42, 48] as const;
+
+const DEFAULT_INITIAL_ACCESSORIES: RackAccessory[] = [
+  createRsuShelfAccessory('RSU-129', 4, {
+    id: 'acc-rsu-01',
+    includeFalseFronts: true,
+    notes: '60-190-01 · 9.5" deep · Hosts IPCP Pro 250 xi (1/4W)',
+  }),
+  {
+    id: 'acc-blank-v01',
+    name: '1U Vented Airflow Panel',
+    type: 'blank-vented',
+    rackUnits: 1,
+    uStart: 13,
+    notes: 'Thermal buffer between matrix and DSP',
+  },
+  {
+    id: 'acc-shelf-01',
+    name: '1U Cantilever Utility Shelf',
+    type: 'shelf',
+    rackUnits: 1,
+    uStart: 17,
+    notes: 'Apple TV 4K & ClickShare Receiver',
+  },
+];
 
 export const RackElevationModal: React.FC<RackElevationModalProps> = ({
   isOpen,
@@ -75,39 +130,40 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     localStorage.setItem('av_rack_height', String(clamped));
   };
 
-  // 2. Rack Accessories state (Blanks, Shelves, Cable Managers)
+  // 2. Rack Accessories state (Blanks, Extron RSU Shelves, Utility Shelves, Cable Managers)
   const [accessories, setAccessories] = useState<RackAccessory[]>(() => {
     try {
       const saved = localStorage.getItem('av_rack_accessories');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
     } catch (e) {
       console.error('Failed to load rack accessories', e);
     }
-    return [
-      {
-        id: 'acc-blank-v01',
-        name: '1U Vented Airflow Panel',
-        type: 'blank-vented',
-        rackUnits: 1,
-        uStart: 13,
-        notes: 'Thermal buffer between matrix and DSP',
-      },
-      {
-        id: 'acc-shelf-01',
-        name: '1U Cantilever Utility Shelf',
-        type: 'shelf',
-        rackUnits: 1,
-        uStart: 17,
-        notes: 'Apple TV 4K & ClickShare Receiver',
-      },
-    ];
+    return DEFAULT_INITIAL_ACCESSORIES;
   });
 
   useEffect(() => {
     localStorage.setItem('av_rack_accessories', JSON.stringify(accessories));
   }, [accessories]);
 
-  // Lookup table for template power ratings when placed devices omit explicit wattage
+  // Lookup table for template power, depth, and #10-32 screw specs when placed devices omit explicit values
+  const templateDefaultsMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { powerWatts?: number; depthInches?: number; rackScrewCount?: number }
+    >();
+    DEFAULT_DEVICE_TEMPLATES.forEach((tpl) => {
+      map.set(tpl.id, {
+        powerWatts: tpl.powerConsumptionWatts,
+        depthInches: tpl.rackDepthInches,
+        rackScrewCount: tpl.rackScrewCount,
+      });
+    });
+    return map;
+  }, []);
+
   const templatePowerMap = useMemo(() => {
     const map = new Map<string, number>();
     DEFAULT_DEVICE_TEMPLATES.forEach((tpl) => {
@@ -121,11 +177,28 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
   // 3. All devices across project sheets
   const allDevices = useMemo(() => sheets.flatMap((s) => s.devices), [sheets]);
 
+  // Auto-hydrate default Extron RSU 129 shelf if project devices reference 'acc-rsu-01'
+  // (handles upgrades where older localStorage lacked the default RSU shelf)
+  useEffect(() => {
+    const needsDefaultRsu = allDevices.some((d) => d.rackShelfId === 'acc-rsu-01');
+    const hasDefaultRsu = accessories.some((a) => a.id === 'acc-rsu-01');
+    if (needsDefaultRsu && !hasDefaultRsu) {
+      setAccessories((prev) => [
+        createRsuShelfAccessory('RSU-129', 4, {
+          id: 'acc-rsu-01',
+          includeFalseFronts: true,
+          notes: '60-190-01 · 9.5" deep · Hosts IPCP Pro 250 xi (1/4W)',
+        }),
+        ...prev,
+      ]);
+    }
+  }, [allDevices, accessories]);
+
   const [devicePlacements, setDevicePlacements] = useState<Record<string, number>>(() =>
     computeInitialPlacements(allDevices, rackHeight, accessories)
   );
 
-  // Keep rack placements synced when devices are added/removed or templates switch
+  // Keep rack placements synced when devices are added/removed or RSU shelves hydrate
   const knownDeviceIdsRef = useRef<Set<string>>(new Set(allDevices.map((d) => d.id)));
   useEffect(() => {
     const currentIds = new Set(allDevices.map((d) => d.id));
@@ -161,10 +234,28 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     }
   };
 
+  // Compute RSU shelf layouts (8-bay front/rear grid, false front breakdown, Extron 68-195-01 warnings)
+  const rsuLayoutByShelfId = useMemo(() => {
+    const map = new Map<string, RsuShelfLayout>();
+    accessories.forEach((acc) => {
+      if (acc.type !== 'rsu-shelf') return;
+      const hosted = allDevices.filter(
+        (d) => d.rackShelfId === acc.id && Boolean(devicePlacements[d.id] || d.rackShelfId)
+      );
+      map.set(acc.id, computeRsuShelfLayout(acc, hosted, templatePowerMap));
+    });
+    return map;
+  }, [accessories, allDevices, devicePlacements, templatePowerMap]);
+
   const saveDevicePlacement = (
     deviceId: string,
     newUStart: number | null,
-    overrideHorizPos?: number
+    overrideHorizPos?: number,
+    shelfPatch?: {
+      rackShelfId?: string;
+      rackShelfBay?: number;
+      rackShelfRow?: RsuShelfRow;
+    }
   ) => {
     setDevicePlacements((prev) => {
       const next = { ...prev };
@@ -178,15 +269,33 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
 
     const dev = allDevices.find((d) => d.id === deviceId);
     if (dev) {
+      const nextShelfId =
+        shelfPatch !== undefined ? shelfPatch.rackShelfId : newUStart === null ? undefined : dev.rackShelfId;
+      const nextShelfBay =
+        shelfPatch !== undefined ? shelfPatch.rackShelfBay : newUStart === null ? undefined : dev.rackShelfBay;
+      const nextShelfRow =
+        shelfPatch !== undefined ? shelfPatch.rackShelfRow : newUStart === null ? undefined : dev.rackShelfRow;
+
+      const parentShelf = nextShelfId
+        ? accessories.find((a) => a.id === nextShelfId && a.type === 'rsu-shelf')
+        : undefined;
+
+      const nextLocation =
+        newUStart === null
+          ? 'Unassigned'
+          : parentShelf
+          ? `AV Rack 01 / U${String(newUStart).padStart(2, '0')} (${getRsuSpec(parentShelf).model})`
+          : `AV Rack 01 / U${String(newUStart).padStart(2, '0')}`;
+
       const updated: PlacedDevice = {
         ...dev,
         rackUnitPosition: newUStart === null ? undefined : newUStart,
         rackHorizontalPosition:
           overrideHorizPos !== undefined ? overrideHorizPos : dev.rackHorizontalPosition,
-        location:
-          newUStart === null
-            ? 'Unassigned'
-            : `AV Rack 01 / U${String(newUStart).padStart(2, '0')}`,
+        rackShelfId: nextShelfId,
+        rackShelfBay: nextShelfId ? nextShelfBay : undefined,
+        rackShelfRow: nextShelfId ? nextShelfRow ?? 'front' : undefined,
+        location: nextLocation,
       };
       persistDeviceUpdate(updated);
     }
@@ -199,10 +308,58 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
   ) => {
     const dev = allDevices.find((d) => d.id === deviceId);
     if (!dev) return;
+
+    // If changing to full width while bolted to an RSU shelf, detach from shelf cleanly
+    if (rackWidth === 'full' && dev.rackShelfId) {
+      const free = findNextFreeSlot(mountedItems, rackHeight, getDeviceRackUnits(dev) || 1, 'full', 0, dev.id);
+      const nextU = free ? free.uStart : devicePlacements[dev.id] ?? 1;
+      setDevicePlacements((prev) => ({ ...prev, [dev.id]: nextU }));
+      persistDeviceUpdate({
+        ...dev,
+        rackWidth: 'full',
+        rackHorizontalPosition: 0,
+        rackShelfId: undefined,
+        rackShelfBay: undefined,
+        rackShelfRow: undefined,
+        rackUnitPosition: nextU,
+        location: `AV Rack 01 / U${String(nextU).padStart(2, '0')}`,
+      });
+      return;
+    }
+
+    if (dev.rackShelfId) {
+      const clampedBay = clampRsuBay(dev.rackShelfBay ?? 0, rackWidth);
+      persistDeviceUpdate({
+        ...dev,
+        rackWidth,
+        rackShelfBay: clampedBay,
+        rackHorizontalPosition: normalizeHorizontalPosition(rackWidth, rackHorizontalPosition),
+      });
+      return;
+    }
+
     persistDeviceUpdate({
       ...dev,
       rackWidth,
       rackHorizontalPosition: normalizeHorizontalPosition(rackWidth, rackHorizontalPosition),
+    });
+  };
+
+  const saveDeviceDepth = (deviceId: string, depthInches: number) => {
+    const dev = allDevices.find((d) => d.id === deviceId);
+    if (!dev) return;
+    persistDeviceUpdate({
+      ...dev,
+      rackDepthInches: depthInches,
+    });
+  };
+
+  const saveDeviceScrewCount = (deviceId: string, rackScrewCount: number | undefined) => {
+    const dev = allDevices.find((d) => d.id === deviceId);
+    if (!dev) return;
+    persistDeviceUpdate({
+      ...dev,
+      rackScrewCount,
     });
   };
 
@@ -220,10 +377,16 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
       setDevicePlacements((prev) => ({ ...prev, [deviceId]: adjustedU }));
     }
 
+    // Multi-U devices cannot sit on a 1U Extron RSU shelf
+    const detachShelf = clampedRu > 1 && Boolean(dev.rackShelfId);
+
     persistDeviceUpdate({
       ...dev,
       rackUnits: clampedRu,
       rackUnitPosition: adjustedU,
+      rackShelfId: detachShelf ? undefined : dev.rackShelfId,
+      rackShelfBay: detachShelf ? undefined : dev.rackShelfBay,
+      rackShelfRow: detachShelf ? undefined : dev.rackShelfRow,
     });
   };
 
@@ -231,24 +394,57 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
   const [activeTab, setActiveTab] = useState<'accessories' | 'staging' | 'guidelines'>('accessories');
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [targetSlotU, setTargetSlotU] = useState<number | null>(null);
+  const [targetRsuBay, setTargetRsuBay] = useState<TargetRsuBaySelection | null>(null);
   const [viewMode, setViewMode] = useState<RackViewMode>('standard');
+  const [elevationFace, setElevationFace] = useState<RackElevationFace>('front');
   const [activeDrag, setActiveDrag] = useState<DragPayload | null>(null);
   const [scrollToURequest, setScrollToURequest] = useState<{ u: number; nonce: number } | null>(
     null
   );
 
+  useEscapeDismiss(
+    isOpen && Boolean(activeDrag),
+    () => setActiveDrag(null),
+    ESCAPE_PRIORITY.INLINE_CANCEL
+  );
+
   // Build unified mounted items list
   const mountedItems: MountedRackItem[] = useMemo(() => {
     const list: MountedRackItem[] = [];
+    const shelfById = new Map<string, RackAccessory>();
+    accessories.forEach((acc) => {
+      if (acc.type === 'rsu-shelf') shelfById.set(acc.id, acc);
+    });
 
     allDevices.forEach((dev) => {
-      const uStart = devicePlacements[dev.id];
+      const parentShelf = dev.rackShelfId ? shelfById.get(dev.rackShelfId) : undefined;
+      const uStart = parentShelf ? parentShelf.uStart : devicePlacements[dev.id];
       const ru = getDeviceRackUnits(dev);
       if (uStart && ru > 0) {
+        const tplDefaults = templateDefaultsMap.get(dev.templateId);
         const watts =
           typeof dev.powerConsumptionWatts === 'number'
             ? dev.powerConsumptionWatts
-            : templatePowerMap.get(dev.templateId) ?? 0;
+            : tplDefaults?.powerWatts ?? 0;
+        const depthInches =
+          typeof dev.rackDepthInches === 'number'
+            ? dev.rackDepthInches
+            : tplDefaults?.depthInches;
+        const screwOverride =
+          typeof dev.rackScrewCount === 'number'
+            ? dev.rackScrewCount
+            : tplDefaults?.rackScrewCount;
+        const effectiveScrews = parentShelf
+          ? 0
+          : getItemRackScrewCount({
+              kind: 'device',
+              uHeight: ru,
+              rackWidth: dev.rackWidth || 'full',
+              rackHorizontalPosition: dev.rackHorizontalPosition || 0,
+              rackShelfId: undefined,
+              rackScrewCountOverride: screwOverride,
+              deviceRef: dev,
+            });
 
         list.push({
           id: dev.id,
@@ -260,14 +456,29 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
           uHeight: ru,
           rackWidth: dev.rackWidth || 'full',
           rackHorizontalPosition: dev.rackHorizontalPosition || 0,
+          rackDepthInches: depthInches,
+          rackShelfId: parentShelf?.id,
+          rackShelfBay: parentShelf ? dev.rackShelfBay ?? 0 : undefined,
+          rackShelfRow: parentShelf ? dev.rackShelfRow ?? 'front' : undefined,
           category: dev.category,
           powerWatts: watts,
+          rackScrewCount: effectiveScrews,
+          rackScrewCountOverride: screwOverride,
           deviceRef: dev,
         });
       }
     });
 
     accessories.forEach((acc) => {
+      const effectiveScrews = getItemRackScrewCount({
+        kind: 'accessory',
+        uHeight: acc.rackUnits,
+        rackWidth: 'full',
+        rackHorizontalPosition: 0,
+        accessoryType: acc.type,
+        rackScrewCountOverride: acc.rackScrewCount,
+        accessoryRef: acc,
+      });
       list.push({
         id: acc.id,
         kind: 'accessory',
@@ -279,22 +490,27 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
         rackHorizontalPosition: 0,
         accessoryType: acc.type,
         powerWatts: 0,
+        rackScrewCount: effectiveScrews,
+        rackScrewCountOverride: acc.rackScrewCount,
         accessoryRef: acc,
+        rsuLayout: acc.type === 'rsu-shelf' ? rsuLayoutByShelfId.get(acc.id) : undefined,
       });
     });
 
     return list.sort((a, b) => b.uStart - a.uStart);
-  }, [allDevices, devicePlacements, accessories, templatePowerMap]);
+  }, [allDevices, devicePlacements, accessories, templateDefaultsMap, rsuLayoutByShelfId]);
 
   // Unassigned rackmount devices
-  const unassignedDevices = useMemo(
-    () =>
-      allDevices.filter((dev) => {
-        const isPlaced = Boolean(devicePlacements[dev.id]);
-        return !isPlaced && getDeviceRackUnits(dev) > 0;
-      }),
-    [allDevices, devicePlacements]
-  );
+  const unassignedDevices = useMemo(() => {
+    const activeRsuIds = new Set(
+      accessories.filter((a) => a.type === 'rsu-shelf').map((a) => a.id)
+    );
+    return allDevices.filter((dev) => {
+      const mountedOnShelf = Boolean(dev.rackShelfId && activeRsuIds.has(dev.rackShelfId));
+      const isPlaced = mountedOnShelf || Boolean(devicePlacements[dev.id]);
+      return !isPlaced && getDeviceRackUnits(dev) > 0;
+    });
+  }, [allDevices, devicePlacements, accessories]);
 
   // Compute slot occupancy, conflicts, out-of-bounds items, and real power/thermal metrics
   const occupancy = useMemo(
@@ -312,14 +528,56 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     [mountedItems, selectedItemId]
   );
 
+  const rsuShelves = useMemo(
+    () => accessories.filter((a) => a.type === 'rsu-shelf').sort((a, b) => a.uStart - b.uStart),
+    [accessories]
+  );
+
   const jumpToSlotU = (u: number) => {
     setScrollToURequest({ u, nonce: Date.now() });
+  };
+
+  // Helper: sync all devices bolted onto an RSU shelf when that shelf moves to a new U
+  const syncShelfChildrenU = (shelf: RackAccessory, newU: number) => {
+    const spec = getRsuSpec(shelf);
+    const children = allDevices.filter((d) => d.rackShelfId === shelf.id);
+    if (children.length === 0) return;
+
+    setDevicePlacements((prev) => {
+      const next = { ...prev };
+      children.forEach((child) => {
+        next[child.id] = newU;
+      });
+      return next;
+    });
+
+    children.forEach((child) => {
+      persistDeviceUpdate({
+        ...child,
+        rackUnitPosition: newU,
+        location: `AV Rack 01 / U${String(newU).padStart(2, '0')} (${spec.model})`,
+      });
+    });
   };
 
   // Re-order handlers
   const handleMoveItem = (itemId: string, delta: number) => {
     const item = mountedItems.find((i) => i.id === itemId);
     if (!item) return;
+
+    // If a device is bolted to an RSU shelf, moving up/down moves the whole RSU shelf
+    if (item.kind === 'device' && item.rackShelfId) {
+      const parentShelf = accessories.find((a) => a.id === item.rackShelfId);
+      if (parentShelf) {
+        const newU = Math.min(rackHeight, Math.max(1, parentShelf.uStart + delta));
+        if (newU === parentShelf.uStart) return;
+        setAccessories((prev) =>
+          prev.map((a) => (a.id === parentShelf.id ? { ...a, uStart: newU } : a))
+        );
+        syncShelfChildrenU(parentShelf, newU);
+      }
+      return;
+    }
 
     const newU = Math.min(Math.max(1, rackHeight - item.uHeight + 1), Math.max(1, item.uStart + delta));
     if (newU === item.uStart) return;
@@ -330,6 +588,9 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
       setAccessories((prev) =>
         prev.map((a) => (a.id === item.id ? { ...a, uStart: newU } : a))
       );
+      if (item.accessoryType === 'rsu-shelf' && item.accessoryRef) {
+        syncShelfChildrenU(item.accessoryRef, newU);
+      }
     }
   };
 
@@ -339,18 +600,34 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
 
     const clampedU = Math.min(Math.max(1, rackHeight - item.uHeight + 1), Math.max(1, targetU));
     if (item.kind === 'device') {
-      saveDevicePlacement(item.id, clampedU);
+      // Setting a shelf-mounted device to a different U detaches it from the shelf
+      if (item.rackShelfId) {
+        saveDevicePlacement(item.id, clampedU, item.rackHorizontalPosition, {
+          rackShelfId: undefined,
+          rackShelfBay: undefined,
+          rackShelfRow: undefined,
+        });
+      } else {
+        saveDevicePlacement(item.id, clampedU);
+      }
     } else {
       setAccessories((prev) =>
         prev.map((a) => (a.id === item.id ? { ...a, uStart: clampedU } : a))
       );
+      if (item.accessoryType === 'rsu-shelf' && item.accessoryRef) {
+        syncShelfChildrenU(item.accessoryRef, clampedU);
+      }
     }
   };
 
   const handleDropAtSlot = (payload: DragPayload, targetU: number) => {
     const clampedU = Math.min(Math.max(1, rackHeight - payload.uHeight + 1), Math.max(1, targetU));
     if (payload.source === 'staged') {
-      saveDevicePlacement(payload.id, clampedU, payload.horizontalPos);
+      saveDevicePlacement(payload.id, clampedU, payload.horizontalPos, {
+        rackShelfId: undefined,
+        rackShelfBay: undefined,
+        rackShelfRow: undefined,
+      });
       setSelectedItemId(payload.id);
     } else {
       handleSetItemU(payload.id, clampedU);
@@ -360,7 +637,161 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     setActiveDrag(null);
   };
 
-  // Add accessory at explicit U, currently selected empty slot, or lowest free slot
+  // Bolt a fractional 1U device onto an Extron RSU shelf at exact 1/8-rack bay & front/rear row
+  const handleMountDeviceOnShelf = (
+    deviceId: string,
+    shelfId: string,
+    bay: number,
+    row: RsuShelfRow = 'front'
+  ) => {
+    const shelf = accessories.find((a) => a.id === shelfId && a.type === 'rsu-shelf');
+    const dev = allDevices.find((d) => d.id === deviceId);
+    if (!shelf || !dev) return;
+
+    const width: RackWidthFraction =
+      dev.rackWidth && dev.rackWidth !== 'full' ? dev.rackWidth : 'quarter';
+    const spec = getRsuSpec(shelf);
+    const effectiveRow: RsuShelfRow = row === 'rear' && spec.supportsRearRow ? 'rear' : 'front';
+    const clampedBay = clampRsuBay(bay, width);
+
+    saveDevicePlacement(dev.id, shelf.uStart, dev.rackHorizontalPosition, {
+      rackShelfId: shelf.id,
+      rackShelfBay: clampedBay,
+      rackShelfRow: effectiveRow,
+    });
+    setTargetRsuBay(null);
+    setTargetSlotU(null);
+    setActiveDrag(null);
+  };
+
+  const handleDropOnRsuShelf = (
+    payload: DragPayload,
+    shelfId: string,
+    bay: number,
+    row: RsuShelfRow
+  ) => {
+    handleMountDeviceOnShelf(payload.id, shelfId, bay, row);
+    setSelectedItemId(payload.id);
+  };
+
+  const handleNudgeDeviceRsuBay = (deviceId: string, deltaBay: number) => {
+    const dev = allDevices.find((d) => d.id === deviceId);
+    if (!dev || !dev.rackShelfId) return;
+    const width: RackWidthFraction =
+      dev.rackWidth && dev.rackWidth !== 'full' ? dev.rackWidth : 'quarter';
+    const nextBay = clampRsuBay((dev.rackShelfBay ?? 0) + deltaBay, width);
+    if (nextBay === (dev.rackShelfBay ?? 0)) return;
+    persistDeviceUpdate({
+      ...dev,
+      rackShelfBay: nextBay,
+    });
+  };
+
+  const handleSetDeviceRsuRow = (deviceId: string, row: RsuShelfRow) => {
+    const dev = allDevices.find((d) => d.id === deviceId);
+    if (!dev || !dev.rackShelfId) return;
+    persistDeviceUpdate({
+      ...dev,
+      rackShelfRow: row,
+    });
+  };
+
+  const handleDetachDeviceFromShelf = (deviceId: string) => {
+    const dev = allDevices.find((d) => d.id === deviceId);
+    if (!dev) return;
+    const width: RackWidthFraction = dev.rackWidth || 'quarter';
+    const free = findNextFreeSlot(mountedItems, rackHeight, 1, width, 0, dev.id);
+    const nextU = free ? free.uStart : 1;
+    const nextH = free ? free.horizontalPos : 0;
+
+    saveDevicePlacement(dev.id, nextU, nextH, {
+      rackShelfId: undefined,
+      rackShelfBay: undefined,
+      rackShelfRow: undefined,
+    });
+  };
+
+  // 1-click "Place on Extron RSU Shelf" for any standalone fractional 1U device
+  const handleWrapDeviceInNewRsu = (deviceId: string, model: ExtronRsuModel = 'RSU-129') => {
+    const dev = allDevices.find((d) => d.id === deviceId);
+    if (!dev) return;
+
+    const currentU = devicePlacements[dev.id];
+    const targetU =
+      currentU ??
+      findNextFreeSlot(mountedItems, rackHeight, 1, 'full', 0, dev.id)?.uStart ??
+      1;
+    const newShelf = createRsuShelfAccessory(model, targetU);
+
+    setAccessories((prev) => [...prev, newShelf]);
+    setDevicePlacements((prev) => ({ ...prev, [dev.id]: targetU }));
+    persistDeviceUpdate({
+      ...dev,
+      rackUnits: 1,
+      rackUnitPosition: targetU,
+      rackShelfId: newShelf.id,
+      rackShelfBay: 0,
+      rackShelfRow: 'front',
+      location: `AV Rack 01 / U${String(targetU).padStart(2, '0')} (${model})`,
+    });
+    setSelectedItemId(newShelf.id);
+    jumpToSlotU(targetU);
+  };
+
+  // Add Extron RSU shelf at explicit U, currently selected empty slot, or lowest free slot
+  const handleAddRsuShelf = (model: ExtronRsuModel, explicitTargetU?: number) => {
+    const preferredU = explicitTargetU ?? targetSlotU ?? undefined;
+    let chosenU: number;
+    if (preferredU !== undefined) {
+      chosenU = Math.min(rackHeight, Math.max(1, preferredU));
+    } else {
+      const free = findNextFreeSlot(mountedItems, rackHeight, 1, 'full', 0);
+      chosenU = free ? free.uStart : 1;
+    }
+
+    const newShelf = createRsuShelfAccessory(model, chosenU);
+    setAccessories((prev) => [...prev, newShelf]);
+    setSelectedItemId(newShelf.id);
+    setTargetSlotU(null);
+    jumpToSlotU(chosenU);
+  };
+
+  const handleChangeRsuModel = (shelfId: string, model: ExtronRsuModel) => {
+    const spec = EXTRON_RSU_SPECS[model];
+    setAccessories((prev) =>
+      prev.map((a) =>
+        a.id === shelfId
+          ? {
+              ...a,
+              name: spec.shortName,
+              rsuModel: model,
+              rsuDepthInches: spec.depthInches,
+              rsuPartNumber: spec.partNumber,
+              notes: `${spec.partNumber} · ${spec.nominalDepthLabel} deep`,
+            }
+          : a
+      )
+    );
+    // Update location strings on child devices
+    allDevices
+      .filter((d) => d.rackShelfId === shelfId)
+      .forEach((child) => {
+        const shelf = accessories.find((a) => a.id === shelfId);
+        const u = shelf?.uStart ?? devicePlacements[child.id] ?? 1;
+        persistDeviceUpdate({
+          ...child,
+          location: `AV Rack 01 / U${String(u).padStart(2, '0')} (${model})`,
+        });
+      });
+  };
+
+  const handleToggleRsuFalseFronts = (shelfId: string, include: boolean) => {
+    setAccessories((prev) =>
+      prev.map((a) => (a.id === shelfId ? { ...a, includeFalseFronts: include } : a))
+    );
+  };
+
+  // Add standard accessory (blanks, utility shelves, cable managers)
   const handleAddAccessory = (
     type: RackAccessoryType,
     ru: number,
@@ -403,12 +834,31 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
   };
 
   const handleDeleteAccessory = (accId: string) => {
+    const targetAcc = accessories.find((a) => a.id === accId);
+    // If deleting an RSU shelf, detach its hosted devices safely to Staging
+    if (targetAcc?.type === 'rsu-shelf') {
+      allDevices
+        .filter((d) => d.rackShelfId === accId)
+        .forEach((child) => {
+          saveDevicePlacement(child.id, null, undefined, {
+            rackShelfId: undefined,
+            rackShelfBay: undefined,
+            rackShelfRow: undefined,
+          });
+        });
+    }
+
     setAccessories((prev) => prev.filter((a) => a.id !== accId));
     if (selectedItemId === accId) setSelectedItemId(null);
+    if (targetRsuBay?.shelfId === accId) setTargetRsuBay(null);
   };
 
   const handleUnmountDevice = (deviceId: string) => {
-    saveDevicePlacement(deviceId, null);
+    saveDevicePlacement(deviceId, null, undefined, {
+      rackShelfId: undefined,
+      rackShelfBay: undefined,
+      rackShelfRow: undefined,
+    });
     if (selectedItemId === deviceId) setSelectedItemId(null);
   };
 
@@ -432,13 +882,17 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
       }
     }
 
-    saveDevicePlacement(dev.id, chosenU, chosenH);
+    saveDevicePlacement(dev.id, chosenU, chosenH, {
+      rackShelfId: undefined,
+      rackShelfBay: undefined,
+      rackShelfRow: undefined,
+    });
     setSelectedItemId(dev.id);
     setTargetSlotU(null);
     jumpToSlotU(chosenU);
   };
 
-  // AVIXA F502.01 Auto-Arrange (collision-free, ganged half/quarter aware)
+  // AVIXA F502.01 Auto-Arrange (collision-free, RSU shelf + 1/8 width aware)
   const handleAutoArrangeAvixa = () => {
     const arranged = autoArrangeAvixa(allDevices, accessories, rackHeight);
 
@@ -449,9 +903,15 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
     setDevicePlacements(nextPlacements);
     setAccessories(arranged.accessories);
 
+    const arrangedShelfById = new Map<string, RackAccessory>();
+    arranged.accessories.forEach((a) => {
+      if (a.type === 'rsu-shelf') arrangedShelfById.set(a.id, a);
+    });
+
     allDevices.forEach((dev) => {
       if (getDeviceRackUnits(dev) <= 0) return;
       const assigned = arranged.devicePlacements[dev.id];
+      const parentShelf = dev.rackShelfId ? arrangedShelfById.get(dev.rackShelfId) : undefined;
       persistDeviceUpdate({
         ...dev,
         rackUnitPosition: assigned ? assigned.uStart : undefined,
@@ -459,18 +919,24 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
           ? assigned.horizontalPos
           : dev.rackHorizontalPosition,
         location: assigned
-          ? `AV Rack 01 / U${String(assigned.uStart).padStart(2, '0')}`
+          ? parentShelf
+            ? `AV Rack 01 / U${String(assigned.uStart).padStart(2, '0')} (${getRsuSpec(parentShelf).model})`
+            : `AV Rack 01 / U${String(assigned.uStart).padStart(2, '0')}`
           : 'Unassigned',
       });
     });
   };
 
   const handleClearRack = () => {
-    const previouslyPlacedIds = Object.keys(devicePlacements);
+    const previouslyPlacedIds = new Set([
+      ...Object.keys(devicePlacements),
+      ...allDevices.filter((d) => Boolean(d.rackShelfId)).map((d) => d.id),
+    ]);
     setDevicePlacements({});
     setAccessories([]);
     setSelectedItemId(null);
     setTargetSlotU(null);
+    setTargetRsuBay(null);
 
     previouslyPlacedIds.forEach((devId) => {
       const dev = allDevices.find((d) => d.id === devId);
@@ -478,6 +944,9 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
         persistDeviceUpdate({
           ...dev,
           rackUnitPosition: undefined,
+          rackShelfId: undefined,
+          rackShelfBay: undefined,
+          rackShelfRow: undefined,
           location: 'Unassigned',
         });
       }
@@ -547,9 +1016,15 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
           {metrics.hardwareCount} hardware
         </span>
         <span aria-hidden="true">·</span>
+        <span>
+          {metrics.rsuShelfCount} RSU {metrics.rsuShelfCount === 1 ? 'shelf' : 'shelves'}
+        </span>
+        <span aria-hidden="true">·</span>
         <span>{metrics.ventedBlankCount} vented</span>
         <span aria-hidden="true">·</span>
-        <span>{metrics.shelfCount} shelves</span>
+        <span data-testid="rack-footer-screw-count" className="text-slate-200">
+          {metrics.screw1032Count}× #10-32
+        </span>
         {metrics.totalWatts > 0 && (
           <>
             <span aria-hidden="true">·</span>
@@ -567,6 +1042,13 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
   );
 
   const sortedConflicts = Array.from(occupancy.conflictingSlots).sort((a, b) => b - a);
+  const selectedDeviceParentShelf =
+    selectedItem?.kind === 'device' && selectedItem.rackShelfId
+      ? accessories.find((a) => a.id === selectedItem.rackShelfId && a.type === 'rsu-shelf') ?? null
+      : null;
+  const selectedDeviceParentSpec = selectedDeviceParentShelf
+    ? getRsuSpec(selectedDeviceParentShelf)
+    : null;
 
   return (
     <AppModal
@@ -584,7 +1066,7 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
           </span>
         </div>
       }
-      subtitle="Scroll, drag, and arrange rackmount gear, ganged shelves, and airflow panels"
+      subtitle="Arrange 19-inch hardware, Extron RSU 1/8–1/2 rack shelving, false fronts, and airflow panels"
       headerExtra={headerExtra}
       footer={footer}
     >
@@ -652,6 +1134,8 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
           metrics={metrics}
           viewMode={viewMode}
           onChangeViewMode={setViewMode}
+          elevationFace={elevationFace}
+          onChangeElevationFace={setElevationFace}
           selectedItemId={selectedItemId}
           onSelectItem={setSelectedItemId}
           targetSlotU={targetSlotU}
@@ -664,21 +1148,60 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
               uHeight: item.uHeight,
               rackWidth: item.rackWidth,
               horizontalPos: item.rackHorizontalPosition,
+              isAccessory: item.kind === 'accessory',
+              currentShelfId: item.rackShelfId,
             })
           }
           onEndDrag={() => setActiveDrag(null)}
           onDropAtSlot={handleDropAtSlot}
+          onDropOnRsuShelf={handleDropOnRsuShelf}
           onMoveItem={handleMoveItem}
           onUnmountDevice={handleUnmountDevice}
           onDeleteAccessory={handleDeleteAccessory}
           onQuickAddAccessory={(type, ru, label, u) => handleAddAccessory(type, ru, label, u)}
+          onQuickAddRsuShelf={(model, u) => handleAddRsuShelf(model, u)}
           scrollToURequest={scrollToURequest}
         />
 
-        {/* RIGHT: PINNED INSPECTOR + TOOLBOX, STAGING & METRICS SIDEBAR */}
-        <div className="w-full md:w-[348px] bg-surface/90 border-t md:border-t-0 border-separator flex flex-col min-h-0 overflow-hidden shrink-0">
-          {/* Pinned Selected Item Inspector (always visible regardless of active tab) */}
-          {selectedItem && (
+        {/* RIGHT: UNIFIED SCROLLABLE INSPECTOR + TOOLBOX, STAGING & METRICS SIDEBAR */}
+        <div className="w-full md:w-[376px] bg-surface/90 border-t md:border-t-0 border-separator flex flex-col min-h-0 overflow-y-auto shrink-0">
+          {/* Pinned Selected Extron RSU Shelf Inspector */}
+          {selectedItem &&
+            selectedItem.accessoryType === 'rsu-shelf' &&
+            selectedItem.accessoryRef &&
+            selectedItem.rsuLayout && (
+              <RsuShelfInspector
+                shelf={selectedItem.accessoryRef}
+                layout={selectedItem.rsuLayout}
+                rackHeight={rackHeight}
+                occupiedSlots={occupancy.occupiedSlots}
+                allDevices={allDevices}
+                targetRsuBay={targetRsuBay}
+                onSelectTargetRsuBay={setTargetRsuBay}
+                onClose={() => setSelectedItemId(null)}
+                onSetShelfU={(u) => {
+                  handleSetItemU(selectedItem.id, u);
+                  jumpToSlotU(u);
+                }}
+                onMoveShelf={(delta) => handleMoveItem(selectedItem.id, delta)}
+                onChangeRsuModel={(model) => handleChangeRsuModel(selectedItem.id, model)}
+                onToggleFalseFronts={(include) =>
+                  handleToggleRsuFalseFronts(selectedItem.id, include)
+                }
+                onChangeScrewCount={(count) =>
+                  handleUpdateAccessory(selectedItem.id, { rackScrewCount: count })
+                }
+                onSelectDevice={(devId) => setSelectedItemId(devId)}
+                onMountDeviceOnShelf={(devId, shelfId, bay, row) =>
+                  handleMountDeviceOnShelf(devId, shelfId, bay, row)
+                }
+                onDetachDeviceFromShelf={handleDetachDeviceFromShelf}
+                onDeleteShelf={() => handleDeleteAccessory(selectedItem.id)}
+              />
+            )}
+
+          {/* Pinned Selected Device OR Standard Accessory Inspector */}
+          {selectedItem && selectedItem.accessoryType !== 'rsu-shelf' && (
             <div className="p-3 border-b border-separator bg-surface-secondary/70 shrink-0 space-y-2.5">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
@@ -688,7 +1211,11 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                     {selectedItem.uHeight > 1
                       ? `–U${selectedItem.uStart + selectedItem.uHeight - 1}`
                       : ''}{' '}
-                    ({selectedItem.uHeight}RU)
+                    ({selectedItem.uHeight}RU
+                    {selectedItem.kind === 'device'
+                      ? ` · ${formatRackWidthShort(selectedItem.rackWidth)}`
+                      : ''}
+                    )
                   </div>
                   <h4 className="font-semibold text-foreground text-xs truncate mt-0.5">
                     {selectedItem.deviceTag ? `${selectedItem.deviceTag} — ` : ''}
@@ -756,10 +1283,10 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                 </ButtonGroup>
               </div>
 
-              {/* Hardware-specific width, horizontal slot, and RU height controls */}
+              {/* Hardware-specific width, depth, RSU shelf bay, and RU height controls */}
               {selectedItem.kind === 'device' ? (
                 <div className="space-y-2 pt-1.5 border-t border-separator/80">
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-3 gap-1.5">
                     <div className="space-y-1">
                       <span className="text-[10px] text-muted block">Width</span>
                       <AppSelect
@@ -771,13 +1298,14 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                         }
                         options={[
                           { value: 'full', label: 'Full (19")' },
-                          { value: 'half', label: '1/2 Rack' },
-                          { value: 'quarter', label: '1/4 Rack' },
+                          { value: 'half', label: '1/2 (4/8)' },
+                          { value: 'quarter', label: '1/4 (2/8)' },
+                          { value: 'eighth', label: '1/8 (1/8)' },
                         ]}
                       />
                     </div>
                     <div className="space-y-1">
-                      <span className="text-[10px] text-muted block">Height (RU)</span>
+                      <span className="text-[10px] text-muted block">Height</span>
                       <AppSelect
                         ariaLabel="Device rack height in U"
                         size="xs"
@@ -789,38 +1317,246 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                         }))}
                       />
                     </div>
-                  </div>
-
-                  {selectedItem.rackWidth !== 'full' && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[10.5px] text-muted shrink-0">Bay Position</span>
+                    <div className="space-y-1">
+                      <span className="text-[10px] text-muted block">Depth</span>
                       <AppSelect
-                        ariaLabel="Horizontal rack position"
+                        ariaLabel="Device chassis depth"
                         size="xs"
-                        value={String(selectedItem.rackHorizontalPosition)}
-                        onChange={(val) =>
-                          saveDeviceWidthProps(
-                            selectedItem.id,
-                            selectedItem.rackWidth,
-                            parseInt(val, 10)
-                          )
-                        }
-                        options={
-                          selectedItem.rackWidth === 'half'
-                            ? [
-                                { value: '0', label: 'Left Half (1–2)' },
-                                { value: '1', label: 'Right Half (3–4)' },
-                              ]
-                            : [
-                                { value: '0', label: 'Slot 1 (Far Left)' },
-                                { value: '1', label: 'Slot 2 (Mid Left)' },
-                                { value: '2', label: 'Slot 3 (Mid Right)' },
-                                { value: '3', label: 'Slot 4 (Far Right)' },
-                              ]
-                        }
-                        className="w-44"
+                        value={String(
+                          getEstimatedDeviceDepthInches({
+                            rackDepthInches: selectedItem.rackDepthInches,
+                            rackWidth: selectedItem.rackWidth,
+                          })
+                        )}
+                        onChange={(val) => saveDeviceDepth(selectedItem.id, parseFloat(val))}
+                        options={[
+                          { value: '3', label: '3"' },
+                          { value: '6', label: '6"' },
+                          { value: '9', label: '9"' },
+                          { value: '12', label: '12"+' },
+                        ]}
                       />
                     </div>
+                  </div>
+
+                  {/* Extron RSU Shelf Mounting Controls (when bolted onto an RSU shelf) */}
+                  {selectedDeviceParentShelf && selectedDeviceParentSpec ? (
+                    <div className="p-2 rounded-md bg-sky-950/35 border border-sky-500/35 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                        <span className="font-mono text-sky-200 truncate">
+                          On {selectedDeviceParentSpec.shortName} · U{selectedDeviceParentShelf.uStart}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedItemId(selectedDeviceParentShelf.id)}
+                          className="text-sky-300 hover:text-sky-100 font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Inspect Shelf
+                        </button>
+                      </div>
+
+                      {/* 1/8-Rack Bay Slide Controls */}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] text-muted font-mono tabular-nums">
+                          {formatRsuBayRange(
+                            selectedItem.rackShelfBay ?? 0,
+                            selectedItem.rackWidth
+                          )}{' '}
+                          of 8
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={(selectedItem.rackShelfBay ?? 0) <= 0}
+                            onClick={() => handleNudgeDeviceRsuBay(selectedItem.id, -1)}
+                            aria-label="Slide device left 1/8 rack bay"
+                            className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-background hover:bg-surface-secondary border border-border text-[10px] font-mono text-foreground disabled:opacity-35 cursor-pointer"
+                          >
+                            <ArrowLeft className="w-2.5 h-2.5" />
+                            1/8
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              (selectedItem.rackShelfBay ?? 0) +
+                                getWidthInEighths(selectedItem.rackWidth) >=
+                              8
+                            }
+                            onClick={() => handleNudgeDeviceRsuBay(selectedItem.id, 1)}
+                            aria-label="Slide device right 1/8 rack bay"
+                            className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-background hover:bg-surface-secondary border border-border text-[10px] font-mono text-foreground disabled:opacity-35 cursor-pointer"
+                          >
+                            1/8
+                            <ArrowRight className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Front / Rear Row Switcher (on 9" RSU 129 & 6" RSU 126) */}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] text-muted">Shelf Row</span>
+                        <div className="flex items-center gap-1">
+                          <div
+                            role="group"
+                            aria-label="RSU shelf row placement"
+                            className="flex items-center gap-0.5 p-0.5 bg-background border border-border rounded-md"
+                          >
+                            {(['front', 'rear'] as const).map((rowOpt) => {
+                              const active = (selectedItem.rackShelfRow ?? 'front') === rowOpt;
+                              const disabled =
+                                rowOpt === 'rear' && !selectedDeviceParentSpec.supportsRearRow;
+                              return (
+                                <button
+                                  key={rowOpt}
+                                  type="button"
+                                  disabled={disabled}
+                                  aria-pressed={active}
+                                  onClick={() => handleSetDeviceRsuRow(selectedItem.id, rowOpt)}
+                                  className={`px-2 py-0.5 text-[10px] rounded transition-colors cursor-pointer disabled:opacity-35 ${
+                                    active
+                                      ? 'bg-sky-600 text-white font-medium'
+                                      : 'text-muted hover:text-foreground'
+                                  }`}
+                                >
+                                  {rowOpt === 'front' ? 'Front' : 'Rear'}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDetachDeviceFromShelf(selectedItem.id)}
+                            className="px-1.5 py-0.5 text-[10px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                            title="Detach from RSU shelf"
+                          >
+                            Detach
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="text-[10px] font-mono tabular-nums text-slate-400 pt-1 border-t border-sky-500/20">
+                        Fasteners: 2× #4-40 to shelf · 0× #10-32 rail
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Standalone horizontal bay selector when NOT bolted to an RSU shelf */}
+                      {selectedItem.rackWidth !== 'full' && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10.5px] text-muted shrink-0">Bay Position</span>
+                          <AppSelect
+                            ariaLabel="Horizontal rack position"
+                            size="xs"
+                            value={String(selectedItem.rackHorizontalPosition)}
+                            onChange={(val) =>
+                              saveDeviceWidthProps(
+                                selectedItem.id,
+                                selectedItem.rackWidth,
+                                parseInt(val, 10)
+                              )
+                            }
+                            options={
+                              selectedItem.rackWidth === 'half'
+                                ? [
+                                    { value: '0', label: 'Left Half (Bays 1–4)' },
+                                    { value: '1', label: 'Right Half (Bays 5–8)' },
+                                  ]
+                                : selectedItem.rackWidth === 'quarter'
+                                ? [
+                                    { value: '0', label: 'Quarter 1 (Bays 1–2)' },
+                                    { value: '1', label: 'Quarter 2 (Bays 3–4)' },
+                                    { value: '2', label: 'Quarter 3 (Bays 5–6)' },
+                                    { value: '3', label: 'Quarter 4 (Bays 7–8)' },
+                                  ]
+                                : Array.from({ length: 8 }, (_, idx) => ({
+                                    value: String(idx),
+                                    label: `1/8 Bay ${idx + 1} of 8`,
+                                  }))
+                            }
+                            className="w-44"
+                          />
+                        </div>
+                      )}
+
+                      {/* 1-Click Bolt onto Extron RSU Shelf for 1U fractional hardware */}
+                      {canMountOnRsuShelf(selectedItem.rackWidth, selectedItem.uHeight) && (
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                          {(() => {
+                            // Prefer an existing RSU shelf with an open bay
+                            for (const shelf of rsuShelves) {
+                              const layout = rsuLayoutByShelfId.get(shelf.id);
+                              if (!layout) continue;
+                              const free = findFreeRsuBay(layout, selectedItem.rackWidth);
+                              if (free) {
+                                return (
+                                  <Button
+                                    size="sm"
+                                    variant="secondary"
+                                    onPress={() =>
+                                      handleMountDeviceOnShelf(
+                                        selectedItem.id,
+                                        shelf.id,
+                                        free.bay,
+                                        free.row
+                                      )
+                                    }
+                                    className="flex-1 h-7 text-[10.5px] border border-sky-500/40 text-sky-200"
+                                  >
+                                    <Layers className="w-3 h-3" />
+                                    Bolt to {getRsuSpec(shelf).shortName} (U{shelf.uStart})
+                                  </Button>
+                                );
+                              }
+                            }
+                            return null;
+                          })()}
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onPress={() => handleWrapDeviceInNewRsu(selectedItem.id, 'RSU-129')}
+                            className="h-7 px-2.5 text-[10.5px] whitespace-nowrap"
+                          >
+                            + New RSU
+                          </Button>
+                        </div>
+                      )}
+                      {/* Per-Device #10-32 Rack Screw Override (drives both ear screws & BOM count) */}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] text-muted shrink-0">#10-32 Screws</span>
+                        {(() => {
+                          const autoDefault = getDefaultRackScrewCount({
+                            kind: 'device',
+                            uHeight: selectedItem.uHeight,
+                            rackWidth: selectedItem.rackWidth,
+                            horizontalPos: selectedItem.rackHorizontalPosition,
+                            isShelfMounted: false,
+                          });
+                          const explicitVal = selectedItem.deviceRef?.rackScrewCount;
+                          return (
+                            <AppSelect
+                              ariaLabel="Device #10-32 rack rail screw count"
+                              size="xs"
+                              value={typeof explicitVal === 'number' ? String(explicitVal) : 'auto'}
+                              onChange={(val) =>
+                                saveDeviceScrewCount(
+                                  selectedItem.id,
+                                  val === 'auto' ? undefined : parseInt(val, 10)
+                                )
+                              }
+                              options={[
+                                { value: 'auto', label: `Auto (${autoDefault}× #10-32)` },
+                                { value: '4', label: '4× #10-32' },
+                                { value: '2', label: '2× #10-32' },
+                                { value: '6', label: '6× #10-32' },
+                                { value: '8', label: '8× #10-32' },
+                                { value: '0', label: '0 (Unbolted / Shelf)' },
+                              ]}
+                              className="w-44"
+                            />
+                          );
+                        })()}
+                      </div>
+                    </>
                   )}
 
                   <div className="flex items-center justify-between pt-1">
@@ -839,13 +1575,10 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                   </div>
                 </div>
               ) : (
-                /* Accessory inline label & notes editor */
+                /* Standard Accessory inline label & notes editor */
                 <div className="space-y-2 pt-1.5 border-t border-separator/80">
                   <div className="space-y-1">
-                    <label
-                      htmlFor="rack-acc-name"
-                      className="text-[10px] text-muted block"
-                    >
+                    <label htmlFor="rack-acc-name" className="text-[10px] text-muted block">
                       Panel Label
                     </label>
                     <Input
@@ -858,10 +1591,7 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label
-                      htmlFor="rack-acc-notes"
-                      className="text-[10px] text-muted block"
-                    >
+                    <label htmlFor="rack-acc-notes" className="text-[10px] text-muted block">
                       Notes / Mounted Gear
                     </label>
                     <Input
@@ -873,6 +1603,38 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                       placeholder="e.g., Apple TV 4K & ClickShare"
                       className="h-7 text-xs bg-field-background border border-field-border rounded-md px-2 text-foreground w-full"
                     />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] text-muted shrink-0">#10-32 Screws</span>
+                    {(() => {
+                      const autoDefault = getDefaultRackScrewCount({
+                        kind: 'accessory',
+                        uHeight: selectedItem.uHeight,
+                        accessoryType: selectedItem.accessoryType,
+                      });
+                      const explicitVal = selectedItem.accessoryRef?.rackScrewCount;
+                      return (
+                        <AppSelect
+                          ariaLabel="Accessory #10-32 rack rail screw count"
+                          size="xs"
+                          value={typeof explicitVal === 'number' ? String(explicitVal) : 'auto'}
+                          onChange={(val) =>
+                            handleUpdateAccessory(selectedItem.id, {
+                              rackScrewCount: val === 'auto' ? undefined : parseInt(val, 10),
+                            })
+                          }
+                          options={[
+                            { value: 'auto', label: `Auto (${autoDefault}× #10-32)` },
+                            { value: '4', label: '4× #10-32' },
+                            { value: '2', label: '2× #10-32' },
+                            { value: '6', label: '6× #10-32' },
+                            { value: '8', label: '8× #10-32' },
+                            { value: '0', label: '0 (Unbolted)' },
+                          ]}
+                          className="w-44"
+                        />
+                      );
+                    })()}
                   </div>
                   <div className="flex justify-end">
                     <Button
@@ -894,7 +1656,7 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
           {targetSlotU !== null && !selectedItem && (
             <div className="px-3.5 py-2 border-b border-separator bg-sky-950/35 shrink-0 flex items-center justify-between gap-2 text-xs">
               <span className="text-sky-200 font-mono text-[11px]">
-                Target Slot: <strong>U{targetSlotU}</strong> — pick a panel or device below
+                Target Slot: <strong>U{targetSlotU}</strong> — pick a shelf, panel, or device below
               </span>
               <button
                 type="button"
@@ -950,11 +1712,49 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
             </Tabs>
           </div>
 
-          {/* Scrollable Sidebar Tab Content */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 text-xs">
-            {/* TAB 1: BLANKS, SHELVES & CABLE MANAGERS */}
+          {/* Sidebar Tab Content (scrolls cleanly inside unified right sidebar) */}
+          <div className="p-4 space-y-4 text-xs shrink-0">
+            {/* TAB 1: EXTRON RSU SHELVES, BLANKS & CABLE MANAGERS */}
             {activeTab === 'accessories' && (
               <div className="space-y-4">
+                {/* EXTRON RSU UNIVERSAL SHELVING (1/8 RACK WIDTH GRID) */}
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-[11px] font-semibold text-sky-300">
+                      Extron RSU Shelving (1/8–1/2W)
+                    </span>
+                    <span className="text-[10px] font-mono text-muted">1U · 8 Bays</span>
+                  </div>
+                  <div className="space-y-2">
+                    {RSU_MODEL_ORDER.map((modelKey) => {
+                      const spec = EXTRON_RSU_SPECS[modelKey];
+                      return (
+                        <Button
+                          key={modelKey}
+                          variant="secondary"
+                          fullWidth
+                          onPress={() => handleAddRsuShelf(modelKey)}
+                          className="h-auto p-2.5 justify-between text-left rounded-lg border border-sky-500/30 hover:border-sky-400/70 bg-background hover:bg-surface-secondary"
+                        >
+                          <div className="min-w-0 pr-2">
+                            <div className="flex items-center gap-1.5">
+                              <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                              <span className="font-semibold text-foreground text-xs">
+                                Extron {spec.shortName}
+                              </span>
+                            </div>
+                            <p className="text-[10.5px] text-muted font-normal mt-0.5 whitespace-normal">
+                              {spec.partNumber} · {spec.nominalDepthLabel}
+                              {spec.supportsRearRow ? ' · Front + Rear' : ' · Front Only'}
+                            </p>
+                          </div>
+                          <span className="font-mono text-[10px] text-sky-300 shrink-0">1RU</span>
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div>
                   <span className="text-[11px] font-medium text-muted block mb-2">
                     Blank &amp; Airflow Panels
@@ -1024,7 +1824,7 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
 
                 <div>
                   <span className="text-[11px] font-medium text-muted block mb-2">
-                    Equipment Shelves
+                    Utility Shelves
                   </span>
                   <div className="space-y-2">
                     <Button
@@ -1149,7 +1949,7 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
               </div>
             )}
 
-            {/* TAB 2: STAGING / UNASSIGNED HARDWARE (Click OR Drag directly onto rack) */}
+            {/* TAB 2: STAGING / UNASSIGNED HARDWARE (Click OR Drag directly onto rack or RSU shelf) */}
             {activeTab === 'staging' && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -1173,7 +1973,7 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                 ) : (
                   <div className="space-y-2">
                     <p className="text-[10.5px] text-muted">
-                      Drag any unit directly onto a U slot, or click Mount to place it automatically.
+                      Drag any unit onto a U slot or directly into an Extron RSU shelf 1/8-rack bay.
                     </p>
                     {unassignedDevices.map((dev) => {
                       const ru = getDeviceRackUnits(dev) || 1;
@@ -1183,6 +1983,29 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                         typeof dev.powerConsumptionWatts === 'number'
                           ? dev.powerConsumptionWatts
                           : templatePowerMap.get(dev.templateId) ?? 0;
+
+                      // Find an RSU shelf with an open bay if this is a fractional 1U unit
+                      let openRsuMatch: {
+                        shelf: RackAccessory;
+                        bay: number;
+                        row: RsuShelfRow;
+                      } | null = null;
+                      if (canMountOnRsuShelf(width, ru)) {
+                        for (const shelf of rsuShelves) {
+                          const layout = rsuLayoutByShelfId.get(shelf.id);
+                          if (!layout) continue;
+                          const free = findFreeRsuBay(layout, width, {
+                            preferredRow:
+                              targetRsuBay?.shelfId === shelf.id ? targetRsuBay.row : 'front',
+                            preferredBay:
+                              targetRsuBay?.shelfId === shelf.id ? targetRsuBay.bay : undefined,
+                          });
+                          if (free) {
+                            openRsuMatch = { shelf, bay: free.bay, row: free.row };
+                            break;
+                          }
+                        }
+                      }
 
                       return (
                         <div
@@ -1215,7 +2038,7 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                               </span>
                             </div>
                             <span className="text-[10px] font-mono tabular-nums text-sky-300 shrink-0">
-                              {ru}RU
+                              {ru}RU · {formatRackWidthShort(width)}
                             </span>
                           </div>
                           <div className="flex items-center justify-between text-[10.5px] text-muted pl-5">
@@ -1226,18 +2049,37 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                               <span className="font-mono tabular-nums shrink-0">{watts}W</span>
                             )}
                           </div>
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            fullWidth
-                            onPress={() => handleMountDevice(dev)}
-                            className="h-7 text-[11px]"
-                          >
-                            <Plus className="w-3 h-3" />
-                            {targetSlotU !== null
-                              ? `Mount at U${targetSlotU}`
-                              : 'Mount in Free Slot'}
-                          </Button>
+                          <div className="flex items-center gap-1.5">
+                            {openRsuMatch && (
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                onPress={() => {
+                                  handleMountDeviceOnShelf(
+                                    dev.id,
+                                    openRsuMatch!.shelf.id,
+                                    openRsuMatch!.bay,
+                                    openRsuMatch!.row
+                                  );
+                                  setSelectedItemId(dev.id);
+                                  jumpToSlotU(openRsuMatch!.shelf.uStart);
+                                }}
+                                className="flex-1 h-7 text-[10.5px] whitespace-nowrap"
+                              >
+                                <Layers className="w-3 h-3" />
+                                RSU U{openRsuMatch.shelf.uStart} (B{openRsuMatch.bay + 1})
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onPress={() => handleMountDevice(dev)}
+                              className={`${openRsuMatch ? '' : 'flex-1'} h-7 text-[10.5px] whitespace-nowrap`}
+                            >
+                              <Plus className="w-3 h-3" />
+                              {targetSlotU !== null ? `U${targetSlotU}` : 'Mount Slot'}
+                            </Button>
+                          </div>
                         </div>
                       );
                     })}
@@ -1246,7 +2088,7 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
               </div>
             )}
 
-            {/* TAB 3: RACK METRICS, POWER / THERMAL & AVIXA GUIDELINES */}
+            {/* TAB 3: RACK METRICS, POWER / THERMAL, EXTRON RSU BOM & AVIXA GUIDELINES */}
             {activeTab === 'guidelines' && (
               <div className="space-y-4">
                 {/* Space Capacity */}
@@ -1310,45 +2152,147 @@ export const RackElevationModal: React.FC<RackElevationModalProps> = ({
                   </div>
                 </Card>
 
-                {/* Inventory Breakdown */}
+                {/* Mounting Fasteners BOM (#10-32 Rack Rail + Extron #4-40 Shelf Screws) */}
+                <Card
+                  data-testid="metrics-fasteners-card"
+                  className="bg-background p-3.5 border border-border space-y-2.5 font-mono tabular-nums text-[11px]"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-muted font-sans font-medium">
+                      Mounting Fasteners (BOM)
+                    </span>
+                    <span className="text-[10px] text-slate-400">EIA-310-E</span>
+                  </div>
+
+                  <div className="p-2.5 rounded-md bg-surface-secondary/70 border border-separator space-y-1.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-[11px] font-sans font-semibold text-foreground">
+                        #10-32 Rack Rail Screws
+                      </span>
+                      <span
+                        data-testid="metrics-screw-1032-total"
+                        className="text-base font-bold text-sky-300"
+                      >
+                        {metrics.screw1032Count}
+                      </span>
+                    </div>
+                    <div className="space-y-1 text-[10.5px] text-muted pt-1 border-t border-separator/70">
+                      <div className="flex justify-between">
+                        <span>Rack Hardware</span>
+                        <span className="text-foreground">{metrics.screw1032Hardware}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Extron RSU Shelves</span>
+                        <span className="text-foreground">{metrics.screw1032Rsu}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Panels &amp; Shelves</span>
+                        <span className="text-foreground">{metrics.screw1032Accessories}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {metrics.rsuShelfCount > 0 && (
+                    <div className="p-2.5 rounded-md bg-surface-secondary/50 border border-separator space-y-1.5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-[11px] font-sans font-medium text-foreground">
+                          #4-40 × 3/16&quot; RSU Screws
+                        </span>
+                        <span
+                          data-testid="metrics-screw-440-total"
+                          className="text-sm font-semibold text-slate-200"
+                        >
+                          {metrics.screw440Count}
+                        </span>
+                      </div>
+                      <div className="space-y-1 text-[10.5px] text-muted pt-1 border-t border-separator/70">
+                        <div className="flex justify-between">
+                          <span>RSU Shelf Devices (2/unit)</span>
+                          <span className="text-foreground">{metrics.screw440Devices}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>False Fronts (2/plate)</span>
+                          <span className="text-foreground">{metrics.screw440FalseFronts}</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </Card>
+
+                {/* Inventory Breakdown + Extron RSU False Front BOM */}
                 <Card className="bg-background p-3.5 border border-border space-y-2 font-mono tabular-nums text-[11px]">
                   <span className="text-[11px] text-muted block font-sans font-medium">
-                    Inventory Breakdown
+                    Inventory &amp; Extron RSU Kit Summary
                   </span>
                   <div className="flex justify-between text-muted">
                     <span>Mounted Hardware</span>
-                    <span className="text-foreground">{metrics.hardwareCount} units</span>
+                    <span className="text-foreground">
+                      {metrics.hardwareCount} {metrics.hardwareCount === 1 ? 'unit' : 'units'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-muted">
+                    <span>Extron RSU Shelves</span>
+                    <span className="text-sky-300">
+                      {metrics.rsuShelfCount} {metrics.rsuShelfCount === 1 ? 'shelf' : 'shelves'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-muted gap-2">
+                    <span className="shrink-0">False Front Kits</span>
+                    <span className="text-foreground text-right">
+                      {formatFalseFrontSummary(metrics.falseFrontCounts)}
+                    </span>
                   </div>
                   <div className="flex justify-between text-muted">
                     <span>Vented Airflow Panels</span>
-                    <span className="text-foreground">{metrics.ventedBlankCount} panels</span>
+                    <span className="text-foreground">
+                      {metrics.ventedBlankCount} {metrics.ventedBlankCount === 1 ? 'panel' : 'panels'}
+                    </span>
                   </div>
                   <div className="flex justify-between text-muted">
                     <span>Solid Filler Blanks</span>
-                    <span className="text-foreground">{metrics.solidBlankCount} panels</span>
+                    <span className="text-foreground">
+                      {metrics.solidBlankCount} {metrics.solidBlankCount === 1 ? 'panel' : 'panels'}
+                    </span>
                   </div>
                   <div className="flex justify-between text-muted">
-                    <span>Shelves &amp; Organizers</span>
+                    <span>Utility Shelves &amp; Organizers</span>
                     <span className="text-foreground">
-                      {metrics.shelfCount + metrics.cableManagerCount} items
+                      {(() => {
+                        const count =
+                          metrics.shelfCount - metrics.rsuShelfCount + metrics.cableManagerCount;
+                        return `${count} ${count === 1 ? 'item' : 'items'}`;
+                      })()}
                     </span>
                   </div>
                   <div className="flex justify-between text-muted">
                     <span>Unmounted in Staging</span>
-                    <span className="text-foreground">{unassignedDevices.length} units</span>
+                    <span className="text-foreground">
+                      {unassignedDevices.length}{' '}
+                      {unassignedDevices.length === 1 ? 'unit' : 'units'}
+                    </span>
                   </div>
                 </Card>
 
-                {/* AVIXA Rack Standards Checklist */}
+                {/* AVIXA & Extron 68-195-01 Rack Standards Checklist */}
                 <Card className="bg-background p-3.5 border border-border space-y-2">
                   <h5 className="font-semibold text-foreground text-[11px]">
-                    AVIXA F502.01 Rack Guidelines
+                    AVIXA F502.01 &amp; Extron RSU Standards
                   </h5>
                   <ul className="space-y-1.5 text-muted text-[11px] list-disc list-inside leading-relaxed">
-                    <li>Place heavy power distribution and amplifiers in the bottom 6U for stability.</li>
-                    <li>Separate high-heat matrix switchers and DSPs with 1U vented blanks.</li>
-                    <li>Use clamping shelves for non-rackmount utility gear (Apple TV, mini PCs).</li>
-                    <li>Position horizontal cable managers adjacent to high-density switches.</li>
+                    <li>
+                      Mount 1/8, 1/4, and 1/2 rack Extron units onto RSU 129 (9.5&quot;), RSU 126
+                      (6.5&quot;), or RSU 123 (3.5&quot;) shelves with #4-40 screws.
+                    </li>
+                    <li>
+                      When tandem-mounting front &amp; rear on 9&quot;/6&quot; shelves, leave at
+                      least one rear 1/8 bay open for cable routing.
+                    </li>
+                    <li>
+                      Fill unused RSU front bays with 1/8, 1/4, and 1/2 False Front Faceplate Kits.
+                    </li>
+                    <li>
+                      Place heavy power distribution and amplifiers in the bottom 6U for stability.
+                    </li>
                   </ul>
                 </Card>
               </div>

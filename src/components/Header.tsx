@@ -23,6 +23,7 @@ import {
   Square,
   Copy,
   X,
+  FolderArchive,
 } from 'lucide-react';
 import { Dropdown, Separator } from '@heroui/react';
 import { ProjectMetadata } from '../types/cad';
@@ -54,6 +55,7 @@ interface HeaderProps {
   onOpenRack: () => void;
   onOpenCollab: () => void;
   onOpenTerminationLibrary: () => void;
+  onOpenVssxImport: () => void;
 }
 
 const MENU_POPOVER_CLASS =
@@ -89,6 +91,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenRack,
   onOpenCollab,
   onOpenTerminationLibrary,
+  onOpenVssxImport,
 }) => {
   const handleProjectAction = (key: React.Key) => {
     switch (String(key)) {
@@ -124,6 +127,9 @@ export const Header: React.FC<HeaderProps> = ({
         break;
       case 'export-wire-labels':
         onOpenWireLabelStudio();
+        break;
+      case 'import-vssx':
+        onOpenVssxImport();
         break;
     }
   };
@@ -299,6 +305,19 @@ export const Header: React.FC<HeaderProps> = ({
                     <div className="min-w-0">
                       <div className="font-medium truncate">Manage Drawing Sheets</div>
                       <div className="text-[10px] text-muted truncate">Rename, reorder, or delete sheets</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="import-vssx"
+                  textValue="Import Visio Stencil (.vssx)"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FolderArchive className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Import Visio Stencil (.vssx)...</div>
+                      <div className="text-[10px] text-muted truncate">Add manufacturer gear to Custom Library</div>
                     </div>
                   </div>
                 </Dropdown.Item>

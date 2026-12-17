@@ -26,6 +26,7 @@ import {
   TextArea,
 } from '@heroui/react';
 import { AppCheckbox, AppModal, AppSelect, SelectOption } from './ui/HeroHelpers';
+import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 import {
   analyzeProjectMerge,
   applyProjectMerge,
@@ -188,6 +189,25 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
     setStampSigned(Boolean(metadata.signOff?.signed));
     setEngineerSignee(metadata.signOff?.signee || metadata.engineer || 'A. Medina, CTS-D');
   }, [isOpen, metadata]);
+
+  useEscapeDismiss(
+    isOpen && Boolean(stagedBundle),
+    () => {
+      setStagedBundle(null);
+      setStagedSourceLabel('');
+    },
+    ESCAPE_PRIORITY.INLINE_CANCEL + 1
+  );
+
+  useEscapeDismiss(
+    isOpen && showPasteBox && !stagedBundle,
+    () => {
+      setShowPasteBox(false);
+      setPastedJson('');
+      setImportError(null);
+    },
+    ESCAPE_PRIORITY.INLINE_CANCEL
+  );
 
   useEffect(() => {
     if (!isOpen) {
