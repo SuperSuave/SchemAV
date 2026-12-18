@@ -60,6 +60,8 @@ export interface ParsedVssxDevice {
   mergedStereoCount: number;
   /** Whether a power inlet was moved from right edge to lower-left */
   relocatedPowerToLeft: boolean;
+  /** Whether a daisy-chain LOOP THRU output was automatically added for a single-input speaker */
+  autoAddedLoopThru?: boolean;
 }
 
 export interface VssxParseResult {
@@ -1686,12 +1688,37 @@ export function parseVisioMasterXml(
     }
   }
 
-  assignPortGroupsIfTall(inputs, 'left');
-  assignPortGroupsIfTall(outputs, 'right');
-
   const category =
     deviceCtx.inferredCategoryHint ||
     inferEquipmentCategory(model, description, version, inputs, outputs);
+
+  // Auto-add a parallel/daisy-chain LOOP THRU output for single-input speakers with no outputs
+  let autoAddedLoopThru = false;
+  if (category === 'speaker' && outputs.length === 0) {
+    const speakerInputs = inputs.filter((p) => p.signalCategory === 'audio-speaker');
+    if (speakerInputs.length === 1) {
+      const primarySpkIn = speakerInputs[0];
+      outputs = [
+        {
+          id: 'out-spk-loop-thru',
+          name: 'LOOP THRU',
+          direction: 'output',
+          signalCategory: 'audio-speaker',
+          connectorType: primarySpkIn.connectorType,
+          voltageOrLevel: primarySpkIn.voltageOrLevel,
+          connectorLabel: primarySpkIn.connectorLabel,
+          euroblockPins: primarySpkIn.euroblockPins
+            ? primarySpkIn.euroblockPins.map((pin) => ({ ...pin }))
+            : undefined,
+        },
+      ];
+      autoAddedLoopThru = true;
+    }
+  }
+
+  assignPortGroupsIfTall(inputs, 'left');
+  assignPortGroupsIfTall(outputs, 'right');
+
   const { rackUnits, rackWidth } = inferRackUnits(model, description, inputs, outputs, category);
 
   const width = inputs.length + outputs.length >= 16 ? 340 : 280;
@@ -1742,6 +1769,7 @@ export function parseVisioMasterXml(
     rawConnectionCount: geom.connections.length,
     mergedStereoCount: leftPaired.mergedStereoCount + rightPaired.mergedStereoCount,
     relocatedPowerToLeft,
+    autoAddedLoopThru,
   };
 }
 

@@ -298,7 +298,52 @@ test('infers speaker ports as audio-speaker Euroblock (not HDMI/video) on speake
   assert.equal(t.inputs[0].signalCategory, 'audio-speaker');
   assert.equal(t.inputs[0].connectorType, 'Euroblock');
   assert.equal(t.inputs[0].voltageOrLevel, 'speaker-70v');
+  assert.equal(parsed.autoAddedLoopThru, false);
   assert.equal(t.outputs.length, 1);
   assert.equal(t.outputs[0].signalCategory, 'audio-speaker');
   assert.equal(t.outputs[0].connectorType, 'Euroblock');
+});
+
+test('auto-adds a LOOP THRU output port for single-input speaker stencils so they can daisy-chain', () => {
+  const singleInSpeakerXml = `<?xml version='1.0' encoding='utf-8'?>
+  <MasterContents xmlns='http://schemas.microsoft.com/office/visio/2012/main'>
+    <Shapes>
+      <Shape ID='1' NameU='SM 26T, 42-226-03' Type='Group'>
+        <Cell N='PinX' V='1'/><Cell N='PinY' V='1'/><Cell N='Width' V='2'/><Cell N='Height' V='1.5'/>
+        <Cell N='LocPinX' V='1'/><Cell N='LocPinY' V='0.75'/>
+        <Section N='Connection'>
+          <Row T='Connection' IX='0'><Cell N='X' V='0'/><Cell N='Y' V='0.75'/></Row>
+        </Section>
+        <Section N='Property'>
+          <Row N='R1'><Cell N='Label' V='Make'/><Cell N='Value' V='Extron'/></Row>
+          <Row N='R2'><Cell N='Label' V='Model'/><Cell N='Value' V='SM 26T'/></Row>
+          <Row N='R3'><Cell N='Label' V='Part #'/><Cell N='Value' V='42-226-03'/></Row>
+          <Row N='R4'><Cell N='Label' V='Description'/><Cell N='Value' V='Two-Way Surface Mount Speaker with 70/100V Transformer'/></Row>
+        </Section>
+        <Shapes>
+          <Shape ID='2' Type='Shape'>
+            <Cell N='PinX' V='0.3'/><Cell N='PinY' V='0.75'/><Cell N='Width' V='0.5'/><Cell N='Height' V='0.1'/>
+            <Text>IN [2 POLE CS]</Text>
+          </Shape>
+        </Shapes>
+      </Shape>
+    </Shapes>
+  </MasterContents>`;
+
+  const parsed = parseVisioMasterXml(singleInSpeakerXml, {
+    sourceFile: 'master8.xml',
+    index: 0,
+  });
+
+  assert.ok(parsed);
+  assert.equal(parsed.autoAddedLoopThru, true);
+  assert.equal(parsed.template.category, 'speaker');
+  assert.equal(parsed.template.inputs.length, 1);
+  assert.equal(parsed.template.outputs.length, 1);
+  assert.equal(parsed.template.outputs[0].name, 'LOOP THRU');
+  assert.equal(parsed.template.outputs[0].direction, 'output');
+  assert.equal(parsed.template.outputs[0].signalCategory, 'audio-speaker');
+  assert.equal(parsed.template.outputs[0].connectorType, 'Euroblock');
+  assert.equal(parsed.template.outputs[0].voltageOrLevel, 'speaker-70v');
+  assert.equal(parsed.template.outputs[0].euroblockPins?.length, 2);
 });

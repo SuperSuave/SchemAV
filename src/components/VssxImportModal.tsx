@@ -1051,6 +1051,7 @@ export const VssxImportModal: React.FC<VssxImportModalProps> = ({
                             ? ` · ${activeCandidate.mergedStereoCount} stereo merged`
                             : ''}
                           {activeCandidate.relocatedPowerToLeft ? ' · power normalized' : ''}
+                          {activeCandidate.autoAddedLoopThru ? ' · loop thru added' : ''}
                         </span>
                       </div>
                       <div className="flex-1 min-h-0">
