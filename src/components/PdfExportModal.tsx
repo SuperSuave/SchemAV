@@ -14,16 +14,22 @@ import {
   PdfPageOrientation,
   PdfPageSeries,
   PdfPageSizeId,
+  computePdfPaginationSummary,
+  computeWorkspaceSheetGeometry,
   formatInches,
   formatMm,
   getPagePreset,
   getPresetsBySeries,
-  normalizePageSizeId,
+  loadSavedPdfPageConfig,
   resolvePdfPageDimensions,
+  savePdfPageConfig,
 } from '../utils/pdfPageSizes';
+import { getDeviceLayout } from '../utils/cadLayout';
+import { buildWiredPortMap } from '../utils/euroblock';
 import { ArrowLeftRight, FileDown } from 'lucide-react';
 import {
   Button,
+  Chip,
   Input,
   Label,
   Separator,
@@ -40,25 +46,8 @@ interface PdfExportModalProps {
   metadata: ProjectMetadata;
   onUpdateMetadata: (meta: ProjectMetadata) => void;
   euroblockMode?: EuroblockDisplayMode;
-}
-
-const STORAGE_KEY = 'schemav_pdf_page_config_v1';
-
-function loadSavedPageConfig(): PdfPageConfig {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PDF_PAGE_CONFIG;
-    const parsed = JSON.parse(raw) as Partial<PdfPageConfig>;
-    return {
-      pageSize: normalizePageSizeId(parsed.pageSize),
-      orientation: parsed.orientation === 'portrait' ? 'portrait' : 'landscape',
-      customWidth: typeof parsed.customWidth === 'number' ? parsed.customWidth : 42,
-      customHeight: typeof parsed.customHeight === 'number' ? parsed.customHeight : 30,
-      customUnit: parsed.customUnit === 'mm' ? 'mm' : 'in',
-    };
-  } catch {
-    return DEFAULT_PDF_PAGE_CONFIG;
-  }
+  pageConfig?: PdfPageConfig;
+  onPageConfigChange?: (config: PdfPageConfig) => void;
 }
 
 function getSeriesForPageSize(pageSize: PdfPageSizeId): PdfPageSeries {
@@ -73,22 +62,35 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
   metadata,
   onUpdateMetadata,
   euroblockMode = 'wired',
+  pageConfig: controlledPageConfig,
+  onPageConfigChange,
 }) => {
   const [selectedSheetIds, setSelectedSheetIds] = useState<string[]>(sheets.map((s) => s.id));
   const [includeCableSchedule, setIncludeCableSchedule] = useState(true);
   const [includeBom, setIncludeBom] = useState(true);
   const [includeTerminationDetails, setIncludeTerminationDetails] = useState(true);
   const [includeAsBuiltReport, setIncludeAsBuiltReport] = useState(false);
+  const [fitMode, setFitMode] = useState<'auto' | 'full-sheet' | 'fit-content'>('auto');
 
-  const [pageConfig, setPageConfig] = useState<PdfPageConfig>(loadSavedPageConfig);
+  const [internalPageConfig, setInternalPageConfig] = useState<PdfPageConfig>(loadSavedPdfPageConfig);
+  const pageConfig = controlledPageConfig ?? internalPageConfig;
+  const setPageConfig = (updater: PdfPageConfig | ((prev: PdfPageConfig) => PdfPageConfig)) => {
+    const next = typeof updater === 'function' ? updater(pageConfig) : updater;
+    if (onPageConfigChange) {
+      onPageConfigChange(next);
+    } else {
+      setInternalPageConfig(next);
+      savePdfPageConfig(next);
+    }
+  };
   const [activeSeries, setActiveSeries] = useState<PdfPageSeries>(() =>
-    getSeriesForPageSize(loadSavedPageConfig().pageSize)
+    getSeriesForPageSize((controlledPageConfig ?? loadSavedPdfPageConfig()).pageSize)
   );
   const [customWidthInput, setCustomWidthInput] = useState<string>(() =>
-    String(loadSavedPageConfig().customWidth ?? 42)
+    String((controlledPageConfig ?? loadSavedPdfPageConfig()).customWidth ?? 42)
   );
   const [customHeightInput, setCustomHeightInput] = useState<string>(() =>
-    String(loadSavedPageConfig().customHeight ?? 30)
+    String((controlledPageConfig ?? loadSavedPdfPageConfig()).customHeight ?? 30)
   );
 
   const [isExporting, setIsExporting] = useState(false);
@@ -98,18 +100,20 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
     if (isOpen) {
       setSelectedSheetIds(sheets.map((s) => s.id));
       setFormMeta(metadata);
+      setActiveSeries(getSeriesForPageSize(pageConfig.pageSize));
+      setCustomWidthInput(String(pageConfig.customWidth ?? 42));
+      setCustomHeightInput(String(pageConfig.customHeight ?? 30));
     }
   }, [isOpen, sheets, metadata]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(pageConfig));
-    } catch {
-      // Ignore storage quota errors
+    if (!onPageConfigChange) {
+      savePdfPageConfig(pageConfig);
     }
-  }, [pageConfig]);
+  }, [pageConfig, onPageConfigChange]);
 
   const resolvedPage = useMemo(() => resolvePdfPageDimensions(pageConfig), [pageConfig]);
+  const sheetGeometry = useMemo(() => computeWorkspaceSheetGeometry(pageConfig), [pageConfig]);
 
   const usedTerminationDetails = useMemo(
     () => collectProjectTerminationUsage(sheets, selectedSheetIds),
@@ -278,6 +282,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
           customHeight: pageConfig.customHeight,
           customUnit: pageConfig.customUnit,
           euroblockMode,
+          fitMode,
         };
         await exportProjectToPdf(sheets, formMeta, options);
         onClose();
@@ -296,12 +301,62 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
       )
     : 0;
 
-  const totalPages =
-    selectedSheetIds.length +
-    (includeCableSchedule ? 1 : 0) +
-    (includeBom ? 1 : 0) +
-    terminationDetailPageCount +
-    (includeAsBuiltReport ? 4 : 0);
+  // Match pdfExport.ts pagination math exactly across multi-sheet sets
+  const paginationSummary = useMemo(() => {
+    const selectedSheets = sheets.filter((s) => selectedSheetIds.includes(s.id));
+    const uniqueCableIds = new Set<string>();
+    const bomKeys = new Set<string>();
+    selectedSheets.forEach((s) => {
+      s.cables.forEach((c) => uniqueCableIds.add(c.id));
+      s.devices.forEach((d) => bomKeys.add(`${d.manufacturer}-${d.model}`));
+    });
+    return computePdfPaginationSummary({
+      metrics: sheetGeometry.pdfMetrics,
+      sheetCount: selectedSheets.length,
+      uniqueCableCount: uniqueCableIds.size,
+      bomEntryCount: bomKeys.size,
+      includeCableSchedule,
+      includeBom,
+      terminationDetailPageCount,
+    });
+  }, [
+    sheets,
+    selectedSheetIds,
+    sheetGeometry.pdfMetrics,
+    includeCableSchedule,
+    includeBom,
+    terminationDetailPageCount,
+  ]);
+
+  const totalPages = paginationSummary.totalNumberedPages + (includeAsBuiltReport ? 4 : 0);
+
+  // Per-sheet print-fit audit for the active page size
+  const sheetFitStatusById = useMemo(() => {
+    const map = new Map<string, { oobCount: number; overlapsFooter: boolean }>();
+    const printableBottomY =
+      sheetGeometry.heightPx - sheetGeometry.marginGridPx - sheetGeometry.legendReserveBottomPx;
+    for (const s of sheets) {
+      const wiredMap = buildWiredPortMap(s.cables);
+      let oobCount = 0;
+      let overlapsFooter = false;
+      for (const d of s.devices) {
+        const lay = getDeviceLayout(d, { wiredPortIds: wiredMap.get(d.id), euroblockMode });
+        if (
+          d.x - lay.maxLeftOutset < sheetGeometry.safeBounds.minX ||
+          d.x + lay.deviceWidth + lay.maxRightOutset > sheetGeometry.safeBounds.maxX ||
+          d.y < sheetGeometry.safeBounds.minY ||
+          d.y + lay.totalHeight > sheetGeometry.safeBounds.maxY
+        ) {
+          oobCount++;
+        }
+        if (d.y + lay.totalHeight > printableBottomY) {
+          overlapsFooter = true;
+        }
+      }
+      map.set(s.id, { oobCount, overlapsFooter });
+    }
+    return map;
+  }, [sheets, sheetGeometry, euroblockMode]);
 
   // Proportional SVG preview dimensions (fit inside a 120 x 84 box)
   const previewGeom = useMemo(() => {
@@ -797,13 +852,14 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
             >
               {sheets.map((sheet) => {
                 const isChecked = selectedSheetIds.includes(sheet.id);
+                const fit = sheetFitStatusById.get(sheet.id);
                 return (
                   <AppCheckbox
                     key={sheet.id}
                     isSelected={isChecked}
                     onChange={(checked) => toggleSheet(sheet.id, checked)}
                     label={
-                      <span className="flex items-center gap-1.5 min-w-0">
+                      <span className="flex items-center gap-1.5 min-w-0 flex-wrap">
                         <span className="font-mono text-[11px] text-sky-400 shrink-0">
                           {sheet.sheetNumber}
                         </span>
@@ -811,12 +867,69 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                         <span className="text-[10px] text-muted font-mono tabular-nums shrink-0">
                           ({sheet.devices.length} dev · {sheet.cables.length} cab)
                         </span>
+                        {fit && fit.oobCount > 0 ? (
+                          <Chip
+                            size="sm"
+                            color="warning"
+                            variant="soft"
+                            className="h-4 px-1.5 text-[9px] font-mono"
+                          >
+                            {fit.oobCount} OOB · Auto-Fit
+                          </Chip>
+                        ) : fit && fit.overlapsFooter ? (
+                          <Chip
+                            size="sm"
+                            variant="soft"
+                            className="h-4 px-1.5 text-[9px] font-mono text-sky-300"
+                          >
+                            Auto-Fit
+                          </Chip>
+                        ) : (
+                          <Chip
+                            size="sm"
+                            color="success"
+                            variant="soft"
+                            className="h-4 px-1.5 text-[9px] font-mono"
+                          >
+                            1:1 Fit
+                          </Chip>
+                        )}
                       </span>
                     }
                   />
                 );
               })}
             </Surface>
+
+            <div className="pt-1 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-muted">Schematic Print Scaling</span>
+                <span className="text-[10px] font-mono text-muted">
+                  Canvas synced to {resolvedPage.name}
+                </span>
+              </div>
+              <ToggleButtonGroup
+                selectionMode="single"
+                disallowEmptySelection
+                selectedKeys={new Set([fitMode])}
+                onSelectionChange={(keys) => {
+                  const first = Array.from(keys)[0] as 'auto' | 'full-sheet' | 'fit-content' | undefined;
+                  if (first) setFitMode(first);
+                }}
+                size="sm"
+                fullWidth
+              >
+                <ToggleButton id="auto" className="text-[11px] h-7">
+                  Auto 1:1
+                </ToggleButton>
+                <ToggleButton id="full-sheet" className="text-[11px] h-7">
+                  1:1 Sheet
+                </ToggleButton>
+                <ToggleButton id="fit-content" className="text-[11px] h-7">
+                  Fit Content
+                </ToggleButton>
+              </ToggleButtonGroup>
+            </div>
           </div>
 
           <div className="space-y-2">

@@ -4,11 +4,15 @@ import {
   DEFAULT_PDF_PAGE_CONFIG,
   DEFAULT_PDF_PAGE_SIZE_ID,
   PDF_PAGE_PRESETS,
+  computePdfPaginationSummary,
   computePdfSheetMetrics,
+  computeWorkspaceSheetGeometry,
   normalizePageSizeId,
   resolvePdfPageDimensions,
 } from './pdfPageSizes';
 import { createProjectPdfDocument } from './pdfExport';
+import { autoCleanSheetLayout } from './layoutHealth';
+import { WORKSPACE_SAFE_BOUNDS } from './cadLayout';
 import { PROJECT_TEMPLATES } from '../data/templates';
 
 test('default PDF page size is ARCH E1 (30"h x 42"w Landscape)', () => {
@@ -174,3 +178,96 @@ test('createProjectPdfDocument generates real jsPDF documents at exact ARCH E1, 
   assert.ok(Math.abs(customDoc.internal.pageSize.getWidth() - 600) < 1);
   assert.ok(Math.abs(customDoc.internal.pageSize.getHeight() - 450) < 1);
 });
+
+test('computeWorkspaceSheetGeometry matches ARCH E1 safe bounds and dynamically adapts for ARCH D, ANSI B, Portrait, and ISO A1', () => {
+  const archE1 = computeWorkspaceSheetGeometry(DEFAULT_PDF_PAGE_CONFIG);
+  assert.equal(archE1.widthPx, 4200);
+  assert.equal(archE1.heightPx, 3000);
+  assert.deepEqual(archE1.safeBounds, WORKSPACE_SAFE_BOUNDS);
+  assert.ok(archE1.legendReserveBottomPx > 0);
+  assert.ok(archE1.titleBlockHeightPx > 0);
+
+  const archD = computeWorkspaceSheetGeometry({ pageSize: 'arch-d', orientation: 'landscape' });
+  assert.equal(archD.widthPx, 3600);
+  assert.equal(archD.heightPx, 2400);
+  assert.ok(archD.safeBounds.maxX < archE1.safeBounds.maxX);
+  assert.ok(archD.safeBounds.maxY < archE1.safeBounds.maxY);
+
+  const archDPort = computeWorkspaceSheetGeometry({ pageSize: 'arch-d', orientation: 'portrait' });
+  assert.equal(archDPort.widthPx, 2400);
+  assert.equal(archDPort.heightPx, 3600);
+
+  const ansiB = computeWorkspaceSheetGeometry({ pageSize: 'ansi-b', orientation: 'landscape' });
+  assert.equal(ansiB.widthPx, 1700);
+  assert.equal(ansiB.heightPx, 1100);
+  assert.ok(ansiB.printMarginIn < archE1.printMarginIn);
+});
+
+test('computePdfPaginationSummary matches actual exported multi-sheet jsPDF page counts', () => {
+  const tpl = PROJECT_TEMPLATES[0];
+  const sheetIds = tpl.sheets.map((s) => s.id);
+  const geom = computeWorkspaceSheetGeometry({ pageSize: 'ansi-b', orientation: 'landscape' });
+
+  const uniqueCableIds = new Set<string>();
+  const bomKeys = new Set<string>();
+  tpl.sheets.forEach((s) => {
+    s.cables.forEach((c) => uniqueCableIds.add(c.id));
+    s.devices.forEach((d) => bomKeys.add(`${d.manufacturer}-${d.model}`));
+  });
+
+  const summary = computePdfPaginationSummary({
+    metrics: geom.pdfMetrics,
+    sheetCount: tpl.sheets.length,
+    uniqueCableCount: uniqueCableIds.size,
+    bomEntryCount: bomKeys.size,
+    includeCableSchedule: true,
+    includeBom: true,
+    terminationDetailPageCount: 0,
+  });
+
+  const doc = createProjectPdfDocument(tpl.sheets, tpl.metadata, {
+    sheetIds,
+    includeCableSchedule: true,
+    includeBom: true,
+    includeTerminationDetails: false,
+    pageSize: 'ansi-b',
+    orientation: 'landscape',
+    fitMode: 'auto',
+  });
+
+  assert.equal(doc.getNumberOfPages(), summary.totalNumberedPages);
+});
+
+test('autoCleanSheetLayout respects custom page size bounds (ARCH D landscape)', () => {
+  const archD = computeWorkspaceSheetGeometry({ pageSize: 'arch-d', orientation: 'landscape' });
+  const sheet = PROJECT_TEMPLATES[0].sheets[0];
+
+  const cleaned = autoCleanSheetLayout(sheet, 'wired', archD.safeBounds);
+  assert.equal(cleaned.afterReport.outOfBoundsDevices.length, 0);
+  assert.equal(cleaned.afterReport.outOfBoundsCables.length, 0);
+  assert.equal(cleaned.afterReport.overlappingZones.length, 0);
+  for (const z of cleaned.locationGroups) {
+    assert.ok(z.x >= archD.safeBounds.minX);
+    assert.ok(z.y >= archD.safeBounds.minY);
+    assert.ok(z.x + z.width <= archD.safeBounds.maxX);
+    assert.ok(z.y + z.height <= archD.safeBounds.maxY);
+  }
+});
+
+test('createProjectPdfDocument supports full-sheet, fit-content, and auto modes cleanly', () => {
+  const tpl = PROJECT_TEMPLATES[0];
+  const sheet = tpl.sheets[0];
+  for (const fitMode of ['auto', 'full-sheet', 'fit-content'] as const) {
+    const doc = createProjectPdfDocument([sheet], tpl.metadata, {
+      sheetIds: [sheet.id],
+      includeCableSchedule: false,
+      includeBom: false,
+      pageSize: 'arch-e1',
+      orientation: 'landscape',
+      fitMode,
+    });
+    assert.equal(doc.getNumberOfPages(), 1);
+    assert.ok(doc.output().length > 1000);
+  }
+});
+

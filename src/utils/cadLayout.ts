@@ -12,7 +12,47 @@ import {
   shouldExpandEuroblock,
 } from './euroblock';
 
+import {
+  DEFAULT_PDF_PAGE_CONFIG,
+  MM_PER_INCH,
+  WorkspaceBounds,
+  computePdfSheetMetrics,
+  resolvePdfPageDimensions,
+} from './pdfPageSizes';
+
 export const GRID_SIZE = 20;
+export const WORKSPACE_PX_PER_INCH = 100; // 1 major grid square (100px) = 1 inch; 1 minor grid square (20px) = 0.2 inches
+
+const defaultSheetDims = resolvePdfPageDimensions(DEFAULT_PDF_PAGE_CONFIG);
+const defaultSheetMetrics = computePdfSheetMetrics(
+  defaultSheetDims.widthMm,
+  defaultSheetDims.heightMm
+);
+
+export const DEFAULT_WORKSPACE_SHEET_NAME = defaultSheetDims.name; // ARCH E1
+export const DEFAULT_WORKSPACE_WIDTH_IN = defaultSheetDims.widthIn; // 42"
+export const DEFAULT_WORKSPACE_HEIGHT_IN = defaultSheetDims.heightIn; // 30"
+export const DEFAULT_WORKSPACE_TITLE_BLOCK_LABEL = defaultSheetDims.titleBlockLabel;
+export const DEFAULT_WORKSPACE_WIDTH = Math.round(DEFAULT_WORKSPACE_WIDTH_IN * WORKSPACE_PX_PER_INCH); // 4200px
+export const DEFAULT_WORKSPACE_HEIGHT = Math.round(DEFAULT_WORKSPACE_HEIGHT_IN * WORKSPACE_PX_PER_INCH); // 3000px
+export const DEFAULT_WORKSPACE_PRINT_MARGIN_IN = Number(
+  (defaultSheetMetrics.margin / MM_PER_INCH).toFixed(2)
+); // ~0.75"
+export const DEFAULT_WORKSPACE_PRINT_MARGIN_PX = Math.round(
+  DEFAULT_WORKSPACE_PRINT_MARGIN_IN * WORKSPACE_PX_PER_INCH
+); // 75px
+/** Grid-snapped inward printable margin (>= 0.75" PDF margin) */
+export const DEFAULT_WORKSPACE_MARGIN_GRID =
+  Math.ceil(DEFAULT_WORKSPACE_PRINT_MARGIN_PX / GRID_SIZE) * GRID_SIZE; // 80px
+
+/** Safe printable interior on the workspace sheet (strictly inside the 0.75" PDF margin) */
+export const WORKSPACE_SAFE_BOUNDS = {
+  minX: DEFAULT_WORKSPACE_MARGIN_GRID, // 80px
+  minY: DEFAULT_WORKSPACE_MARGIN_GRID, // 80px
+  maxX: DEFAULT_WORKSPACE_WIDTH - DEFAULT_WORKSPACE_MARGIN_GRID, // 4120px
+  maxY: DEFAULT_WORKSPACE_HEIGHT - DEFAULT_WORKSPACE_MARGIN_GRID, // 2920px
+} as const;
+
 export const HEADER_HEIGHT = 60; // Exactly 3 squares high (y: 0 to 60) for Device Tag, Product Name & Make/Model
 export const PORT_ROW_HEIGHT = 20; // Exactly 1 square per port row
 export const SPACE_BEFORE_FOOTER = 20; // Exactly 1 square empty space between bottom port and footer
@@ -234,22 +274,20 @@ export function calculateRequiredHorizontalGap(
   );
   const connectedCategories = new Set(connectedCables.map((c) => c.signalCategory));
 
-  // Total distinct cable types in this raceway corridor
+  // Distinct cable types in this raceway corridor.
+  // Because like cables may share/overlap a trunk lane, only distinct signal categories
+  // require separate parallel 20px vertical raceway lanes.
   const allCorridorTypes = new Set([
     ...leftSideTypes,
     ...rightSideTypes,
     ...connectedCategories,
   ]);
 
-  // Take into account the number of cable types on each side of the device:
-  // Each distinct cable type that exists on either facing side or connects between them
-  // requires its own dedicated parallel trunk lane so cables never overlap or behave strangely.
   const effectiveTypesCount = Math.max(
     1,
     allCorridorTypes.size,
     leftSideTypes.size,
-    rightSideTypes.size,
-    connectedCables.length
+    rightSideTypes.size
   );
 
   // Layout components of the horizontal gap:
@@ -261,7 +299,45 @@ export function calculateRequiredHorizontalGap(
     effectiveTypesCount * CABLE_LANE_WIDTH +
     40;
 
-  return Math.ceil(rawGap / GRID_SIZE) * GRID_SIZE; // Always snapped to 20px CAD grid (min 220px)
+  return Math.ceil(rawGap / GRID_SIZE) * GRID_SIZE; // Always snapped to 20px CAD grid (min 260px)
+}
+
+export type SignalFlowTier = 0 | 1 | 2;
+
+/**
+ * Classifies a device into left-to-right AV signal-flow tiers:
+ * - 0 (Left):   Inputs / Sources (computers, video players, cameras, mics, TX)
+ * - 1 (Center): In/Out & Infrastructure (network switches, AV controllers, DSPs, switchers/scalers, amps, power)
+ * - 2 (Right):  Outputs / Destinations (speakers, displays, projectors, monitors)
+ */
+export function getDeviceSignalFlowTier(
+  device: Pick<PlacedDevice, 'category' | 'inputs' | 'outputs'>
+): SignalFlowTier {
+  // Explicit category rules take priority (so daisy-chained speakers remain on the right, etc.)
+  if (device.category === 'video-source' || device.category === 'audio-source') {
+    return 0;
+  }
+  if (device.category === 'display' || device.category === 'speaker') {
+    return 2;
+  }
+  if (
+    device.category === 'network' ||
+    device.category === 'control' ||
+    device.category === 'video-switch' ||
+    device.category === 'dsp' ||
+    device.category === 'amplifier' ||
+    device.category === 'power'
+  ) {
+    return 1;
+  }
+
+  // Fallback for generic/conferencing equipment: inspect non-power signal port directions
+  const signalInCount = device.inputs.filter((p) => !isPowerPort(p)).length;
+  const signalOutCount = device.outputs.filter((p) => !isPowerPort(p)).length;
+
+  if (signalInCount === 0 && signalOutCount > 0) return 0;
+  if (signalOutCount === 0 && signalInCount > 0) return 2;
+  return 1;
 }
 
 /**
@@ -277,7 +353,8 @@ export function constrainDevicePosition(
   targetLayout: DeviceLayout,
   allDevices: PlacedDevice[],
   cables: CableConnection[] = [],
-  initialPos?: { x: number; y: number }
+  initialPos?: { x: number; y: number },
+  bounds: WorkspaceBounds = WORKSPACE_SAFE_BOUNDS
 ): { x: number; y: number } {
   let snapX = Math.round(candidateX / GRID_SIZE) * GRID_SIZE;
   let snapY = Math.round(candidateY / GRID_SIZE) * GRID_SIZE;
@@ -363,9 +440,16 @@ export function constrainDevicePosition(
     }
   }
 
-  // Keep devices strictly within canvas bounds
-  snapX = Math.max(60, Math.min(3200 - targetLayout.deviceWidth - 60, snapX));
-  snapY = Math.max(20, Math.min(2400 - targetLayout.totalHeight - 20, snapY));
+  // Keep devices and connector tabs strictly inside the active sheet PDF printable margin
+  const minDevX = bounds.minX + targetLayout.maxLeftOutset;
+  const maxDevX = Math.max(
+    minDevX,
+    bounds.maxX - targetLayout.deviceWidth - targetLayout.maxRightOutset
+  );
+  const minDevY = bounds.minY;
+  const maxDevY = Math.max(minDevY, bounds.maxY - targetLayout.totalHeight);
+  snapX = Math.max(minDevX, Math.min(maxDevX, snapX));
+  snapY = Math.max(minDevY, Math.min(maxDevY, snapY));
 
   return {
     x: Math.round(snapX / GRID_SIZE) * GRID_SIZE,
@@ -374,16 +458,276 @@ export function constrainDevicePosition(
 }
 
 /**
- * Automatically adjusts all device positions on a sheet so that:
- * 1. Vertically stacked devices maintain at least a single 20px grid space.
- * 2. Horizontally adjacent devices maintain the required raceway corridor based on cable counts/types.
+ * Computes topological depth within a set of devices based on intra-sheet cables.
+ */
+function computeAutoLayoutDepths(
+  devices: PlacedDevice[],
+  cables: CableConnection[]
+): Map<string, number> {
+  const deviceIds = new Set(devices.map((d) => d.id));
+  const outgoing = new Map<string, Set<string>>();
+  const inDegree = new Map<string, number>();
+
+  for (const dev of devices) {
+    outgoing.set(dev.id, new Set());
+    inDegree.set(dev.id, 0);
+  }
+
+  for (const c of cables) {
+    if (c.isCrossSheet) continue;
+    if (!deviceIds.has(c.fromDeviceId) || !deviceIds.has(c.toDeviceId)) continue;
+    if (c.fromDeviceId === c.toDeviceId) continue;
+    const targets = outgoing.get(c.fromDeviceId)!;
+    if (!targets.has(c.toDeviceId)) {
+      targets.add(c.toDeviceId);
+      inDegree.set(c.toDeviceId, (inDegree.get(c.toDeviceId) || 0) + 1);
+    }
+  }
+
+  const depths = new Map<string, number>();
+  const queue: string[] = [];
+
+  for (const dev of devices) {
+    if ((inDegree.get(dev.id) || 0) === 0) {
+      depths.set(dev.id, 0);
+      queue.push(dev.id);
+    }
+  }
+
+  let guard = 0;
+  const maxGuard = devices.length * devices.length + 10;
+  while (queue.length > 0 && guard++ < maxGuard) {
+    const cur = queue.shift()!;
+    const curDepth = depths.get(cur) ?? 0;
+    const targets = outgoing.get(cur);
+    if (!targets) continue;
+    for (const next of targets) {
+      const candidate = curDepth + 1;
+      if (candidate > (depths.get(next) ?? -1)) {
+        depths.set(next, candidate);
+      }
+      const nextIn = (inDegree.get(next) || 1) - 1;
+      inDegree.set(next, nextIn);
+      if (nextIn === 0) queue.push(next);
+    }
+  }
+
+  for (const dev of devices) {
+    if (!depths.has(dev.id)) {
+      depths.set(dev.id, 0);
+    }
+  }
+  return depths;
+}
+
+/**
+ * Returns the vertical offset (relative to device top Y) of a specific port on a device layout.
+ */
+export function getDevicePortLocalY(
+  device: PlacedDevice,
+  portId: string,
+  wiredPortIds?: Set<string>,
+  euroblockMode: EuroblockDisplayMode = 'wired'
+): number {
+  const layout = getDeviceLayout(device, { wiredPortIds, euroblockMode });
+  if (layout.powerPortPosition && layout.powerPortPosition.port.id === portId) {
+    return layout.powerPortPosition.y;
+  }
+  const inMatch = layout.signalInputPositions.find((p) => p.port.id === portId);
+  if (inMatch) return inMatch.y;
+  const outMatch = layout.outputPositions.find((p) => p.port.id === portId);
+  if (outMatch) return outMatch.y;
+  return layout.totalHeight / 2;
+}
+
+/**
+ * Orders devices inside a vertical column so each device's connected ports line up
+ * vertically with the actual port heights on already-placed neighbor devices (barycenter ordering).
+ * Minimizes cable crossings and vertical climbs without changing column membership.
+ */
+export function orderColumnByConnectedPorts(
+  col: PlacedDevice[],
+  cables: CableConnection[],
+  referenceById: Map<string, PlacedDevice>,
+  wiredMap: Map<string, Set<string>>,
+  euroblockMode: EuroblockDisplayMode = 'wired'
+): PlacedDevice[] {
+  if (col.length <= 1 || referenceById.size === 0 || cables.length === 0) {
+    return [...col];
+  }
+
+  const colIds = new Set(col.map((d) => d.id));
+  const scores = new Map<string, { sum: number; count: number; minRefY: number }>();
+
+  for (const c of cables) {
+    const fromInCol = colIds.has(c.fromDeviceId);
+    const toInCol = colIds.has(c.toDeviceId);
+    if (fromInCol === toInCol) continue;
+
+    const devId = fromInCol ? c.fromDeviceId : c.toDeviceId;
+    const devPortId = fromInCol ? c.fromPortId : c.toPortId;
+    const refId = fromInCol ? c.toDeviceId : c.fromDeviceId;
+    const refPortId = fromInCol ? c.toPortId : c.fromPortId;
+
+    const dev = col.find((d) => d.id === devId);
+    const ref = referenceById.get(refId);
+    if (!dev || !ref) continue;
+
+    const refPortY =
+      ref.y + getDevicePortLocalY(ref, refPortId, wiredMap.get(ref.id), euroblockMode);
+    const devLocalY = getDevicePortLocalY(dev, devPortId, wiredMap.get(dev.id), euroblockMode);
+    const idealTopY = refPortY - devLocalY;
+
+    const entry = scores.get(devId);
+    if (entry) {
+      entry.sum += idealTopY;
+      entry.count += 1;
+      entry.minRefY = Math.min(entry.minRefY, refPortY);
+    } else {
+      scores.set(devId, { sum: idealTopY, count: 1, minRefY: refPortY });
+    }
+  }
+
+  if (scores.size === 0) return [...col];
+
+  const originalIndex = new Map(col.map((d, i) => [d.id, i]));
+  return [...col].sort((a, b) => {
+    const sa = scores.get(a.id);
+    const sb = scores.get(b.id);
+    if (sa && sb) {
+      const avgA = sa.sum / sa.count;
+      const avgB = sb.sum / sb.count;
+      if (Math.abs(avgA - avgB) > 1) return avgA - avgB;
+      if (Math.abs(sa.minRefY - sb.minRefY) > 1) return sa.minRefY - sb.minRefY;
+    } else if (sa && !sb) {
+      return -1;
+    } else if (!sa && sb) {
+      return 1;
+    }
+    return (originalIndex.get(a.id) ?? 0) - (originalIndex.get(b.id) ?? 0);
+  });
+}
+
+/**
+ * Computes a grid-snapped starting Y coordinate for a vertical column so its connected
+ * ports align as closely as possible horizontally with already-placed neighbor ports,
+ * strictly clamped inside [minY, maxY].
+ */
+export function computeAlignedColumnStartY(
+  col: PlacedDevice[],
+  cables: CableConnection[],
+  referenceById: Map<string, PlacedDevice>,
+  wiredMap: Map<string, Set<string>>,
+  euroblockMode: EuroblockDisplayMode,
+  minY: number,
+  maxY: number,
+  fallbackStartY: number,
+  passThroughYs: number[] = []
+): number {
+  if (col.length === 0) return minY;
+
+  const colHeights = col.map((dev) =>
+    getDeviceLayout(dev, { wiredPortIds: wiredMap.get(dev.id), euroblockMode }).totalHeight
+  );
+  const totalColH =
+    colHeights.reduce((sum, h) => sum + h, 0) +
+    Math.max(0, col.length - 1) * MIN_VERTICAL_DEVICE_GAP;
+  const maxAllowedStart = Math.max(minY, maxY - totalColH);
+
+  const relTopById = new Map<string, number>();
+  let relY = 0;
+  for (let i = 0; i < col.length; i++) {
+    relTopById.set(col[i].id, relY);
+    relY += colHeights[i] + MIN_VERTICAL_DEVICE_GAP;
+  }
+
+  let shiftSum = 0;
+  let shiftCount = 0;
+  for (const c of cables) {
+    const fromInCol = relTopById.has(c.fromDeviceId);
+    const toInCol = relTopById.has(c.toDeviceId);
+    if (fromInCol === toInCol) continue;
+
+    const devId = fromInCol ? c.fromDeviceId : c.toDeviceId;
+    const devPortId = fromInCol ? c.fromPortId : c.toPortId;
+    const refId = fromInCol ? c.toDeviceId : c.fromDeviceId;
+    const refPortId = fromInCol ? c.toPortId : c.fromPortId;
+
+    const dev = col.find((d) => d.id === devId);
+    const ref = referenceById.get(refId);
+    if (!dev || !ref) continue;
+
+    const refPortY =
+      ref.y + getDevicePortLocalY(ref, refPortId, wiredMap.get(ref.id), euroblockMode);
+    const devRelPortY =
+      (relTopById.get(devId) ?? 0) +
+      getDevicePortLocalY(dev, devPortId, wiredMap.get(dev.id), euroblockMode);
+
+    shiftSum += refPortY - devRelPortY;
+    shiftCount += 1;
+  }
+
+  const target = shiftCount > 0 ? shiftSum / shiftCount : fallbackStartY;
+  const clamped = Math.max(minY, Math.min(maxAllowedStart, target));
+  const idealStart = Math.round(clamped / GRID_SIZE) * GRID_SIZE;
+
+  if (passThroughYs.length === 0) {
+    return idealStart;
+  }
+
+  const countBlockedRays = (startY: number) => {
+    let blocked = 0;
+    for (const ry of passThroughYs) {
+      let curY = startY;
+      for (let i = 0; i < col.length; i++) {
+        const top = curY;
+        const bottom = curY + colHeights[i];
+        if (ry >= top - 10 && ry <= bottom + 10) {
+          blocked++;
+          break;
+        }
+        curY += colHeights[i] + MIN_VERTICAL_DEVICE_GAP;
+      }
+    }
+    return blocked;
+  };
+
+  if (countBlockedRays(idealStart) === 0) {
+    return idealStart;
+  }
+
+  const gridMin = Math.ceil(minY / GRID_SIZE) * GRID_SIZE;
+  const gridMax = Math.floor(maxAllowedStart / GRID_SIZE) * GRID_SIZE;
+  let bestStart = idealStart;
+  let bestScore = countBlockedRays(idealStart) * 10000;
+
+  for (let cand = gridMin; cand <= gridMax; cand += GRID_SIZE) {
+    const score = countBlockedRays(cand) * 10000 + Math.abs(cand - idealStart);
+    if (score < bestScore) {
+      bestScore = score;
+      bestStart = cand;
+    }
+  }
+
+  return bestStart;
+}
+
+
+/**
+ * Automatically lays out all devices on a sheet following AV signal flow:
+ * - Left column(s):   Inputs / Sources (computers, video players, cameras, mics, etc.)
+ * - Center column(s): In/Out & Infrastructure (switches, controllers, DSPs, switchers/scalers, amps)
+ * - Right column(s):  Outputs / Destinations (speakers, displays, projectors)
+ * Enforces 20px vertical spacing, distinct-cable-type raceway corridors, and keeps
+ * every device strictly inside the 0.75" PDF printable margin.
  */
 export function autoSpaceSheetDevices(
   devices: PlacedDevice[],
   cables: CableConnection[] = [],
-  euroblockMode: EuroblockDisplayMode = 'wired'
+  euroblockMode: EuroblockDisplayMode = 'wired',
+  bounds: WorkspaceBounds = WORKSPACE_SAFE_BOUNDS
 ): PlacedDevice[] {
-  if (devices.length <= 1) return devices;
+  if (devices.length === 0) return devices;
 
   const wiredMap = new Map<string, Set<string>>();
   for (const c of cables) {
@@ -393,73 +737,247 @@ export function autoSpaceSheetDevices(
     wiredMap.get(c.toDeviceId)!.add(c.toPortId);
   }
 
-  // Group devices into horizontal columns (within 100px X of each other)
-  const sortedByX = [...devices].sort((a, b) => a.x - b.x);
-  const columns: PlacedDevice[][] = [];
+  const depths = computeAutoLayoutDepths(devices, cables);
+  const maxUsableHeight = bounds.maxY - bounds.minY;
 
-  for (const dev of sortedByX) {
-    let placed = false;
-    for (const col of columns) {
-      if (Math.abs(col[0].x - dev.x) < 100) {
-        col.push(dev);
-        placed = true;
-        break;
+  // Group into primary signal-flow tiers: 0 = Inputs, 1 = Center In/Out, 2 = Outputs
+  const tierBuckets: PlacedDevice[][] = [[], [], []];
+  for (const dev of devices) {
+    tierBuckets[getDeviceSignalFlowTier(dev)].push(dev);
+  }
+
+  // Build ordered columns respecting tiers left-to-right and wrapping tall tiers into sub-columns
+  const columns: PlacedDevice[][] = [];
+  for (let tier = 0; tier < 3; tier++) {
+    const items = tierBuckets[tier];
+    if (items.length === 0) continue;
+
+    // Within center tier (in/out), split by topological depth when devices feed into each other
+    // (e.g., Video Switcher -> Amplifier). Within source/output tiers, keep sorted cleanly by Y.
+    items.sort((a, b) => {
+      if (tier === 1) {
+        const da = depths.get(a.id) ?? 0;
+        const db = depths.get(b.id) ?? 0;
+        if (da !== db) return da - db;
       }
-    }
-    if (!placed) {
-      columns.push([dev]);
+      return a.y - b.y || a.x - b.x;
+    });
+
+    if (tier === 1) {
+      // Group center infrastructure by distinct depth stage so wired chains flow left-to-right
+      const stageMap = new Map<number, PlacedDevice[]>();
+      for (const dev of items) {
+        const d = depths.get(dev.id) ?? 0;
+        const arr = stageMap.get(d);
+        if (arr) arr.push(dev);
+        else stageMap.set(d, [dev]);
+      }
+      const stages = Array.from(stageMap.keys()).sort((a, b) => a - b);
+      for (const st of stages) {
+        const stageItems = stageMap.get(st)!;
+        stageItems.sort((a, b) => a.y - b.y);
+        let col: PlacedDevice[] = [];
+        let colH = 0;
+        for (const dev of stageItems) {
+          const lay = getDeviceLayout(dev, { wiredPortIds: wiredMap.get(dev.id), euroblockMode });
+          if (col.length > 0 && colH + MIN_VERTICAL_DEVICE_GAP + lay.totalHeight > maxUsableHeight) {
+            columns.push(col);
+            col = [dev];
+            colH = lay.totalHeight;
+          } else {
+            colH += (col.length > 0 ? MIN_VERTICAL_DEVICE_GAP : 0) + lay.totalHeight;
+            col.push(dev);
+          }
+        }
+        if (col.length > 0) columns.push(col);
+      }
+    } else {
+      let col: PlacedDevice[] = [];
+      let colH = 0;
+      for (const dev of items) {
+        const lay = getDeviceLayout(dev, { wiredPortIds: wiredMap.get(dev.id), euroblockMode });
+        if (col.length > 0 && colH + MIN_VERTICAL_DEVICE_GAP + lay.totalHeight > maxUsableHeight) {
+          columns.push(col);
+          col = [dev];
+          colH = lay.totalHeight;
+        } else {
+          colH += (col.length > 0 ? MIN_VERTICAL_DEVICE_GAP : 0) + lay.totalHeight;
+          col.push(dev);
+        }
+      }
+      if (col.length > 0) columns.push(col);
     }
   }
 
-  // Adjust each column vertically (enforcing 20px single space gap between blocks)
-  let currentX = Math.round(columns[0][0].x / GRID_SIZE) * GRID_SIZE;
-  const updatedDevices: PlacedDevice[] = [];
+  // First compute column widths, left/right port outsets, and inter-column raceway gaps
+  const colMetrics = columns.map((col) => {
+    let maxW = 0;
+    let maxLeftOutset = 0;
+    let maxRightOutset = 0;
+    for (const dev of col) {
+      const lay = getDeviceLayout(dev, { wiredPortIds: wiredMap.get(dev.id), euroblockMode });
+      maxW = Math.max(maxW, lay.deviceWidth);
+      maxLeftOutset = Math.max(maxLeftOutset, lay.maxLeftOutset);
+      maxRightOutset = Math.max(maxRightOutset, lay.maxRightOutset);
+    }
+    return { maxW, maxLeftOutset, maxRightOutset };
+  });
 
+  const colGaps: number[] = [];
+  for (let cIdx = 0; cIdx < columns.length - 1; cIdx++) {
+    let maxReqGap = BASE_HORIZONTAL_BADGE_CLEARANCE + 40; // minimum 240px
+    for (const devA of columns[cIdx]) {
+      for (const devB of columns[cIdx + 1]) {
+        const req = calculateRequiredHorizontalGap(devA, devB, cables);
+        maxReqGap = Math.max(maxReqGap, req);
+      }
+    }
+    colGaps.push(maxReqGap);
+  }
+
+  // Lay out columns left-to-right starting inside the active sheet PDF printable margin
+  const firstLeftPad = bounds.minX + Math.max(40, colMetrics[0].maxLeftOutset);
+  let currentX = Math.ceil(firstLeftPad / GRID_SIZE) * GRID_SIZE;
+  const updatedById = new Map<string, PlacedDevice>();
+
+  // If total width exceeds printable right margin, gently tighten inter-column gaps down to badge clearance floor
+  const totalWidthNeeded =
+    colMetrics.reduce((s, m) => s + m.maxW, 0) + colGaps.reduce((s, g) => s + g, 0);
+  const maxRightEdge =
+    bounds.maxX -
+    Math.max(40, colMetrics[colMetrics.length - 1].maxRightOutset);
+  const availableWidth = Math.max(200, maxRightEdge - currentX);
+  if (columns.length > 1 && totalWidthNeeded > availableWidth) {
+    const excess = totalWidthNeeded - availableWidth;
+    const minGapFloor = BASE_HORIZONTAL_BADGE_CLEARANCE + 20;
+    const reducibleTotal = colGaps.reduce((s, g) => s + Math.max(0, g - minGapFloor), 0);
+    if (reducibleTotal > 0) {
+      const ratio = Math.min(1, excess / reducibleTotal);
+      for (let i = 0; i < colGaps.length; i++) {
+        const reducible = Math.max(0, colGaps[i] - minGapFloor);
+        colGaps[i] = Math.floor((colGaps[i] - reducible * ratio) / GRID_SIZE) * GRID_SIZE;
+      }
+    }
+  }
+
+  const colXs: number[] = [];
   for (let cIdx = 0; cIdx < columns.length; cIdx++) {
-    const col = columns[cIdx];
-    col.sort((a, b) => a.y - b.y);
+    const metrics = colMetrics[cIdx];
+    const clampedColX = Math.max(
+      bounds.minX + metrics.maxLeftOutset,
+      Math.min(bounds.maxX - metrics.maxW - metrics.maxRightOutset, currentX)
+    );
+    const snappedColX = Math.round(clampedColX / GRID_SIZE) * GRID_SIZE;
+    colXs.push(snappedColX);
+    if (cIdx < columns.length - 1) {
+      currentX = snappedColX + metrics.maxW + colGaps[cIdx];
+    }
+  }
 
-    let currentY = Math.round(col[0].y / GRID_SIZE) * GRID_SIZE;
+  // Pick the column with the highest cable fan-out as the vertical ordering anchor
+  // (e.g., the main video switcher / matrix / DSP hub).
+  const degByDev = new Map<string, number>();
+  for (const c of cables) {
+    degByDev.set(c.fromDeviceId, (degByDev.get(c.fromDeviceId) || 0) + 1);
+    degByDev.set(c.toDeviceId, (degByDev.get(c.toDeviceId) || 0) + 1);
+  }
+  let anchorIdx = 0;
+  let bestAnchorDeg = -1;
+  for (let i = 0; i < columns.length; i++) {
+    const colDeg = columns[i].reduce((s, d) => s + (degByDev.get(d.id) || 0), 0);
+    if (colDeg > bestAnchorDeg) {
+      bestAnchorDeg = colDeg;
+      anchorIdx = i;
+    }
+  }
 
-    // Find the max width of this column
-    let maxColWidth = 0;
-
-    for (let rIdx = 0; rIdx < col.length; rIdx++) {
-      const dev = col[rIdx];
+  const placeColumnAtY = (cIdx: number, col: PlacedDevice[], startY: number) => {
+    const colX = colXs[cIdx];
+    let curY = startY;
+    for (const dev of col) {
       const layout = getDeviceLayout(dev, {
         wiredPortIds: wiredMap.get(dev.id),
         euroblockMode,
       });
-      maxColWidth = Math.max(maxColWidth, layout.deviceWidth);
-
-      if (rIdx > 0) {
-        currentY = Math.max(currentY, currentY + MIN_VERTICAL_DEVICE_GAP);
-      }
-
-      updatedDevices.push({
+      const clampedY = Math.max(
+        bounds.minY,
+        Math.min(bounds.maxY - layout.totalHeight, curY)
+      );
+      updatedById.set(dev.id, {
         ...dev,
-        x: currentX,
-        y: currentY,
+        x: colX,
+        y: Math.round(clampedY / GRID_SIZE) * GRID_SIZE,
       });
-
-      currentY += layout.totalHeight + MIN_VERTICAL_DEVICE_GAP;
+      curY += layout.totalHeight + MIN_VERTICAL_DEVICE_GAP;
     }
+  };
 
-    // Determine required gap to the next column
-    if (cIdx < columns.length - 1) {
-      const nextCol = columns[cIdx + 1];
-      let maxReqGap = BASE_HORIZONTAL_BADGE_CLEARANCE + 40; // minimum 240px
-
-      for (const devA of col) {
-        for (const devB of nextCol) {
-          const req = calculateRequiredHorizontalGap(devA, devB, cables);
-          maxReqGap = Math.max(maxReqGap, req);
-        }
-      }
-
-      currentX += maxColWidth + maxReqGap;
+  const defaultStartYForCol = (col: PlacedDevice[]): number => {
+    const totalColH =
+      col.reduce((sum, dev) => {
+        const lay = getDeviceLayout(dev, { wiredPortIds: wiredMap.get(dev.id), euroblockMode });
+        return sum + lay.totalHeight;
+      }, 0) +
+      Math.max(0, col.length - 1) * MIN_VERTICAL_DEVICE_GAP;
+    if (totalColH < maxUsableHeight) {
+      return Math.max(
+        bounds.minY,
+        Math.round(
+          (bounds.minY + Math.min(80, (maxUsableHeight - totalColH) * 0.15)) /
+            GRID_SIZE
+        ) * GRID_SIZE
+      );
     }
+    return bounds.minY;
+  };
+
+  // Place anchor column first, then sweep outward (left & right) ordering each column
+  // by the actual port Y positions of its already-placed connected neighbors.
+  placeColumnAtY(anchorIdx, columns[anchorIdx], defaultStartYForCol(columns[anchorIdx]));
+
+  for (let cIdx = anchorIdx + 1; cIdx < columns.length; cIdx++) {
+    const ordered = orderColumnByConnectedPorts(
+      columns[cIdx],
+      cables,
+      updatedById,
+      wiredMap,
+      euroblockMode
+    );
+    columns[cIdx] = ordered;
+    const alignedY = computeAlignedColumnStartY(
+      ordered,
+      cables,
+      updatedById,
+      wiredMap,
+      euroblockMode,
+      bounds.minY,
+      bounds.maxY,
+      defaultStartYForCol(ordered)
+    );
+    placeColumnAtY(cIdx, ordered, alignedY);
   }
 
-  return updatedDevices;
+  for (let cIdx = anchorIdx - 1; cIdx >= 0; cIdx--) {
+    const ordered = orderColumnByConnectedPorts(
+      columns[cIdx],
+      cables,
+      updatedById,
+      wiredMap,
+      euroblockMode
+    );
+    columns[cIdx] = ordered;
+    const alignedY = computeAlignedColumnStartY(
+      ordered,
+      cables,
+      updatedById,
+      wiredMap,
+      euroblockMode,
+      bounds.minY,
+      bounds.maxY,
+      defaultStartYForCol(ordered)
+    );
+    placeColumnAtY(cIdx, ordered, alignedY);
+  }
+
+  return devices.map((d) => updatedById.get(d.id) || d);
 }

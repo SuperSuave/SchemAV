@@ -26,6 +26,7 @@ import {
   BoxSelect,
   MapPin,
   Layers,
+  Sparkles,
 } from 'lucide-react';
 import {
   Button,
@@ -67,6 +68,8 @@ interface ToolbarProps {
   onDeleteSelected: () => void;
   onClearSheet: () => void;
   onAutoSpaceLayout?: () => void;
+  onAutoCleanLayout?: () => void;
+  layoutIssueCount?: number;
   onOpenFieldView?: () => void;
 }
 
@@ -95,6 +98,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onDeleteSelected,
   onClearSheet,
   onAutoSpaceLayout,
+  onAutoCleanLayout,
+  layoutIssueCount = 0,
   onOpenFieldView,
 }) => {
   const [confirmClear, setConfirmClear] = useState(false);
@@ -543,6 +548,27 @@ export const Toolbar: React.FC<ToolbarProps> = ({
               {/* Sheet Layout, Location Grouping & Reset Actions (Design mode) */}
               {!isCommissionMode && (
                 <div className="pt-2.5 border-t border-separator space-y-1.5">
+                  {onAutoCleanLayout && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      fullWidth
+                      onPress={onAutoCleanLayout}
+                      aria-label="Auto-Clean Layout"
+                      className="h-8 text-xs font-semibold rounded-lg bg-sky-600 hover:bg-sky-500 text-white justify-between px-2.5 gap-2"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                        <span>Auto-Clean Layout</span>
+                      </span>
+                      {layoutIssueCount > 0 && (
+                        <span className="text-[10px] font-mono bg-white/20 px-1.5 py-0.5 rounded tabular-nums">
+                          {layoutIssueCount}
+                        </span>
+                      )}
+                    </Button>
+                  )}
+
                   {onGenerateLocationZones && (
                     <Button
                       size="sm"

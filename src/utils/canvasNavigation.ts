@@ -33,7 +33,7 @@ export type WheelNavigationResult =
   | { type: 'zoom'; zoom: number; pan: ViewportPoint }
   | { type: 'noop' };
 
-export const MIN_ZOOM = 0.25;
+export const MIN_ZOOM = 0.15;
 export const MAX_ZOOM = 2.5;
 export const DEVICE_DRAG_THRESHOLD_PX = 5;
 

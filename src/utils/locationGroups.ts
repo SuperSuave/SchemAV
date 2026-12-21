@@ -10,15 +10,24 @@ import {
   BASE_HORIZONTAL_BADGE_CLEARANCE,
   GRID_SIZE,
   MIN_VERTICAL_DEVICE_GAP,
+  WORKSPACE_SAFE_BOUNDS,
   calculateRequiredHorizontalGap,
+  computeAlignedColumnStartY,
   getDeviceLayout,
+  getDevicePortLocalY,
+  getDeviceSignalFlowTier,
+  orderColumnByConnectedPorts,
 } from './cadLayout';
 import { buildWiredPortMap } from './euroblock';
+import { WorkspaceBounds } from './pdfPageSizes';
+import { getCableBadgeWidth, LABEL_OFFSET } from './routing';
 
 export const LOCATION_ZONE_MIN_WIDTH = 240;
 export const LOCATION_ZONE_MIN_HEIGHT = 160;
 export const LOCATION_ZONE_HEADER_HEIGHT = 28;
 export const LOCATION_ZONE_PAD_X = 40;
+/** Horizontal padding on a zone edge that has cross-zone wired cables: 20px port gap + 60px badge + 20px border clearance */
+export const LOCATION_ZONE_LABEL_PAD_X = 100;
 export const LOCATION_ZONE_PAD_TOP = 60;
 export const LOCATION_ZONE_PAD_BOTTOM = 40;
 export const LOCATION_ZONE_DEFAULT_COLOR = '#64748b';
@@ -228,12 +237,74 @@ export function getEnclosedDevices(
  * Computes a clean, 20px-grid-snapped boundary rectangle around a list of devices,
  * accounting for external connector tabs / CS-X Euroblock outsets and top header clearance.
  */
+/**
+ * Computes required left/right horizontal zone padding so cross-zone cable ID badges
+ * stay strictly inside their own Location Boundary Zone with at least LABEL_OFFSET (20px)
+ * from the port dot/breakout apex and 20px clear inside the dashed zone border.
+ */
+export function computeZoneSideLabelPads(
+  zoneDevices: PlacedDevice[],
+  cables: CableConnection[] = [],
+  allZoneDeviceIds?: Set<string>
+): { leftPad: number; rightPad: number } {
+  let leftPad = LOCATION_ZONE_PAD_X;
+  let rightPad = LOCATION_ZONE_PAD_X;
+  if (zoneDevices.length === 0 || cables.length === 0) {
+    return { leftPad, rightPad };
+  }
+
+  const targetMap = new Map(zoneDevices.map((d) => [d.id, d]));
+  const zoneIdSet = allZoneDeviceIds ?? new Set(targetMap.keys());
+  const isPortOnRight = (dev: PlacedDevice, portId: string): boolean => {
+    if (dev.outputs.some((p) => p.id === portId)) return true;
+    const inp = dev.inputs.find((p) => p.id === portId);
+    if (inp && inp.direction === 'bidirectional') return true;
+    return false;
+  };
+
+  for (const c of cables) {
+    const fromInZone = zoneIdSet.has(c.fromDeviceId);
+    const toInZone = zoneIdSet.has(c.toDeviceId);
+    // Only cross-zone cables need label room extending toward the zone's outer border
+    if (fromInZone === toInZone) continue;
+
+    const fromDev = targetMap.get(c.fromDeviceId);
+    const toDev = targetMap.get(c.toDeviceId);
+    if (!fromDev && !toDev) continue;
+
+    const badgeW = getCableBadgeWidth(c.cableIdTag);
+    const needed = ceilToCadGrid(LABEL_OFFSET + badgeW + 20);
+    if (fromDev) {
+      if (isPortOnRight(fromDev, c.fromPortId)) {
+        if (needed > rightPad) rightPad = needed;
+      } else {
+        if (needed > leftPad) leftPad = needed;
+      }
+    } else if (toDev) {
+      if (toDev.outputs.some((p) => p.id === c.toPortId)) {
+        if (needed > rightPad) rightPad = needed;
+      } else {
+        if (needed > leftPad) leftPad = needed;
+      }
+    }
+  }
+
+  return { leftPad, rightPad };
+}
+
 export function computeBoundingRectForDevices(
   devices: PlacedDevice[],
   wiredMap?: Map<string, Set<string>>,
-  euroblockMode: EuroblockDisplayMode = 'wired'
+  euroblockMode: EuroblockDisplayMode = 'wired',
+  sheetBounds: WorkspaceBounds = WORKSPACE_SAFE_BOUNDS,
+  labelPads?: { leftPad?: number; rightPad?: number },
+  cables?: CableConnection[]
 ): { x: number; y: number; width: number; height: number } | null {
   if (devices.length === 0) return null;
+
+  const padLeft = labelPads?.leftPad ?? LOCATION_ZONE_PAD_X;
+  const padRight = labelPads?.rightPad ?? LOCATION_ZONE_PAD_X;
+  const allZoneIds = cables && cables.length > 0 ? new Set(devices.map((d) => d.id)) : undefined;
 
   let minLeft = Infinity;
   let minTop = Infinity;
@@ -242,22 +313,34 @@ export function computeBoundingRectForDevices(
 
   for (const dev of devices) {
     const rect = getDeviceBoundingRect(dev, wiredMap?.get(dev.id), euroblockMode);
-    if (rect.leftWithOutset < minLeft) minLeft = rect.leftWithOutset;
+    let devLeftPad = padLeft;
+    let devRightPad = padRight;
+    if (cables && cables.length > 0 && allZoneIds) {
+      const devPads = computeZoneSideLabelPads([dev], cables, allZoneIds);
+      devLeftPad = devPads.leftPad;
+      devRightPad = devPads.rightPad;
+    }
+    if (rect.leftWithOutset - devLeftPad < minLeft) minLeft = rect.leftWithOutset - devLeftPad;
     if (rect.y < minTop) minTop = rect.y;
-    if (rect.rightWithOutset > maxRight) maxRight = rect.rightWithOutset;
+    if (rect.rightWithOutset + devRightPad > maxRight) maxRight = rect.rightWithOutset + devRightPad;
     if (rect.y + rect.height > maxBottom) maxBottom = rect.y + rect.height;
   }
 
-  const x = Math.max(20, floorToCadGrid(minLeft - LOCATION_ZONE_PAD_X));
-  const y = Math.max(20, floorToCadGrid(minTop - LOCATION_ZONE_PAD_TOP));
-  const rawRight = ceilToCadGrid(maxRight + LOCATION_ZONE_PAD_X);
-  const rawBottom = ceilToCadGrid(maxBottom + LOCATION_ZONE_PAD_BOTTOM);
+  const rawX = Math.max(sheetBounds.minX, floorToCadGrid(minLeft));
+  const rawY = Math.max(sheetBounds.minY, floorToCadGrid(minTop - LOCATION_ZONE_PAD_TOP));
+  const rawRight = Math.min(sheetBounds.maxX, ceilToCadGrid(maxRight));
+  const rawBottom = Math.min(sheetBounds.maxY, ceilToCadGrid(maxBottom + LOCATION_ZONE_PAD_BOTTOM));
+
+  const width = Math.max(LOCATION_ZONE_MIN_WIDTH, rawRight - rawX);
+  const height = Math.max(LOCATION_ZONE_MIN_HEIGHT, rawBottom - rawY);
+  const x = Math.max(sheetBounds.minX, Math.min(sheetBounds.maxX - width, rawX));
+  const y = Math.max(sheetBounds.minY, Math.min(sheetBounds.maxY - height, rawY));
 
   return {
     x,
     y,
-    width: Math.max(LOCATION_ZONE_MIN_WIDTH, rawRight - x),
-    height: Math.max(LOCATION_ZONE_MIN_HEIGHT, rawBottom - y),
+    width,
+    height,
   };
 }
 
@@ -265,14 +348,92 @@ export function fitZoneToDevices(
   zone: LocationGroup,
   devices: PlacedDevice[],
   wiredMap?: Map<string, Set<string>>,
-  euroblockMode: EuroblockDisplayMode = 'wired'
+  euroblockMode: EuroblockDisplayMode = 'wired',
+  sheetBounds: WorkspaceBounds = WORKSPACE_SAFE_BOUNDS
 ): LocationGroup {
-  const bounds = computeBoundingRectForDevices(devices, wiredMap, euroblockMode);
+  const bounds = computeBoundingRectForDevices(devices, wiredMap, euroblockMode, sheetBounds);
   if (!bounds) return zone;
   return {
     ...zone,
     ...bounds,
   };
+}
+
+/**
+ * Auto-expands unlocked Location Boundary Zones so newly added or assigned devices
+ * (including connector tabs / Euroblock outsets and zone padding) fit completely inside.
+ * Only ever expands zones (never shrinks existing user-sized boundaries) and stays
+ * strictly inside the 0.75" PDF printable margin.
+ */
+export function expandZonesToFitDevices(
+  zones: LocationGroup[],
+  devices: PlacedDevice[],
+  cables: CableConnection[] = [],
+  euroblockMode: EuroblockDisplayMode = 'wired',
+  extraDeviceIdsByZoneId?: Map<string, Set<string>>,
+  sheetBounds: WorkspaceBounds = WORKSPACE_SAFE_BOUNDS
+): LocationGroup[] {
+  if (zones.length === 0 || devices.length === 0) return zones;
+
+  const wiredMap = buildWiredPortMap(cables);
+  let didChange = false;
+
+  const nextZones = zones.map((zone) => {
+    if (zone.locked) return zone;
+
+    const zoneKey = zone.name.trim().toLowerCase();
+    const extraIds = extraDeviceIdsByZoneId?.get(zone.id);
+    const matchingDevices = devices.filter((d) => {
+      if (extraIds?.has(d.id)) return true;
+      const base = normalizeBaseLocation(d.location);
+      return Boolean(base && base.toLowerCase() === zoneKey);
+    });
+
+    if (matchingDevices.length === 0) return zone;
+
+    const required = computeBoundingRectForDevices(
+      matchingDevices,
+      wiredMap,
+      euroblockMode,
+      sheetBounds,
+      undefined,
+      cables
+    );
+    if (!required) return zone;
+
+    const curRight = zone.x + zone.width;
+    const curBottom = zone.y + zone.height;
+    const reqRight = required.x + required.width;
+    const reqBottom = required.y + required.height;
+
+    const nextX = Math.max(sheetBounds.minX, Math.min(zone.x, required.x));
+    const nextY = Math.max(sheetBounds.minY, Math.min(zone.y, required.y));
+    const nextRight = Math.min(sheetBounds.maxX, Math.max(curRight, reqRight));
+    const nextBottom = Math.min(sheetBounds.maxY, Math.max(curBottom, reqBottom));
+
+    const nextWidth = Math.max(LOCATION_ZONE_MIN_WIDTH, nextRight - nextX);
+    const nextHeight = Math.max(LOCATION_ZONE_MIN_HEIGHT, nextBottom - nextY);
+
+    if (
+      nextX === zone.x &&
+      nextY === zone.y &&
+      nextWidth === zone.width &&
+      nextHeight === zone.height
+    ) {
+      return zone;
+    }
+
+    didChange = true;
+    return {
+      ...zone,
+      x: nextX,
+      y: nextY,
+      width: nextWidth,
+      height: nextHeight,
+    };
+  });
+
+  return didChange ? nextZones : zones;
 }
 
 export function createLocationGroup(params: {
@@ -285,17 +446,25 @@ export function createLocationGroup(params: {
   color?: string;
   borderStyle?: LocationZoneBorderStyle;
   subtitle?: string;
+  bounds?: WorkspaceBounds;
 }): LocationGroup {
+  const sheetBounds = params.bounds ?? WORKSPACE_SAFE_BOUNDS;
   const cleanName = params.name.trim() || 'Location Zone';
+  const width = Math.max(LOCATION_ZONE_MIN_WIDTH, snapToCadGrid(params.width));
+  const height = Math.max(LOCATION_ZONE_MIN_HEIGHT, snapToCadGrid(params.height));
   return {
     id: `loc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     name: cleanName,
     subtitle: params.subtitle,
     kind: params.kind ?? inferLocationZoneKind(cleanName),
-    x: snapToCadGrid(Math.max(20, params.x)),
-    y: snapToCadGrid(Math.max(20, params.y)),
-    width: Math.max(LOCATION_ZONE_MIN_WIDTH, snapToCadGrid(params.width)),
-    height: Math.max(LOCATION_ZONE_MIN_HEIGHT, snapToCadGrid(params.height)),
+    x: snapToCadGrid(
+      Math.max(sheetBounds.minX, Math.min(sheetBounds.maxX - width, params.x))
+    ),
+    y: snapToCadGrid(
+      Math.max(sheetBounds.minY, Math.min(sheetBounds.maxY - height, params.y))
+    ),
+    width,
+    height,
     color: params.color ?? LOCATION_ZONE_DEFAULT_COLOR,
     borderStyle: params.borderStyle ?? 'dashed',
     showFill: true,
@@ -500,7 +669,8 @@ export function arrangeDevicesByLocation(
   devices: PlacedDevice[],
   cables: CableConnection[],
   existingZones: LocationGroup[] = [],
-  euroblockMode: EuroblockDisplayMode = 'wired'
+  euroblockMode: EuroblockDisplayMode = 'wired',
+  sheetBounds: WorkspaceBounds = WORKSPACE_SAFE_BOUNDS
 ): ArrangeByLocationResult {
   if (devices.length === 0) {
     return { devices: [], locationGroups: existingZones, groupCount: 0 };
@@ -513,6 +683,7 @@ export function arrangeDevicesByLocation(
     key: string;
     displayName: string | null; // null = Unassigned
     items: PlacedDevice[];
+    avgTier: number;
     avgDepth: number;
     avgX: number;
   }
@@ -529,6 +700,7 @@ export function arrangeDevicesByLocation(
         key,
         displayName: base,
         items: [dev],
+        avgTier: 1,
         avgDepth: 0,
         avgX: 0,
       });
@@ -538,13 +710,19 @@ export function arrangeDevicesByLocation(
   const buckets = Array.from(bucketMap.values());
   for (const bucket of buckets) {
     const count = bucket.items.length;
+    bucket.avgTier =
+      bucket.items.reduce((acc, d) => acc + getDeviceSignalFlowTier(d), 0) / count;
     bucket.avgDepth =
       bucket.items.reduce((acc, d) => acc + (depths.get(d.id) ?? 0), 0) / count;
     bucket.avgX = bucket.items.reduce((acc, d) => acc + d.x, 0) / count;
   }
 
-  // Sort buckets left-to-right by signal flow stage, then original X position
+  // Sort buckets left-to-right: Inputs (tier 0) -> Core In/Out (tier 1) -> Outputs (tier 2),
+  // then by topological signal-flow depth, then original X position
   buckets.sort((a, b) => {
+    if (Math.abs(a.avgTier - b.avgTier) > 0.25) {
+      return a.avgTier - b.avgTier;
+    }
     if (Math.abs(a.avgDepth - b.avgDepth) > 0.15) {
       return a.avgDepth - b.avgDepth;
     }
@@ -560,127 +738,659 @@ export function arrangeDevicesByLocation(
   const newZones: LocationGroup[] = [];
   const handledZoneKeys = new Set<string>();
 
-  const START_X = 120;
-  const START_Y = 120;
-  const MAX_COL_HEIGHT = 1120;
-  const ZONE_INTER_GAP = 100; // Extra separation between adjacent dashed frames
+  // Reserve a dedicated perimeter cable raceway gutter inside the active sheet PDF printable margin
+  // so wrap-around cables can run cleanly outside Location Boundary Zones and their floating header tabs.
+  const sheetSpanW = sheetBounds.maxX - sheetBounds.minX;
+  const PERIMETER_RACEWAY_GUTTER = sheetSpanW >= 2400 ? 120 : 60;
+  const START_X = sheetBounds.minX + PERIMETER_RACEWAY_GUTTER + LOCATION_ZONE_PAD_X + 40;
+  const START_Y = sheetBounds.minY + PERIMETER_RACEWAY_GUTTER + LOCATION_ZONE_PAD_TOP;
+  const MAX_COL_HEIGHT = Math.max(
+    240,
+    sheetBounds.maxY - PERIMETER_RACEWAY_GUTTER - LOCATION_ZONE_PAD_BOTTOM - START_Y
+  );
+  const ZONE_INTER_GAP = 100; // Preferred separation between adjacent dashed frames
+  const MIN_ZONE_INTER_GAP = 80; // Cross-zone labels live inside zones, so 80px leaves 3 clean open trunk lanes
 
-  let cursorX = START_X;
-  let prevBucketDevices: PlacedDevice[] = [];
+  const degById = new Map<string, number>();
+  for (const c of cables) {
+    degById.set(c.fromDeviceId, (degById.get(c.fromDeviceId) || 0) + 1);
+    degById.set(c.toDeviceId, (degById.get(c.toDeviceId) || 0) + 1);
+  }
 
-  for (let bIdx = 0; bIdx < buckets.length; bIdx++) {
-    const bucket = buckets[bIdx];
+  interface PreparedBucket {
+    bucket: LocationBucket;
+    subCols: PlacedDevice[][];
+    subColMaxW: number[];
+    subColLeftOutsets: number[];
+    subColRightOutsets: number[];
+    subGaps: number[];
+    leftOverhang: number;
+    rightOverhang: number;
+    estHeight: number;
+    anchorSubIdx: number;
+  }
 
-    // Calculate horizontal corridor clearance needed from previous bucket
-    if (bIdx > 0 && prevBucketDevices.length > 0) {
-      let maxCorridorGap = BASE_HORIZONTAL_BADGE_CLEARANCE + 40;
-      for (const prevDev of prevBucketDevices) {
-        for (const nextDev of bucket.items) {
-          const req = calculateRequiredHorizontalGap(prevDev, nextDev, cables);
-          if (req > maxCorridorGap) maxCorridorGap = req;
+  // Pass 1: Partition each bucket into intra-zone depth sub-columns and compute preferred gaps
+  const preparedBuckets: PreparedBucket[] = buckets.map((bucket) => {
+    const bucketIdSet = new Set(bucket.items.map((d) => d.id));
+    const intraCables = cables.filter(
+      (c) => bucketIdSet.has(c.fromDeviceId) && bucketIdSet.has(c.toDeviceId) && c.fromDeviceId !== c.toDeviceId
+    );
+    const intraDepth = new Map<string, number>();
+    const hasIntraDepth = intraCables.length > 0 && bucket.items.length >= 2;
+    if (hasIntraDepth) {
+      const inDeg = new Map<string, number>();
+      const outMap = new Map<string, Set<string>>();
+      for (const dev of bucket.items) {
+        inDeg.set(dev.id, 0);
+        outMap.set(dev.id, new Set());
+      }
+      for (const c of intraCables) {
+        const set = outMap.get(c.fromDeviceId);
+        if (set && !set.has(c.toDeviceId)) {
+          set.add(c.toDeviceId);
+          inDeg.set(c.toDeviceId, (inDeg.get(c.toDeviceId) || 0) + 1);
         }
       }
-      const corridorGap = Math.max(maxCorridorGap, BASE_HORIZONTAL_BADGE_CLEARANCE + ZONE_INTER_GAP);
-      cursorX = ceilToCadGrid(cursorX + corridorGap);
+      const q: string[] = [];
+      for (const dev of bucket.items) {
+        if ((inDeg.get(dev.id) || 0) === 0) {
+          intraDepth.set(dev.id, 0);
+          q.push(dev.id);
+        }
+      }
+      const visits = new Map<string, number>();
+      while (q.length > 0) {
+        const cur = q.shift()!;
+        const curD = intraDepth.get(cur) ?? 0;
+        for (const nxt of outMap.get(cur) || []) {
+          if (curD + 1 > (intraDepth.get(nxt) ?? -1)) {
+            intraDepth.set(nxt, curD + 1);
+          }
+          const nextIn = (inDeg.get(nxt) || 1) - 1;
+          inDeg.set(nxt, nextIn);
+          visits.set(nxt, (visits.get(nxt) || 0) + 1);
+          if (nextIn === 0 && (visits.get(nxt) || 0) <= bucket.items.length) {
+            q.push(nxt);
+          }
+        }
+      }
+      // Devices with no intra-zone cables stay aligned by their global signal-flow tier
+      const maxD = Math.max(0, ...Array.from(intraDepth.values()));
+      for (const dev of bucket.items) {
+        if (!intraDepth.has(dev.id)) {
+          const t = getDeviceSignalFlowTier(dev);
+          intraDepth.set(dev.id, Math.min(maxD, t === 0 ? 0 : t === 2 ? maxD : Math.max(0, maxD - 1)));
+        }
+      }
     }
 
-    // Order devices inside this location bucket by signal flow depth, then original Y
     const orderedItems = [...bucket.items].sort((a, b) => {
+      if (hasIntraDepth) {
+        const ida = intraDepth.get(a.id) ?? 0;
+        const idb = intraDepth.get(b.id) ?? 0;
+        if (ida !== idb) return ida - idb;
+      }
+      const ta = getDeviceSignalFlowTier(a);
+      const tb = getDeviceSignalFlowTier(b);
+      if (ta !== tb) return ta - tb;
       const da = depths.get(a.id) ?? 0;
       const db = depths.get(b.id) ?? 0;
       if (Math.abs(da - db) > 0.25) return da - db;
       return a.y - b.y;
     });
 
-    // Partition into sub-columns if a location has many devices (e.g. large AV Rack)
-    const subCols: PlacedDevice[][] = [[]];
-    let currentSubColHeight = 0;
-
-    for (const dev of orderedItems) {
-      const layout = getDeviceLayout(dev, {
-        wiredPortIds: wiredMap.get(dev.id),
-        euroblockMode,
-      });
-      const currentCol = subCols[subCols.length - 1];
-      if (
-        currentCol.length > 0 &&
-        (currentSubColHeight + layout.totalHeight + MIN_VERTICAL_DEVICE_GAP > MAX_COL_HEIGHT ||
-          currentCol.length >= 5)
-      ) {
-        subCols.push([dev]);
-        currentSubColHeight = layout.totalHeight;
-      } else {
-        currentCol.push(dev);
-        currentSubColHeight += layout.totalHeight + MIN_VERTICAL_DEVICE_GAP;
+    const subCols: PlacedDevice[][] = [];
+    if (hasIntraDepth) {
+      const stageMap = new Map<number, PlacedDevice[]>();
+      for (const dev of orderedItems) {
+        const d = intraDepth.get(dev.id) ?? 0;
+        const arr = stageMap.get(d);
+        if (arr) arr.push(dev);
+        else stageMap.set(d, [dev]);
       }
-    }
-
-    const placedBucketDevices: PlacedDevice[] = [];
-    let subColX = cursorX;
-    let bucketMaxRight = cursorX;
-
-    for (let sIdx = 0; sIdx < subCols.length; sIdx++) {
-      const col = subCols[sIdx];
-
-      if (sIdx > 0) {
-        const prevSub = subCols[sIdx - 1];
-        let subGap = BASE_HORIZONTAL_BADGE_CLEARANCE + 40;
-        for (const a of prevSub) {
-          for (const b of col) {
-            const req = calculateRequiredHorizontalGap(a, b, cables);
-            if (req > subGap) subGap = req;
+      const stages = Array.from(stageMap.keys()).sort((a, b) => a - b);
+      for (const st of stages) {
+        const stageItems = stageMap.get(st)!;
+        let currentCol: PlacedDevice[] = [];
+        let currentSubColHeight = 0;
+        for (const dev of stageItems) {
+          const layout = getDeviceLayout(dev, {
+            wiredPortIds: wiredMap.get(dev.id),
+            euroblockMode,
+          });
+          if (
+            currentCol.length > 0 &&
+            (currentSubColHeight + layout.totalHeight + MIN_VERTICAL_DEVICE_GAP > MAX_COL_HEIGHT ||
+              currentCol.length >= 5)
+          ) {
+            subCols.push(currentCol);
+            currentCol = [dev];
+            currentSubColHeight = layout.totalHeight;
+          } else {
+            currentCol.push(dev);
+            currentSubColHeight += (currentCol.length > 1 ? MIN_VERTICAL_DEVICE_GAP : 0) + layout.totalHeight;
           }
         }
-        subColX = ceilToCadGrid(bucketMaxRight + subGap);
+        if (currentCol.length > 0) subCols.push(currentCol);
       }
-
-      let curY = START_Y;
-      let colMaxWidth = 0;
-
-      for (const dev of col) {
+    } else {
+      subCols.push([]);
+      let currentSubColHeight = 0;
+      for (const dev of orderedItems) {
         const layout = getDeviceLayout(dev, {
           wiredPortIds: wiredMap.get(dev.id),
           euroblockMode,
         });
-        const placed: PlacedDevice = {
-          ...dev,
-          x: snapToCadGrid(subColX),
-          y: snapToCadGrid(curY),
-        };
-        placedBucketDevices.push(placed);
-        updatedDeviceMap.set(placed.id, placed);
-
-        if (layout.deviceWidth > colMaxWidth) colMaxWidth = layout.deviceWidth;
-        curY += layout.totalHeight + MIN_VERTICAL_DEVICE_GAP;
-      }
-
-      bucketMaxRight = Math.max(bucketMaxRight, subColX + colMaxWidth);
-    }
-
-    cursorX = bucketMaxRight;
-    prevBucketDevices = placedBucketDevices;
-
-    // Wrap named location buckets in a tightly fitted AVIXA LocationGroup
-    if (bucket.displayName) {
-      handledZoneKeys.add(bucket.key);
-      const bounds = computeBoundingRectForDevices(placedBucketDevices, wiredMap, euroblockMode);
-      if (bounds) {
-        const existing = existingByKey.get(bucket.key);
-        if (existing) {
-          newZones.push({
-            ...existing,
-            ...bounds,
-          });
+        const currentCol = subCols[subCols.length - 1];
+        if (
+          currentCol.length > 0 &&
+          (currentSubColHeight + layout.totalHeight + MIN_VERTICAL_DEVICE_GAP > MAX_COL_HEIGHT ||
+            currentCol.length >= 5)
+        ) {
+          subCols.push([dev]);
+          currentSubColHeight = layout.totalHeight;
         } else {
-          newZones.push(
-            createLocationGroup({
-              name: bucket.displayName,
-              ...bounds,
-            })
-          );
+          currentCol.push(dev);
+          currentSubColHeight += (currentCol.length > 1 ? MIN_VERTICAL_DEVICE_GAP : 0) + layout.totalHeight;
         }
       }
     }
+
+    const subColMaxW: number[] = [];
+    const subColLeftOutsets: number[] = [];
+    const subColRightOutsets: number[] = [];
+    const subGaps: number[] = [];
+    const zoneSidePads = bucket.displayName
+      ? {
+          leftPad: computeZoneSideLabelPads(subCols[0] ?? [], cables, bucketIdSet).leftPad,
+          rightPad: computeZoneSideLabelPads(subCols[subCols.length - 1] ?? [], cables, bucketIdSet).rightPad,
+        }
+      : { leftPad: 0, rightPad: 0 };
+    let leftOverhang = zoneSidePads.leftPad;
+    let rightOverhang = zoneSidePads.rightPad;
+    let maxSubColH = 0;
+    for (let sIdx = 0; sIdx < subCols.length; sIdx++) {
+      const col = subCols[sIdx];
+      let maxW = 0;
+      let maxLO = 0;
+      let maxRO = 0;
+      let colH = 0;
+      for (let dIdx = 0; dIdx < col.length; dIdx++) {
+        const dev = col[dIdx];
+        const layout = getDeviceLayout(dev, {
+          wiredPortIds: wiredMap.get(dev.id),
+          euroblockMode,
+        });
+        if (layout.deviceWidth > maxW) maxW = layout.deviceWidth;
+        if (layout.maxLeftOutset > maxLO) maxLO = layout.maxLeftOutset;
+        if (layout.maxRightOutset > maxRO) maxRO = layout.maxRightOutset;
+        colH += (dIdx > 0 ? MIN_VERTICAL_DEVICE_GAP : 0) + layout.totalHeight;
+        if (sIdx === 0) {
+          leftOverhang = Math.max(leftOverhang, layout.maxLeftOutset + zoneSidePads.leftPad);
+        }
+        if (sIdx === subCols.length - 1) {
+          rightOverhang = Math.max(rightOverhang, layout.maxRightOutset + zoneSidePads.rightPad);
+        }
+      }
+      if (colH > maxSubColH) maxSubColH = colH;
+      subColMaxW.push(maxW);
+      subColLeftOutsets.push(maxLO);
+      subColRightOutsets.push(maxRO);
+    }
+    for (let sIdx = 1; sIdx < subCols.length; sIdx++) {
+      const prevSub = subCols[sIdx - 1];
+      const col = subCols[sIdx];
+      let subGap = BASE_HORIZONTAL_BADGE_CLEARANCE + 40;
+      for (const a of prevSub) {
+        for (const b of col) {
+          const req = calculateRequiredHorizontalGap(a, b, cables);
+          if (req > subGap) subGap = req;
+        }
+      }
+      const outsetMin = subColRightOutsets[sIdx - 1] + subColLeftOutsets[sIdx] + BASE_HORIZONTAL_BADGE_CLEARANCE;
+      subGaps.push(ceilToCadGrid(Math.max(subGap, outsetMin)));
+    }
+    const estHeight =
+      maxSubColH + (bucket.displayName ? LOCATION_ZONE_PAD_TOP + LOCATION_ZONE_PAD_BOTTOM : 0);
+
+    let anchorSubIdx = 0;
+    let bestSubDeg = -1;
+    for (let i = 0; i < subCols.length; i++) {
+      const deg = subCols[i].reduce((s, d) => s + (degById.get(d.id) || 0), 0);
+      if (deg > bestSubDeg) {
+        bestSubDeg = deg;
+        anchorSubIdx = i;
+      }
+    }
+
+    return {
+      bucket,
+      subCols,
+      subColMaxW,
+      subColLeftOutsets,
+      subColRightOutsets,
+      subGaps,
+      leftOverhang,
+      rightOverhang,
+      estHeight,
+      anchorSubIdx,
+    };
+  });
+
+  // Compute preferred inter-bucket gaps (device-to-device clearance)
+  const interBucketGaps: number[] = [];
+  const interBucketMinGaps: number[] = [];
+  for (let bIdx = 1; bIdx < preparedBuckets.length; bIdx++) {
+    const prev = preparedBuckets[bIdx - 1];
+    const next = preparedBuckets[bIdx];
+    let maxCorridorGap = BASE_HORIZONTAL_BADGE_CLEARANCE + 40;
+    for (const prevDev of prev.bucket.items) {
+      for (const nextDev of next.bucket.items) {
+        const req = calculateRequiredHorizontalGap(prevDev, nextDev, cables);
+        if (req > maxCorridorGap) maxCorridorGap = req;
+      }
+    }
+    const minZoneGap =
+      (prev.bucket.displayName ? prev.rightOverhang : 0) +
+      (next.bucket.displayName ? next.leftOverhang : 0) +
+      MIN_ZONE_INTER_GAP;
+    const minGap = ceilToCadGrid(Math.max(BASE_HORIZONTAL_BADGE_CLEARANCE, minZoneGap));
+    const preferredGap = ceilToCadGrid(
+      Math.max(maxCorridorGap, BASE_HORIZONTAL_BADGE_CLEARANCE + ZONE_INTER_GAP, minGap)
+    );
+    interBucketGaps.push(preferredGap);
+    interBucketMinGaps.push(minGap);
+  }
+
+  // Compress excess slack proportionally when total width exceeds the perimeter raceway safe span
+  const getTotalSpan = () => {
+    let total = 0;
+    for (let bIdx = 0; bIdx < preparedBuckets.length; bIdx++) {
+      const pb = preparedBuckets[bIdx];
+      if (bIdx > 0) total += interBucketGaps[bIdx - 1];
+      for (let sIdx = 0; sIdx < pb.subColMaxW.length; sIdx++) {
+        if (sIdx > 0) total += pb.subGaps[sIdx - 1];
+        total += pb.subColMaxW[sIdx];
+      }
+    }
+    return total;
+  };
+
+  const firstLeftOverhang = preparedBuckets[0]?.bucket.displayName
+    ? preparedBuckets[0].leftOverhang
+    : 0;
+  const lastRightOverhang = preparedBuckets[preparedBuckets.length - 1]?.bucket.displayName
+    ? preparedBuckets[preparedBuckets.length - 1].rightOverhang
+    : 0;
+  const maxZoneRightPreferred = sheetBounds.maxX - PERIMETER_RACEWAY_GUTTER;
+  const maxAllowedDeviceSpan = Math.max(
+    0,
+    maxZoneRightPreferred - lastRightOverhang - START_X
+  );
+
+  const compressGaps = (
+    gaps: number[],
+    minGaps: number[],
+    excess: number
+  ): number => {
+    if (excess <= 0 || gaps.length === 0) return excess;
+    const totalSlack = gaps.reduce((s, g, i) => s + Math.max(0, g - minGaps[i]), 0);
+    if (totalSlack <= 0) return excess;
+    const ratio = Math.min(1, excess / totalSlack);
+    let reduced = 0;
+    for (let i = 0; i < gaps.length; i++) {
+      const slack = Math.max(0, gaps[i] - minGaps[i]);
+      if (slack <= 0) continue;
+      const trim = Math.min(slack, Math.ceil((slack * ratio) / GRID_SIZE) * GRID_SIZE);
+      gaps[i] -= trim;
+      reduced += trim;
+    }
+    return Math.max(0, excess - reduced);
+  };
+
+  let cursorX = START_X;
+  let overflow = Math.max(0, getTotalSpan() - maxAllowedDeviceSpan);
+  if (overflow > 0) {
+    // 1. Trim slack in inter-zone corridors first
+    overflow = compressGaps(interBucketGaps, interBucketMinGaps, overflow);
+  }
+  if (overflow > 0 && sheetSpanW >= 3600) {
+    // 2. On wide sheets, gently flex horizontal outer gutters from 120px down to 80px
+    //    before squeezing intra-zone cable corridors (preserving full badge/lane separation).
+    const minOuterGutter = 80;
+    const flexPerSide = Math.max(0, PERIMETER_RACEWAY_GUTTER - minOuterGutter);
+    const flexLeft = Math.min(flexPerSide, Math.ceil(Math.min(overflow, flexPerSide) / GRID_SIZE) * GRID_SIZE);
+    if (flexLeft > 0) {
+      cursorX = snapToCadGrid(cursorX - flexLeft);
+      overflow = Math.max(0, overflow - flexLeft);
+    }
+    const flexRight = Math.min(flexPerSide, overflow);
+    if (flexRight > 0) {
+      overflow = Math.max(0, overflow - flexRight);
+    }
+  }
+  if (overflow > 0) {
+    // 3. Trim slack in intra-zone sub-column gaps, NEVER below real port-to-port 200px + Euroblock outsets
+    const flatSubGaps: number[] = [];
+    const flatSubMins: number[] = [];
+    const flatSubRefs: Array<{ pb: PreparedBucket; sIdx: number }> = [];
+    for (const pb of preparedBuckets) {
+      for (let sIdx = 0; sIdx < pb.subGaps.length; sIdx++) {
+        const leftIds = new Set(pb.subCols[sIdx].map((d) => d.id));
+        const rightIds = new Set(pb.subCols[sIdx + 1].map((d) => d.id));
+        const cats = new Set<string>();
+        for (const c of cables) {
+          if (
+            (leftIds.has(c.fromDeviceId) && rightIds.has(c.toDeviceId)) ||
+            (rightIds.has(c.fromDeviceId) && leftIds.has(c.toDeviceId))
+          ) {
+            cats.add(c.signalCategory);
+          }
+        }
+        const laneExtra = Math.max(0, cats.size - 1) * 20;
+        flatSubGaps.push(pb.subGaps[sIdx]);
+        flatSubMins.push(
+          ceilToCadGrid(
+            pb.subColRightOutsets[sIdx] +
+              pb.subColLeftOutsets[sIdx + 1] +
+              BASE_HORIZONTAL_BADGE_CLEARANCE +
+              laneExtra
+          )
+        );
+        flatSubRefs.push({ pb, sIdx });
+      }
+    }
+    overflow = compressGaps(flatSubGaps, flatSubMins, overflow);
+    flatSubRefs.forEach(({ pb, sIdx }, i) => {
+      pb.subGaps[sIdx] = flatSubGaps[i];
+    });
+  }
+
+  // Build horizontal zone columns. When a single horizontal row still overflows the sheet width
+  // (e.g., ARCH D landscape with 5 location zones), stack adjacent unconnected zones vertically
+  // inside a shared right-side column so internal Euroblock cable corridors stay roomy and non-overlapping.
+  const ZONE_VERTICAL_GAP = 80;
+  const maxZoneColHeight = Math.max(
+    400,
+    sheetBounds.maxY - sheetBounds.minY - Math.min(PERIMETER_RACEWAY_GUTTER, 80) * 2
+  );
+  const zoneColumns: PreparedBucket[][] = preparedBuckets.map((pb) => [pb]);
+
+  const bucketsDirectlyConnected = (a: PreparedBucket, b: PreparedBucket): boolean => {
+    const aIds = new Set(a.bucket.items.map((d) => d.id));
+    const bIds = new Set(b.bucket.items.map((d) => d.id));
+    return cables.some(
+      (c) =>
+        (aIds.has(c.fromDeviceId) && bIds.has(c.toDeviceId)) ||
+        (bIds.has(c.fromDeviceId) && aIds.has(c.toDeviceId))
+    );
+  };
+
+  const getBucketDeviceSpanW = (pb: PreparedBucket): number => {
+    let w = 0;
+    for (let sIdx = 0; sIdx < pb.subColMaxW.length; sIdx++) {
+      if (sIdx > 0) w += pb.subGaps[sIdx - 1];
+      w += pb.subColMaxW[sIdx];
+    }
+    return w;
+  };
+
+  const getZoneColsTotalWidth = (cols: PreparedBucket[][]): number => {
+    let total = 0;
+    for (let cIdx = 0; cIdx < cols.length; cIdx++) {
+      const col = cols[cIdx];
+      const maxSpan = Math.max(...col.map((pb) => getBucketDeviceSpanW(pb)));
+      if (cIdx > 0) {
+        const prevCol = cols[cIdx - 1];
+        const prevRO = Math.max(...prevCol.map((pb) => (pb.bucket.displayName ? pb.rightOverhang : 0)));
+        const nextLO = Math.max(...col.map((pb) => (pb.bucket.displayName ? pb.leftOverhang : 0)));
+        total += ceilToCadGrid(Math.max(BASE_HORIZONTAL_BADGE_CLEARANCE, prevRO + nextLO + MIN_ZONE_INTER_GAP));
+      }
+      total += maxSpan;
+    }
+    return total;
+  };
+
+  if (overflow > 0 && zoneColumns.length >= 3) {
+    // Merge adjacent unconnected single-column buckets from right to left until columns fit comfortably
+    const safeSpanLimit = Math.max(
+      0,
+      sheetBounds.maxX -
+        Math.min(PERIMETER_RACEWAY_GUTTER, 80) -
+        (sheetBounds.minX + Math.min(PERIMETER_RACEWAY_GUTTER, 80) + firstLeftOverhang) -
+        lastRightOverhang
+    );
+    let merged = true;
+    while (merged && zoneColumns.length >= 2 && getZoneColsTotalWidth(zoneColumns) > safeSpanLimit) {
+      merged = false;
+      for (let i = zoneColumns.length - 1; i >= 1; i--) {
+        const rightCol = zoneColumns[i];
+        const leftCol = zoneColumns[i - 1];
+        // Prefer merging compact single-sub-column zones without direct inter-zone wires between them
+        if (leftCol.some((p) => p.subCols.length > 1) || rightCol.some((p) => p.subCols.length > 1)) {
+          continue;
+        }
+        const hasDirectLink = leftCol.some((a) => rightCol.some((b) => bucketsDirectlyConnected(a, b)));
+        if (hasDirectLink) continue;
+        const combinedH =
+          leftCol.reduce((s, p) => s + p.estHeight, 0) +
+          rightCol.reduce((s, p) => s + p.estHeight, 0) +
+          (leftCol.length + rightCol.length - 1) * ZONE_VERTICAL_GAP;
+        if (combinedH <= maxZoneColHeight) {
+          zoneColumns.splice(i - 1, 2, [...leftCol, ...rightCol]);
+          merged = true;
+          break;
+        }
+      }
+    }
+    // If we reduced columns, recompute horizontal overflow and keep comfortable outer gutters
+    if (zoneColumns.length < preparedBuckets.length) {
+      const outerGutter = Math.min(PERIMETER_RACEWAY_GUTTER, 80);
+      const colTotalW = getZoneColsTotalWidth(zoneColumns);
+      const lastCol = zoneColumns[zoneColumns.length - 1];
+      const lastColRO = Math.max(...lastCol.map((pb) => (pb.bucket.displayName ? pb.rightOverhang : 0)));
+      const firstCol = zoneColumns[0];
+      const firstColLO = Math.max(...firstCol.map((pb) => (pb.bucket.displayName ? pb.leftOverhang : 0)));
+      const idealStart = sheetBounds.minX + outerGutter + firstColLO;
+      const avail = sheetBounds.maxX - outerGutter - lastColRO - idealStart;
+      cursorX = snapToCadGrid(idealStart);
+      overflow = Math.max(0, colTotalW - avail);
+    }
+  }
+
+  // If still overflowing slightly, shift cursorX leftward within the left perimeter gutter (keep >= 40px from safe edge)
+  if (overflow > 0) {
+    const minStartX = sheetBounds.minX + firstLeftOverhang + 40;
+    const shift = Math.min(Math.max(0, cursorX - minStartX), ceilToCadGrid(overflow));
+    cursorX = snapToCadGrid(cursorX - shift);
+  }
+
+  // Pass 2: Place all zone columns, buckets, and sub-columns with connected-port vertical alignment
+  // Cross-zone labels live inside their own zones (padded via computeZoneSideLabelPads), so
+  // MIN_ZONE_INTER_GAP (80px) already provides 3 clean open trunk lanes without extra horizontal bloat.
+  const stackedExtraGap = 0;
+  for (let cIdx = 0; cIdx < zoneColumns.length; cIdx++) {
+    const colBuckets = zoneColumns[cIdx];
+    if (cIdx > 0) {
+      const prevCol = zoneColumns[cIdx - 1];
+      let gap: number;
+      if (zoneColumns.length === preparedBuckets.length) {
+        gap = interBucketGaps[cIdx - 1];
+      } else {
+        const prevRO = Math.max(...prevCol.map((pb) => (pb.bucket.displayName ? pb.rightOverhang : 0)));
+        const nextLO = Math.max(...colBuckets.map((pb) => (pb.bucket.displayName ? pb.leftOverhang : 0)));
+        gap = ceilToCadGrid(
+          Math.max(
+            BASE_HORIZONTAL_BADGE_CLEARANCE,
+            prevRO + nextLO + MIN_ZONE_INTER_GAP + stackedExtraGap
+          )
+        );
+      }
+      cursorX = ceilToCadGrid(cursorX + gap);
+    }
+
+    // Order stacked zones inside a shared column by their connected port Y in already-placed columns
+    // so horizontal wires fan out smoothly without crossing each other.
+    const orderedColBuckets =
+      colBuckets.length > 1
+        ? [...colBuckets].sort((a, b) => {
+            const avgConnectedY = (pb: PreparedBucket): number => {
+              const ids = new Set(pb.bucket.items.map((d) => d.id));
+              const ys: number[] = [];
+              for (const c of cables) {
+                const toHere = ids.has(c.toDeviceId);
+                const fromHere = ids.has(c.fromDeviceId);
+                if (toHere === fromHere) continue;
+                const otherDev = updatedDeviceMap.get(toHere ? c.fromDeviceId : c.toDeviceId);
+                if (!otherDev) continue;
+                const otherPort = toHere ? c.fromPortId : c.toPortId;
+                ys.push(otherDev.y + getDevicePortLocalY(otherDev, otherPort, wiredMap.get(otherDev.id), euroblockMode));
+              }
+              return ys.length > 0 ? ys.reduce((s, y) => s + y, 0) / ys.length : 1e9;
+            };
+            return avgConnectedY(a) - avgConnectedY(b);
+          })
+        : colBuckets;
+
+    let colStackY = START_Y;
+    let colMaxRight = cursorX;
+
+    for (let stackIdx = 0; stackIdx < orderedColBuckets.length; stackIdx++) {
+      const { bucket, subCols, subColMaxW, subGaps, anchorSubIdx } = orderedColBuckets[stackIdx];
+
+      const subColXs: number[] = [];
+      let subColX = cursorX;
+      let bucketMaxRight = cursorX;
+      for (let sIdx = 0; sIdx < subCols.length; sIdx++) {
+        if (sIdx > 0) {
+          subColX = ceilToCadGrid(bucketMaxRight + subGaps[sIdx - 1]);
+        }
+        subColXs.push(subColX);
+        bucketMaxRight = Math.max(bucketMaxRight, subColX + subColMaxW[sIdx]);
+      }
+
+      const placedBucketDevices: PlacedDevice[] = [];
+      const maxBucketBottomY = sheetBounds.maxY - PERIMETER_RACEWAY_GUTTER - LOCATION_ZONE_PAD_BOTTOM;
+      const minTopY = stackIdx === 0 ? START_Y : colStackY + (bucket.displayName ? LOCATION_ZONE_PAD_TOP : 0);
+      const placeSubCol = (sIdx: number, col: PlacedDevice[], refMap: Map<string, PlacedDevice>) => {
+        const orderedCol = orderColumnByConnectedPorts(col, cables, refMap, wiredMap, euroblockMode);
+        const colIds = new Set(col.map((d) => d.id));
+        const colX = subColXs[sIdx];
+        const passThroughYs: number[] = [];
+        for (const c of cables) {
+          if (colIds.has(c.fromDeviceId) || colIds.has(c.toDeviceId)) continue;
+          const fromPlaced = refMap.get(c.fromDeviceId);
+          if (!fromPlaced || fromPlaced.x >= colX) continue;
+          const toPlaced = refMap.get(c.toDeviceId);
+          if (toPlaced && toPlaced.x <= colX) continue;
+          passThroughYs.push(
+            fromPlaced.y + getDevicePortLocalY(fromPlaced, c.fromPortId, wiredMap.get(fromPlaced.id), euroblockMode)
+          );
+        }
+        const startY =
+          stackIdx > 0
+            ? snapToCadGrid(minTopY)
+            : computeAlignedColumnStartY(
+                orderedCol,
+                cables,
+                refMap,
+                wiredMap,
+                euroblockMode,
+                START_Y,
+                maxBucketBottomY,
+                START_Y,
+                passThroughYs
+              );
+        let curY = startY;
+        for (const dev of orderedCol) {
+          const layout = getDeviceLayout(dev, {
+            wiredPortIds: wiredMap.get(dev.id),
+            euroblockMode,
+          });
+          const clampedX = Math.max(
+            sheetBounds.minX + layout.maxLeftOutset,
+            Math.min(
+              sheetBounds.maxX - layout.deviceWidth - layout.maxRightOutset - LOCATION_ZONE_PAD_X,
+              subColXs[sIdx]
+            )
+          );
+          const clampedY = Math.max(
+            sheetBounds.minY,
+            Math.min(sheetBounds.maxY - layout.totalHeight - LOCATION_ZONE_PAD_BOTTOM, curY)
+          );
+          const placed: PlacedDevice = {
+            ...dev,
+            x: snapToCadGrid(clampedX),
+            y: snapToCadGrid(clampedY),
+          };
+          placedBucketDevices.push(placed);
+          updatedDeviceMap.set(placed.id, placed);
+          curY = placed.y + layout.totalHeight + MIN_VERTICAL_DEVICE_GAP;
+        }
+      };
+
+      // Place anchor sub-column first (aligned to previously placed buckets if any),
+      // then sweep outward so intra-zone inputs & outputs line up with the anchor's actual ports.
+      placeSubCol(anchorSubIdx, subCols[anchorSubIdx], updatedDeviceMap);
+      for (let sIdx = anchorSubIdx + 1; sIdx < subCols.length; sIdx++) {
+        placeSubCol(sIdx, subCols[sIdx], updatedDeviceMap);
+      }
+      for (let sIdx = anchorSubIdx - 1; sIdx >= 0; sIdx--) {
+        placeSubCol(sIdx, subCols[sIdx], updatedDeviceMap);
+      }
+
+      bucketMaxRight = Math.max(
+        bucketMaxRight,
+        ...placedBucketDevices.map((d) => {
+          const lay = getDeviceLayout(d, { wiredPortIds: wiredMap.get(d.id), euroblockMode });
+          return d.x + lay.deviceWidth;
+        })
+      );
+      if (bucketMaxRight > colMaxRight) colMaxRight = bucketMaxRight;
+
+      let placedZoneBottom = colStackY;
+      // Wrap named location buckets in a tightly fitted AVIXA LocationGroup
+      if (bucket.displayName) {
+        handledZoneKeys.add(bucket.key);
+        const bounds = computeBoundingRectForDevices(
+          placedBucketDevices,
+          wiredMap,
+          euroblockMode,
+          sheetBounds,
+          undefined,
+          cables
+        );
+        if (bounds) {
+          placedZoneBottom = bounds.y + bounds.height;
+          const existing = existingByKey.get(bucket.key);
+          if (existing) {
+            newZones.push({
+              ...existing,
+              ...bounds,
+            });
+          } else {
+            newZones.push(
+              createLocationGroup({
+                name: bucket.displayName,
+                ...bounds,
+                bounds: sheetBounds,
+              })
+            );
+          }
+        }
+      } else if (placedBucketDevices.length > 0) {
+        placedZoneBottom = Math.max(
+          ...placedBucketDevices.map((d) => {
+            const lay = getDeviceLayout(d, { wiredPortIds: wiredMap.get(d.id), euroblockMode });
+            return d.y + lay.totalHeight;
+          })
+        );
+      }
+      colStackY = ceilToCadGrid(placedZoneBottom + ZONE_VERTICAL_GAP);
+    }
+
+    cursorX = colMaxRight;
   }
 
   // Preserve any custom empty zones the user manually drew
@@ -713,12 +1423,21 @@ export function translateZoneWithMembers(params: {
   cables: CableConnection[];
   moveMembers: boolean;
   euroblockMode?: EuroblockDisplayMode;
+  bounds?: WorkspaceBounds;
 }): {
   zones: LocationGroup[];
   devices: PlacedDevice[];
   cables: CableConnection[];
 } {
-  const { zoneId, zones, devices, cables, moveMembers, euroblockMode = 'wired' } = params;
+  const {
+    zoneId,
+    zones,
+    devices,
+    cables,
+    moveMembers,
+    euroblockMode = 'wired',
+    bounds: sheetBounds = WORKSPACE_SAFE_BOUNDS,
+  } = params;
   const target = zones.find((z) => z.id === zoneId);
   if (!target || target.locked) {
     return { zones, devices, cables };
@@ -730,9 +1449,15 @@ export function translateZoneWithMembers(params: {
     return { zones, devices, cables };
   }
 
-  // Clamp delta so zone never crosses negative canvas origin
-  const clampedDx = Math.max(20 - target.x, snappedDx);
-  const clampedDy = Math.max(20 - target.y, snappedDy);
+  // Clamp delta so zone and its members stay strictly inside the active sheet PDF printable margin
+  const clampedDx = Math.max(
+    sheetBounds.minX - target.x,
+    Math.min(sheetBounds.maxX - (target.x + target.width), snappedDx)
+  );
+  const clampedDy = Math.max(
+    sheetBounds.minY - target.y,
+    Math.min(sheetBounds.maxY - (target.y + target.height), snappedDy)
+  );
 
   const nextZones = zones.map((z) =>
     z.id === zoneId ? { ...z, x: z.x + clampedDx, y: z.y + clampedDy } : z
@@ -754,8 +1479,8 @@ export function translateZoneWithMembers(params: {
     memberIds.has(d.id)
       ? {
           ...d,
-          x: Math.max(60, snapToCadGrid(d.x + clampedDx)),
-          y: Math.max(20, snapToCadGrid(d.y + clampedDy)),
+          x: Math.max(sheetBounds.minX, snapToCadGrid(d.x + clampedDx)),
+          y: Math.max(sheetBounds.minY, snapToCadGrid(d.y + clampedDy)),
         }
       : d
   );

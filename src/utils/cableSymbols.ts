@@ -5,7 +5,13 @@ import {
   CanvasSymbol,
   TextBoxBorderStyle,
 } from '../types/cad';
-import { Point } from './routing';
+import {
+  CableBadgePlacement,
+  ObstacleBox,
+  Point,
+  RoutedSegment,
+  ZoneObstacleBox,
+} from './routing';
 
 export interface SymbolPreset {
   id: string;
@@ -564,6 +570,264 @@ export function resolveSymbolWorldPosition(
     orientation: 'horizontal',
     resolvedColor: defaultColor,
   };
+}
+
+/**
+ * Estimates the rendered body width & height (in canvas px) of a CanvasSymbol
+ * for collision avoidance and PDF bounds parity.
+ */
+export function getSymbolEstimatedSize(symbol: CanvasSymbol): { width: number; height: number } {
+  const primary = symbol.text || 'SYM';
+  const sub = symbol.subtext?.trim() || '';
+
+  if (
+    symbol.variant === 'textbox-callout' ||
+    symbol.variant === 'textbox-inline' ||
+    symbol.variant === 'textbox-note'
+  ) {
+    return {
+      width: symbol.width || Math.max(primary.length * 6.2 + 20, 108),
+      height: sub ? 36 : 24,
+    };
+  }
+  if (symbol.variant === 'avixa-conduit-callout') {
+    return {
+      width: Math.max(primary.length * 6 + 24, sub.length * 5 + 24, 96),
+      height: 32,
+    };
+  }
+  if (
+    symbol.variant === 'page-ref-out' ||
+    symbol.variant === 'page-ref-in' ||
+    symbol.variant === 'page-ref-detail'
+  ) {
+    return {
+      width: Math.max(primary.length * 6.5 + 36, sub.length * 5 + 28, 94),
+      height: sub ? 32 : 26,
+    };
+  }
+  return {
+    width: Math.max(primary.length * 6 + 24, 88),
+    height: 28,
+  };
+}
+
+interface SymRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function symRectsOverlap(a: SymRect, b: SymRect): boolean {
+  return a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+}
+
+/**
+ * Resolves collision-free render/export geometries for all symbols on a sheet.
+ * Symbols with zero overlaps stay untouched at their exact base coordinates.
+ * Colliding attached symbols automatically slide along their cable (inline variants)
+ * or nudge away from obstacles while keeping their leader anchor pinned to the wire.
+ */
+export function resolveSheetSymbolGeometries(
+  symbols: CanvasSymbol[],
+  cables: CableConnection[],
+  cablePolylines: Map<string, Point[]>,
+  options: {
+    badges?: CableBadgePlacement[];
+    routedSegments?: RoutedSegment[];
+    obstacles?: ObstacleBox[];
+    zones?: ZoneObstacleBox[];
+  } = {}
+): Map<string, ResolvedSymbolGeometry> {
+  const { badges = [], routedSegments = [], obstacles = [], zones = [] } = options;
+  const result = new Map<string, ResolvedSymbolGeometry>();
+  const placedSymRects: SymRect[] = [];
+
+  const getSymRect = (pos: Point, size: { width: number; height: number }): SymRect => ({
+    x1: pos.x - size.width / 2,
+    y1: pos.y - size.height / 2,
+    x2: pos.x + size.width / 2,
+    y2: pos.y + size.height / 2,
+  });
+
+  const scorePos = (
+    sym: CanvasSymbol,
+    pos: Point,
+    size: { width: number; height: number },
+    basePos: Point
+  ): number => {
+    const rect = getSymRect(pos, size);
+    let score = 0;
+
+    // 1. Avoid overlapping device bodies
+    for (const obs of obstacles) {
+      if (
+        symRectsOverlap(rect, {
+          x1: obs.x,
+          y1: obs.y,
+          x2: obs.x + obs.width,
+          y2: obs.y + obs.height,
+        })
+      ) {
+        score += 10000;
+      }
+    }
+
+    // 2. Avoid overlapping already-placed symbols
+    for (const pr of placedSymRects) {
+      if (symRectsOverlap(rect, pr)) {
+        score += 9000;
+      }
+    }
+
+    // 3. Avoid overlapping cable ID badges
+    for (const b of badges) {
+      const extraRight =
+        b.wirelessArrow === 'destination' ? 20 : b.wirelessArrow === 'source' ? 2 : 0;
+      if (
+        symRectsOverlap(rect, {
+          x1: b.x,
+          y1: b.y - b.height / 2,
+          x2: b.x + b.width + extraRight,
+          y2: b.y + b.height / 2,
+        })
+      ) {
+        score += 8000;
+      }
+    }
+
+    // 4. Avoid overlapping foreign cable segments (never penalize the symbol's own cable)
+    for (const seg of routedSegments) {
+      if (seg.cableId === sym.attachedCableId) continue;
+      if (seg.type === 'vertical') {
+        if (
+          seg.coord > rect.x1 - 3 &&
+          seg.coord < rect.x2 + 3 &&
+          seg.spanMax > rect.y1 - 2 &&
+          seg.spanMin < rect.y2 + 2
+        ) {
+          score += 2500;
+        }
+      } else {
+        if (
+          seg.coord > rect.y1 - 3 &&
+          seg.coord < rect.y2 + 3 &&
+          seg.spanMax > rect.x1 - 2 &&
+          seg.spanMin < rect.x2 + 2
+        ) {
+          score += 2500;
+        }
+      }
+    }
+
+    // 5. Avoid straddling location zone borders or top header tab bands
+    for (const z of zones) {
+      const left = z.x;
+      const right = z.x + z.width;
+      const top = z.y;
+      const bottom = z.y + z.height;
+      const inY = rect.y2 > top - 2 && rect.y1 < bottom + 2;
+      const inX = rect.x2 > left - 2 && rect.x1 < right + 2;
+      if (inY && ((rect.x1 < left + 4 && rect.x2 > left - 4) || (rect.x1 < right + 4 && rect.x2 > right - 4))) {
+        score += 1200;
+      }
+      if (inX && ((rect.y1 < top + 4 && rect.y2 > top - 34) || (rect.y1 < bottom + 4 && rect.y2 > bottom - 4))) {
+        score += 1200;
+      }
+    }
+
+    return score + Math.hypot(pos.x - basePos.x, pos.y - basePos.y) * 0.25;
+  };
+
+  for (const sym of symbols) {
+    const baseGeom = resolveSymbolWorldPosition(sym, cables, cablePolylines);
+    const size = getSymbolEstimatedSize(sym);
+    const baseScore = scorePos(sym, baseGeom.position, size, baseGeom.position);
+
+    // Leave completely clean symbols untouched
+    if (baseScore === 0 || !baseGeom.isAttached || !sym.attachedCableId) {
+      result.set(sym.id, baseGeom);
+      placedSymRects.push(getSymRect(baseGeom.position, size));
+      continue;
+    }
+
+    let bestGeom = baseGeom;
+    let bestScore = baseScore;
+    const pts = cablePolylines.get(sym.attachedCableId);
+    const hasOffset = Math.hypot(sym.offsetX ?? 0, sym.offsetY ?? 0) > 4;
+
+    if (!hasOffset && pts && pts.length >= 2) {
+      // Inline symbol: try sliding smoothly along its attached cable first
+      const baseT = sym.cablePositionT ?? 0.5;
+      const deltas = [-0.04, 0.04, -0.08, 0.08, -0.12, 0.12, -0.16, 0.16, -0.22, 0.22, -0.28, 0.28, -0.34, 0.34];
+      for (const dt of deltas) {
+        const nextT = Math.max(0.1, Math.min(0.9, baseT + dt));
+        const ev = evaluatePointAlongPolyline(pts, nextT);
+        const candScore = scorePos(sym, ev.point, size, baseGeom.position);
+        if (candScore < bestScore) {
+          bestScore = candScore;
+          bestGeom = {
+            ...baseGeom,
+            anchor: ev.point,
+            position: ev.point,
+            orientation: ev.orientation,
+          };
+        }
+      }
+      // Fallback for short inline cables: try offsetting perpendicular to the segment
+      if (bestScore >= 1200) {
+        const offsets: Point[] =
+          baseGeom.orientation === 'horizontal'
+            ? [{ x: 0, y: -38 }, { x: 0, y: 38 }, { x: 0, y: -58 }, { x: 0, y: 58 }]
+            : [{ x: 64, y: 0 }, { x: -64, y: 0 }, { x: 88, y: 0 }, { x: -88, y: 0 }];
+        for (const off of offsets) {
+          const candPos = { x: baseGeom.anchor.x + off.x, y: baseGeom.anchor.y + off.y };
+          const candScore = scorePos(sym, candPos, size, baseGeom.position);
+          if (candScore < bestScore) {
+            bestScore = candScore;
+            bestGeom = { ...baseGeom, position: candPos };
+          }
+        }
+      }
+    } else {
+      // Leader/callout symbol: keep anchor pinned on cable, try flipped side & nearby shifts
+      const ox = sym.offsetX ?? 0;
+      const oy = sym.offsetY ?? 0;
+      const candidates: Point[] = [
+        { x: baseGeom.anchor.x - ox, y: baseGeom.anchor.y - oy },
+      ];
+      for (const dist of [24, 44, 64, 84, 104]) {
+        candidates.push(
+          { x: baseGeom.position.x + dist, y: baseGeom.position.y },
+          { x: baseGeom.position.x - dist, y: baseGeom.position.y },
+          { x: baseGeom.position.x, y: baseGeom.position.y - dist },
+          { x: baseGeom.position.x, y: baseGeom.position.y + dist }
+        );
+      }
+      // Also test clean right/left side callouts for vertical cables
+      if (baseGeom.orientation === 'vertical') {
+        candidates.push(
+          { x: baseGeom.anchor.x + 68, y: baseGeom.anchor.y },
+          { x: baseGeom.anchor.x - 68, y: baseGeom.anchor.y },
+          { x: baseGeom.anchor.x + 74, y: baseGeom.anchor.y - 24 },
+          { x: baseGeom.anchor.x - 74, y: baseGeom.anchor.y - 24 }
+        );
+      }
+      for (const candPos of candidates) {
+        const candScore = scorePos(sym, candPos, size, baseGeom.position);
+        if (candScore < bestScore) {
+          bestScore = candScore;
+          bestGeom = { ...baseGeom, position: candPos };
+        }
+      }
+    }
+
+    result.set(sym.id, bestGeom);
+    placedSymRects.push(getSymRect(bestGeom.position, size));
+  }
+
+  return result;
 }
 
 /**

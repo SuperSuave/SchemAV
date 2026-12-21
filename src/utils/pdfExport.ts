@@ -10,6 +10,7 @@ import {
 } from '../types/cad';
 import { LOCATION_ZONE_DEFAULT_COLOR } from './locationGroups';
 import {
+  resolveSheetSymbolGeometries,
   resolveSymbolWorldPosition,
   supportsLeaderLine,
 } from './cableSymbols';
@@ -17,10 +18,10 @@ import {
   buildOrthogonalHopPrimitives,
   CableBadgePlacement,
   computeCrossSheetBadgeLayout,
-  computeIntraSheetCableBadges,
   computeSheetCableRoutes,
   ObstacleBox,
   Point,
+  resolveSheetBadgePlacements,
   sampleCurvedPathPoints,
 } from './routing';
 import { validateAllCables } from './validation';
@@ -43,7 +44,9 @@ import {
   PdfCustomUnit,
   PdfPageOrientation,
   PdfPageSizeId,
+  computePdfPaginationSummary,
   computePdfSheetMetrics,
+  computeWorkspaceSheetGeometry,
   resolvePdfPageDimensions,
 } from './pdfPageSizes';
 
@@ -67,6 +70,7 @@ export interface PdfExportOptions {
   customHeight?: number;
   customUnit?: PdfCustomUnit;
   euroblockMode?: EuroblockDisplayMode;
+  fitMode?: 'auto' | 'full-sheet' | 'fit-content';
 }
 
 function parseHexColor(color?: string): [number, number, number] {
@@ -183,6 +187,13 @@ export function createProjectPdfDocument(
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const metrics = computePdfSheetMetrics(pageWidth, pageHeight);
+  const sheetGeometry = computeWorkspaceSheetGeometry({
+    pageSize: options.pageSize as PdfPageSizeId,
+    orientation: options.orientation,
+    customWidth: options.customWidth,
+    customHeight: options.customHeight,
+    customUnit: options.customUnit,
+  });
   const { margin, innerOffset, uiScale, titleBlockScale } = metrics;
 
   const targetSheets = sheets.filter((s) => options.sheetIds.includes(s.id));
@@ -234,22 +245,11 @@ export function createProjectPdfDocument(
   });
   const bomEntries = Object.values(bomCounts);
 
-  // Calculate accurate pagination counts scaled to the active sheet geometry
+  // Calculate accurate pagination counts scaled to the active sheet geometry (shared with PdfExportModal)
   const tableStartY = metrics.tableY;
   const tableHeaderH = metrics.tableHeaderH;
   const tableRowH = metrics.tableRowH;
   const tableBottomLimit = metrics.tableBottomLimit;
-  const rowsPerTablePage = Math.max(
-    1,
-    Math.floor((tableBottomLimit - (tableStartY + tableHeaderH)) / tableRowH)
-  );
-
-  const cableSchedulePageCount = options.includeCableSchedule
-    ? Math.max(1, Math.ceil(uniqueCables.length / rowsPerTablePage))
-    : 0;
-  const bomPageCount = options.includeBom
-    ? Math.max(1, Math.ceil(bomEntries.length / rowsPerTablePage))
-    : 0;
 
   const terminationUsages = options.includeTerminationDetails
     ? collectProjectTerminationUsage(sheets, options.sheetIds)
@@ -259,11 +259,17 @@ export function createProjectPdfDocument(
     resolvedPage.orientation === 'landscape'
   );
 
-  const totalSheetsToPrint =
-    targetSheets.length +
-    cableSchedulePageCount +
-    bomPageCount +
-    terminationDetailPageCount;
+  const pagination = computePdfPaginationSummary({
+    metrics,
+    sheetCount: targetSheets.length,
+    uniqueCableCount: uniqueCables.length,
+    bomEntryCount: bomEntries.length,
+    includeCableSchedule: options.includeCableSchedule,
+    includeBom: options.includeBom,
+    terminationDetailPageCount,
+  });
+  const { rowsPerTablePage, cableSchedulePageCount, bomPageCount } = pagination;
+  const totalSheetsToPrint = pagination.totalNumberedPages;
   let currentPageNum = 1;
   let hasWrittenFirstPage = false;
 
@@ -685,12 +691,40 @@ export function createProjectPdfDocument(
       };
     });
 
+    const sheetZones = sheet.locationGroups || [];
+    const routingZones = sheetZones.map((z) => {
+      const memberDeviceIds: string[] = [];
+      for (const d of sheet.devices) {
+        const lay = getDeviceLayout(d, {
+          wiredPortIds: sheetWiredMap.get(d.id),
+          euroblockMode,
+        });
+        const dx = Math.round(d.x / 20) * 20;
+        const dy = Math.round(d.y / 20) * 20;
+        const cx = dx + lay.deviceWidth / 2;
+        const cy = dy + lay.totalHeight / 2;
+        if (cx >= z.x && cx <= z.x + z.width && cy >= z.y && cy <= z.y + z.height) {
+          memberDeviceIds.push(d.id);
+        }
+      }
+      return {
+        id: z.id,
+        x: z.x,
+        y: z.y,
+        width: z.width,
+        height: z.height,
+        memberDeviceIds,
+      };
+    });
+
     // Precompute exact 2-pass workspace cable routes & vertical segments BEFORE computing sheet bounds
-    const { cableRouteMap, allVerticalSegments } = computeSheetCableRoutes(
+    const { cableRouteMap, allVerticalSegments, allRoutedSegments } = computeSheetCableRoutes(
       sheet.cables,
       obstacles,
       getSheetPortCoordinates,
-      getSheetPortSide
+      getSheetPortSide,
+      routingZones,
+      sheetGeometry.safeBounds
     );
 
     // Precompute sampled polylines for curved cables & symbol projection
@@ -716,6 +750,27 @@ export function createProjectPdfDocument(
         sheetCablePolylines.set(cable.id, [{ x: p2.x - 88, y: p2.y }, p2]);
       }
     });
+
+    // Compute collision-free badge placements & symbol geometries (100% parity with Canvas)
+    const sheetBadgeMap = resolveSheetBadgePlacements({
+      cables: sheet.cables,
+      cableRouteMap,
+      allRoutedSegments,
+      obstacles,
+      zones: routingZones,
+    });
+    const allSheetBadges = Array.from(sheetBadgeMap.values()).flat();
+    const sheetSymbolGeomMap = resolveSheetSymbolGeometries(
+      sheet.symbols || [],
+      sheet.cables,
+      sheetCablePolylines,
+      {
+        badges: allSheetBadges,
+        routedSegments: allRoutedSegments,
+        obstacles,
+        zones: routingZones,
+      }
+    );
 
     // Compute exact bounds including devices, routed cable corridors, badges, cross-sheet chevrons, and symbols
     let minX = Infinity;
@@ -758,14 +813,7 @@ export function createProjectPdfDocument(
             expandBounds(pt.x, pt.y - 6);
             expandBounds(pt.x, pt.y + 6);
           });
-          const badges = computeIntraSheetCableBadges(
-            cable,
-            route.p1,
-            route.p2,
-            route.pathResult.midPoint,
-            route.fromDirection,
-            route.toDirection
-          );
+          const badges = sheetBadgeMap.get(cable.id) || [];
           badges.forEach((b) => {
             const extraRight =
               b.wirelessArrow === 'destination' ? 20 : b.wirelessArrow === 'source' ? 2 : 0;
@@ -789,7 +837,9 @@ export function createProjectPdfDocument(
 
       // Include cable-attached / free symbols
       (sheet.symbols || []).forEach((sym) => {
-        const geom = resolveSymbolWorldPosition(sym, sheet.cables, sheetCablePolylines);
+        const geom =
+          sheetSymbolGeomMap.get(sym.id) ||
+          resolveSymbolWorldPosition(sym, sheet.cables, sheetCablePolylines);
         expandBounds(geom.position.x - 50, geom.position.y - 24);
         expandBounds(geom.position.x + 50, geom.position.y + 24);
       });
@@ -804,15 +854,46 @@ export function createProjectPdfDocument(
     const boundsW = Math.max(maxX - minX + padding * 2, 600);
     const boundsH = Math.max(maxY - minY + padding * 2, 400);
 
-    const scale = Math.min(printAreaW / boundsW, printAreaH / boundsH, metrics.maxSchematicScale);
+    const requestedFitMode = options.fitMode ?? 'auto';
+    const printableBottomY =
+      sheetGeometry.heightPx - sheetGeometry.marginGridPx - sheetGeometry.legendReserveBottomPx;
+    const contentFitsSheet1to1 =
+      minX >= sheetGeometry.safeBounds.minX - 4 &&
+      maxX <= sheetGeometry.safeBounds.maxX + 4 &&
+      minY >= sheetGeometry.safeBounds.minY - 4 &&
+      maxY <= printableBottomY + 4;
+
+    const useFullSheet =
+      requestedFitMode === 'full-sheet' ||
+      (requestedFitMode === 'auto' && contentFitsSheet1to1);
+
+    const fullSheetScale = Math.min(
+      pageWidth / Math.max(1, sheetGeometry.widthPx),
+      pageHeight / Math.max(1, sheetGeometry.heightPx)
+    );
+    const fitScale = Math.min(
+      printAreaW / boundsW,
+      printAreaH / boundsH,
+      metrics.maxSchematicScale
+    );
+
+    const scale = useFullSheet ? fullSheetScale : fitScale;
     const k = Math.max(0.7, Math.min(4.2, scale / 0.16));
     const strokeK = Math.max(0.75, Math.min(2.4, k * 0.75));
     const wireWidthMm = Math.max(0.28, Math.min(0.95, 2 * scale));
-    const originX = printAreaX + (printAreaW - boundsW * scale) / 2;
-    const originY = printAreaY + (printAreaH - boundsH * scale) / 2;
+    const originX = useFullSheet
+      ? (pageWidth - sheetGeometry.widthPx * scale) / 2
+      : printAreaX + (printAreaW - boundsW * scale) / 2;
+    const originY = useFullSheet
+      ? (pageHeight - sheetGeometry.heightPx * scale) / 2
+      : printAreaY + (printAreaH - boundsH * scale) / 2;
 
-    const toMmX = (canvasX: number) => originX + (canvasX - minX + padding) * scale;
-    const toMmY = (canvasY: number) => originY + (canvasY - minY + padding) * scale;
+    const toMmX = useFullSheet
+      ? (canvasX: number) => originX + canvasX * scale
+      : (canvasX: number) => originX + (canvasX - minX + padding) * scale;
+    const toMmY = useFullSheet
+      ? (canvasY: number) => originY + canvasY * scale
+      : (canvasY: number) => originY + (canvasY - minY + padding) * scale;
 
     // 0. LAYER 0: AVIXA LOCATION BOUNDARY ZONES (drawn behind cables and devices)
     if (sheetLocationGroups.length > 0) {
@@ -1260,14 +1341,7 @@ export function createProjectPdfDocument(
       const route = cableRouteMap.get(cable.id);
       if (!route) return;
 
-      const badges = computeIntraSheetCableBadges(
-        cable,
-        route.p1,
-        route.p2,
-        route.pathResult.midPoint,
-        route.fromDirection,
-        route.toDirection
-      );
+      const badges = sheetBadgeMap.get(cable.id) || [];
       badges.forEach((placement) => {
         drawCanvasCableBadge(placement, rgb, toMmX, toMmY, scale);
       });
@@ -1275,7 +1349,9 @@ export function createProjectPdfDocument(
 
     // D. LAYER 4: DRAW CABLE-ATTACHED SYMBOLS (Text Boxes, AVIXA Symbols & Page References)
     const drawPdfSymbol = (sym: CanvasSymbol) => {
-      const geom = resolveSymbolWorldPosition(sym, sheet.cables, sheetCablePolylines);
+      const geom =
+        sheetSymbolGeomMap.get(sym.id) ||
+        resolveSymbolWorldPosition(sym, sheet.cables, sheetCablePolylines);
       const rgb = parseHexColor(geom.resolvedColor);
       const ax = toMmX(geom.anchor.x);
       const ay = toMmY(geom.anchor.y);

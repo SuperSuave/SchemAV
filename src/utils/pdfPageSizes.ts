@@ -523,3 +523,174 @@ export function computePdfSheetMetrics(pageWidth: number, pageHeight: number): P
     tableHeaderFontSize,
   };
 }
+
+export const WORKSPACE_PX_PER_INCH_CONST = 100;
+export const WORKSPACE_GRID_SIZE_CONST = 20;
+export const PDF_PAGE_CONFIG_STORAGE_KEY = 'schemav_pdf_page_config_v1';
+
+export interface WorkspaceBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface WorkspaceSheetGeometry {
+  pageSize: PdfPageSizeId;
+  orientation: PdfPageOrientation;
+  name: string;
+  titleBlockLabel: string;
+  dimensionsSummary: string;
+  primaryUnit: PdfCustomUnit;
+  widthIn: number;
+  heightIn: number;
+  widthMm: number;
+  heightMm: number;
+  widthPx: number;
+  heightPx: number;
+  printMarginMm: number;
+  printMarginIn: number;
+  printMarginPx: number;
+  marginGridPx: number;
+  safeBounds: WorkspaceBounds;
+  /** Bottom-right PDF title block footprint projected into canvas pixels (100px/in) */
+  titleBlockWidthPx: number;
+  titleBlockHeightPx: number;
+  /** Bottom strip reserved in PDF schematics for title block + signal legend (canvas px) */
+  legendReserveBottomPx: number;
+  /** Exact jsPDF-aligned sheet metrics in millimeters */
+  pdfMetrics: PdfSheetMetrics;
+}
+
+/**
+ * Projects any PDF page preset/orientation/custom size into exact live CAD workspace
+ * coordinates (100 px = 1 inch, 20 px grid) so Canvas, Auto-Layout, Layout Health,
+ * and PDF Export share a single source of truth.
+ */
+export function computeWorkspaceSheetGeometry(
+  config: PdfPageConfig = DEFAULT_PDF_PAGE_CONFIG
+): WorkspaceSheetGeometry {
+  const resolved = resolvePdfPageDimensions(config);
+  const effective = resolved.isValid
+    ? resolved
+    : resolvePdfPageDimensions(DEFAULT_PDF_PAGE_CONFIG);
+  const pdfMetrics = computePdfSheetMetrics(effective.widthMm, effective.heightMm);
+
+  const widthPx = Math.round(effective.widthIn * WORKSPACE_PX_PER_INCH_CONST);
+  const heightPx = Math.round(effective.heightIn * WORKSPACE_PX_PER_INCH_CONST);
+  const printMarginIn = Number((pdfMetrics.margin / MM_PER_INCH).toFixed(2));
+  const printMarginPx = Math.round(printMarginIn * WORKSPACE_PX_PER_INCH_CONST);
+  const marginGridPx =
+    Math.ceil(printMarginPx / WORKSPACE_GRID_SIZE_CONST) * WORKSPACE_GRID_SIZE_CONST;
+
+  const minX = marginGridPx;
+  const minY = marginGridPx;
+  const maxX = Math.max(minX + 200, widthPx - marginGridPx);
+  const maxY = Math.max(minY + 200, heightPx - marginGridPx);
+
+  const mmToPx = WORKSPACE_PX_PER_INCH_CONST / MM_PER_INCH;
+  const titleBlockWidthPx = Math.round(pdfMetrics.titleBlockWidth * mmToPx);
+  const titleBlockHeightPx = Math.round(pdfMetrics.titleBlockHeight * mmToPx);
+  const legendReserveBottomPx = Math.round(pdfMetrics.legendReservedHeight * mmToPx);
+
+  return {
+    pageSize: effective.pageSize,
+    orientation: effective.orientation,
+    name: effective.name,
+    titleBlockLabel: effective.titleBlockLabel,
+    dimensionsSummary: effective.dimensionsSummary,
+    primaryUnit: effective.primaryUnit,
+    widthIn: effective.widthIn,
+    heightIn: effective.heightIn,
+    widthMm: effective.widthMm,
+    heightMm: effective.heightMm,
+    widthPx,
+    heightPx,
+    printMarginMm: pdfMetrics.margin,
+    printMarginIn,
+    printMarginPx,
+    marginGridPx,
+    safeBounds: { minX, minY, maxX, maxY },
+    titleBlockWidthPx,
+    titleBlockHeightPx,
+    legendReserveBottomPx,
+    pdfMetrics,
+  };
+}
+
+export function loadSavedPdfPageConfig(): PdfPageConfig {
+  try {
+    const raw =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem(PDF_PAGE_CONFIG_STORAGE_KEY)
+        : null;
+    if (!raw) return DEFAULT_PDF_PAGE_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<PdfPageConfig>;
+    return {
+      pageSize: normalizePageSizeId(parsed.pageSize),
+      orientation: parsed.orientation === 'portrait' ? 'portrait' : 'landscape',
+      customWidth: typeof parsed.customWidth === 'number' ? parsed.customWidth : 42,
+      customHeight: typeof parsed.customHeight === 'number' ? parsed.customHeight : 30,
+      customUnit: parsed.customUnit === 'mm' ? 'mm' : 'in',
+    };
+  } catch {
+    return DEFAULT_PDF_PAGE_CONFIG;
+  }
+}
+
+export function savePdfPageConfig(config: PdfPageConfig): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(PDF_PAGE_CONFIG_STORAGE_KEY, JSON.stringify(config));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export interface PdfPaginationSummary {
+  rowsPerTablePage: number;
+  cableSchedulePageCount: number;
+  bomPageCount: number;
+  totalNumberedPages: number;
+}
+
+/**
+ * Shared pagination calculation used by both pdfExport.ts ("SHEET X OF Y")
+ * and PdfExportModal.tsx so the preview page count always matches the exported PDF.
+ */
+export function computePdfPaginationSummary(params: {
+  metrics: PdfSheetMetrics;
+  sheetCount: number;
+  uniqueCableCount: number;
+  bomEntryCount: number;
+  includeCableSchedule: boolean;
+  includeBom: boolean;
+  terminationDetailPageCount: number;
+}): PdfPaginationSummary {
+  const { metrics } = params;
+  const rowsPerTablePage = Math.max(
+    1,
+    Math.floor(
+      (metrics.tableBottomLimit - (metrics.tableY + metrics.tableHeaderH)) / metrics.tableRowH
+    )
+  );
+  const cableSchedulePageCount = params.includeCableSchedule
+    ? Math.max(1, Math.ceil(params.uniqueCableCount / rowsPerTablePage))
+    : 0;
+  const bomPageCount = params.includeBom
+    ? Math.max(1, Math.ceil(params.bomEntryCount / rowsPerTablePage))
+    : 0;
+  const totalNumberedPages =
+    params.sheetCount +
+    cableSchedulePageCount +
+    bomPageCount +
+    params.terminationDetailPageCount;
+  return {
+    rowsPerTablePage,
+    cableSchedulePageCount,
+    bomPageCount,
+    totalNumberedPages,
+  };
+}
+

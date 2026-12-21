@@ -1,5 +1,6 @@
 import React from 'react';
 import { ValidationIssue } from '../types/cad';
+import { LayoutCheckItem } from '../utils/layoutHealth';
 import {
   AlertTriangle,
   XCircle,
@@ -21,6 +22,9 @@ interface SignalValidationPanelProps {
   onSelectDevice?: (deviceId: string) => void;
   onOpenSmartTap?: () => void;
   onAutoOptimizeZone?: (zoneId: string) => void;
+  layoutIssues?: LayoutCheckItem[];
+  crossingCount?: number;
+  onAutoCleanLayout?: () => void;
 }
 
 export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
@@ -32,11 +36,15 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
   onSelectDevice,
   onOpenSmartTap,
   onAutoOptimizeZone,
+  layoutIssues = [],
+  crossingCount,
+  onAutoCleanLayout,
 }) => {
   if (!isOpen) return null;
 
   const errors = issues.filter((i) => i.severity === 'error');
   const warnings = issues.filter((i) => i.severity === 'warning');
+  const hasAnyIssues = issues.length > 0 || layoutIssues.length > 0;
 
   return (
     <Surface
@@ -81,36 +89,108 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
             >
               {warnings.length} Warnings
             </Chip>
+            <Chip
+              size="sm"
+              color={layoutIssues.length > 0 ? 'warning' : 'default'}
+              variant="soft"
+              className="text-[10px] h-5 px-1.5 font-mono"
+            >
+              {layoutIssues.length} Layout {layoutIssues.length === 1 ? 'Issue' : 'Issues'}
+            </Chip>
+            {typeof crossingCount === 'number' && (
+              <span className="font-mono text-[10px]">
+                {crossingCount} {crossingCount === 1 ? 'crossing' : 'crossings'}
+              </span>
+            )}
           </div>
         </div>
 
-        <Button
-          isIconOnly
-          size="sm"
-          variant="ghost"
-          onPress={onClose}
-          aria-label="Minimize Inspector"
-          className="h-7 w-7 min-w-7 text-muted hover:text-foreground rounded-md"
-        >
-          <ChevronDown className="w-4 h-4" />
-        </Button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onAutoCleanLayout && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={onAutoCleanLayout}
+              className="h-7 px-2.5 text-[11px] font-medium rounded-md border border-border gap-1 whitespace-nowrap"
+            >
+              <Sparkles className="w-3 h-3 text-sky-400" />
+              <span>Auto-Clean Layout</span>
+            </Button>
+          )}
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            onPress={onClose}
+            aria-label="Minimize Inspector"
+            className="h-7 w-7 min-w-7 text-muted hover:text-foreground rounded-md"
+          >
+            <ChevronDown className="w-4 h-4" />
+          </Button>
+        </div>
       </div>
 
       {/* Issues List Container */}
       <div className="flex-1 overflow-y-auto p-3 space-y-2">
-        {issues.length === 0 ? (
+        {!hasAnyIssues ? (
           <div className="h-full flex flex-col items-center justify-center text-center p-6 text-muted">
             <CheckCircle2 className="w-8 h-8 text-emerald-400 mb-2 opacity-80" />
             <h4 className="text-xs font-semibold text-foreground">
-              All Signal Paths Electrically &amp; Logically Valid
+              All Signal Paths &amp; Layout Checks Passed
             </h4>
             <p className="text-[11px] text-muted max-w-md mt-1">
-              No output driver contention, level overloads, or unsupported protocol mismatches detected
-              in the current schematic sheet.
+              No electrical issues, margin violations, zone overlaps, or unlike-cable overlaps
+              detected on the current schematic sheet.
             </p>
           </div>
         ) : (
-          issues.map((issue) => {
+          <>
+          {layoutIssues.map((item) => (
+            <Alert
+              key={item.id}
+              status={item.severity === 'error' ? 'danger' : 'warning'}
+              className="p-3 rounded-lg border text-xs items-start justify-between gap-3"
+            >
+              <Alert.Indicator className="mt-0.5 shrink-0" />
+              <Alert.Content className="space-y-1 min-w-0 flex-1">
+                <div className="flex items-center flex-wrap gap-2">
+                  <Alert.Title className="text-xs font-semibold">
+                    {item.title}
+                  </Alert.Title>
+                  <Chip size="sm" variant="soft" className="font-mono text-[10px] h-5 px-1.5">
+                    Layout Check
+                  </Chip>
+                </div>
+                <Alert.Description className="text-[11px] text-foreground/85 leading-relaxed block">
+                  {item.detail}
+                </Alert.Description>
+              </Alert.Content>
+              <div className="flex items-center gap-1.5 shrink-0 self-center">
+                {item.cableId ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => onSelectCable(item.cableId!)}
+                    className="h-7 px-2.5 text-[11px] font-medium rounded-md border border-border gap-1 whitespace-nowrap"
+                  >
+                    <Target className="w-3 h-3 text-sky-400" />
+                    <span>Locate Wire</span>
+                  </Button>
+                ) : item.deviceId && onSelectDevice ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => onSelectDevice(item.deviceId!)}
+                    className="h-7 px-2.5 text-[11px] font-medium rounded-md border border-border gap-1 whitespace-nowrap"
+                  >
+                    <Target className="w-3 h-3 text-sky-400" />
+                    <span>Locate Device</span>
+                  </Button>
+                ) : null}
+              </div>
+            </Alert>
+          ))}
+          {issues.map((issue) => {
             const isError = issue.severity === 'error';
             return (
               <Alert
@@ -192,7 +272,8 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
                 </div>
               </Alert>
             );
-          })
+          })}
+          </>
         )}
       </div>
     </Surface>

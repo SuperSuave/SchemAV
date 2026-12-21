@@ -49,13 +49,29 @@ import {
   validateAllCables,
   traceSignalPath,
 } from './utils/validation';
-import { calculateDeviceHeight, autoSpaceSheetDevices, getDeviceLayout, constrainDevicePosition } from './utils/cadLayout';
+import {
+  calculateDeviceHeight,
+  autoSpaceSheetDevices,
+  getDeviceLayout,
+  constrainDevicePosition,
+} from './utils/cadLayout';
+import {
+  PdfPageConfig,
+  computeWorkspaceSheetGeometry,
+  loadSavedPdfPageConfig,
+  savePdfPageConfig,
+} from './utils/pdfPageSizes';
 import {
   arrangeDevicesByLocation,
+  expandZonesToFitDevices,
   findBestEnclosingZone,
   generateLocationGroupsFromSheet,
   mergeLocationWithRackSuffix,
 } from './utils/locationGroups';
+import {
+  autoCleanSheetLayout,
+  computeSheetLayoutReport,
+} from './utils/layoutHealth';
 
 import { Header } from './components/Header';
 import { Toolbar, ToolMode } from './components/Toolbar';
@@ -130,6 +146,17 @@ export default function App() {
   const [metadata, setMetadata] = useState<ProjectMetadata>(initialProjectState.metadata);
   const [sheets, setSheets] = useState<CanvasSheet[]>(initialProjectState.sheets);
   const [activeSheetId, setActiveSheetId] = useState<string>(initialProjectState.activeSheetId);
+
+  // Shared PDF / Workspace Sheet Page Size (keeps Canvas, Auto-Layout, Checks & PDF Export in 1:1 parity)
+  const [pdfPageConfig, setPdfPageConfig] = useState<PdfPageConfig>(loadSavedPdfPageConfig);
+  const sheetGeometry = useMemo(
+    () => computeWorkspaceSheetGeometry(pdfPageConfig),
+    [pdfPageConfig]
+  );
+  const handleChangePdfPageConfig = useCallback((nextConfig: PdfPageConfig) => {
+    setPdfPageConfig(nextConfig);
+    savePdfPageConfig(nextConfig);
+  }, []);
 
   // Workspace Mode: Design vs. Live Field Commissioning
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('design');
@@ -453,10 +480,10 @@ export default function App() {
       payload.sheets.find((s) => s.id === payload.activeSheetId) || payload.sheets[0];
     if (firstSheet && firstSheet.devices.length === 0) {
       setZoom(0.85);
-      setPan({ x: 24, y: 24 });
+      setPan({ x: 56, y: 40 });
     } else {
       setZoom(0.65);
-      setPan({ x: 12, y: 12 });
+      setPan({ x: 48, y: 36 });
     }
   }, []);
 
@@ -650,6 +677,24 @@ export default function App() {
     return validateAllCables(allDevices, currentSheet.cables, currentSheet.devices, euroblockMode);
   }, [currentSheet, sheets, euroblockMode]);
 
+  // Real-time CAD layout checks (margins, zone overlaps, cable collisions, unlike overlaps, crossings)
+  const layoutReport = useMemo(() => {
+    if (!currentSheet) {
+      return {
+        outOfBoundsDevices: [],
+        outOfBoundsCables: [],
+        overlappingZones: [],
+        zoneOverlapCables: [],
+        unlikeOverlapCables: [],
+        deviceCollisionCables: [],
+        crossingCount: 0,
+        issueCount: 0,
+        issues: [],
+      };
+    }
+    return computeSheetLayoutReport(currentSheet, euroblockMode, sheetGeometry.safeBounds);
+  }, [currentSheet, euroblockMode, sheetGeometry.safeBounds]);
+
   // Switch global CS-X Euroblock display mode and reset manual per-port overrides across sheets
   const handleChangeEuroblockMode = useCallback(
     (mode: EuroblockDisplayMode) => {
@@ -786,14 +831,34 @@ export default function App() {
   );
 
   // Update a single device across whichever sheet contains it (for rack elevation & global updates)
-  const handleUpdateDeviceAcrossSheets = useCallback((updatedDev: PlacedDevice) => {
-    setSheets((prev) =>
-      prev.map((s) => ({
-        ...s,
-        devices: s.devices.map((d) => (d.id === updatedDev.id ? updatedDev : d)),
-      }))
-    );
-  }, []);
+  const handleUpdateDeviceAcrossSheets = useCallback(
+    (updatedDev: PlacedDevice) => {
+      setSheets((prev) =>
+        prev.map((s) => {
+          const contains = s.devices.some((d) => d.id === updatedDev.id);
+          if (!contains) return s;
+          const nextDevices = s.devices.map((d) => (d.id === updatedDev.id ? updatedDev : d));
+          const nextZones =
+            s.locationGroups && s.locationGroups.length > 0
+              ? expandZonesToFitDevices(
+                  s.locationGroups,
+                  nextDevices,
+                  s.cables,
+                  euroblockMode,
+                  undefined,
+                  sheetGeometry.safeBounds
+                )
+              : s.locationGroups;
+          return {
+            ...s,
+            devices: nextDevices,
+            locationGroups: nextZones,
+          };
+        })
+      );
+    },
+    [euroblockMode, sheetGeometry.safeBounds]
+  );
 
   // Update cables on active sheet and synchronize cross-sheet cables across sheets
   const handleUpdateCables = useCallback(
@@ -811,33 +876,91 @@ export default function App() {
             const nextSymbols = (s.symbols || []).filter(
               (sym) => !sym.attachedCableId || !deletedIds.has(sym.attachedCableId)
             );
-            return { ...s, cables: newCables, symbols: nextSymbols };
+            const nextZones =
+              s.locationGroups && s.locationGroups.length > 0
+                ? expandZonesToFitDevices(
+                    s.locationGroups,
+                    s.devices,
+                    newCables,
+                    euroblockMode,
+                    undefined,
+                    sheetGeometry.safeBounds
+                  )
+                : s.locationGroups;
+            return { ...s, cables: newCables, symbols: nextSymbols, locationGroups: nextZones };
           }
           // On other sheets, remove deleted cross-sheet cables, and update modified ones
-          let otherCables = s.cables.filter((c) => !deletedIds.has(c.id));
+          let otherCablesChanged = false;
+          let otherCables = s.cables.filter((c) => {
+            if (deletedIds.has(c.id)) {
+              otherCablesChanged = true;
+              return false;
+            }
+            return true;
+          });
           otherCables = otherCables.map((c) => {
             const matchingUpdated = newCables.find((nc) => nc.id === c.id);
-            return matchingUpdated || c;
+            if (matchingUpdated && matchingUpdated !== c) {
+              otherCablesChanged = true;
+              return matchingUpdated;
+            }
+            return c;
           });
           const otherSymbols = (s.symbols || []).filter(
             (sym) => !sym.attachedCableId || !deletedIds.has(sym.attachedCableId)
           );
-          return { ...s, cables: otherCables, symbols: otherSymbols };
+          const otherZones =
+            otherCablesChanged && s.locationGroups && s.locationGroups.length > 0
+              ? expandZonesToFitDevices(
+                  s.locationGroups,
+                  s.devices,
+                  otherCables,
+                  euroblockMode,
+                  undefined,
+                  sheetGeometry.safeBounds
+                )
+              : s.locationGroups;
+          return { ...s, cables: otherCables, symbols: otherSymbols, locationGroups: otherZones };
         });
       });
     },
-    [activeSheetId]
+    [activeSheetId, euroblockMode, sheetGeometry.safeBounds]
   );
 
   // Update a single cable property across whichever sheets contain it
-  const handleUpdateCable = useCallback((cableId: string, updates: Partial<CableConnection>) => {
-    setSheets((prev) =>
-      prev.map((s) => ({
-        ...s,
-        cables: s.cables.map((c) => (c.id === cableId ? { ...c, ...updates } : c)),
-      }))
-    );
-  }, []);
+  const handleUpdateCable = useCallback(
+    (cableId: string, updates: Partial<CableConnection>) => {
+      const mayAffectBounds =
+        'cableIdTag' in updates ||
+        'fromDeviceId' in updates ||
+        'fromPortId' in updates ||
+        'toDeviceId' in updates ||
+        'toPortId' in updates;
+      setSheets((prev) =>
+        prev.map((s) => {
+          if (!s.cables.some((c) => c.id === cableId)) return s;
+          const nextCables = s.cables.map((c) => (c.id === cableId ? { ...c, ...updates } : c));
+          const nextZones =
+            mayAffectBounds && s.locationGroups && s.locationGroups.length > 0
+              ? expandZonesToFitDevices(
+                  s.locationGroups,
+                  s.devices,
+                  nextCables,
+                  euroblockMode,
+                  undefined,
+                  sheetGeometry.safeBounds
+                )
+              : s.locationGroups;
+          return {
+            ...s,
+            cables: nextCables,
+            locationGroups: nextZones,
+          };
+        })
+      );
+    },
+    [euroblockMode, sheetGeometry.safeBounds]
+  );
 
   // Update cable commissioning record (automatically synced across cross-sheet copies)
   const handleUpdateCableCommissioning = useCallback(
@@ -913,8 +1036,14 @@ export default function App() {
     const { width, height } = getVisibleCanvasSize();
     const visibleZones = showLocationZones ? currentSheet?.locationGroups || [] : [];
     if (!currentSheet || (currentSheet.devices.length === 0 && visibleZones.length === 0)) {
-      setZoom(0.75);
-      setPan({ x: 24, y: 24 });
+      const next = computeFitToContentViewport(
+        [{ x: -44, y: -28, width: sheetGeometry.widthPx + 44, height: sheetGeometry.heightPx + 28 }],
+        width,
+        height,
+        40
+      );
+      setZoom(next.zoom);
+      setPan(next.pan);
       return;
     }
 
@@ -943,7 +1072,7 @@ export default function App() {
     const next = computeFitToContentViewport(rects, width, height);
     setZoom(next.zoom);
     setPan(next.pan);
-  }, [currentSheet, euroblockMode, getVisibleCanvasSize, showLocationZones]);
+  }, [currentSheet, euroblockMode, getVisibleCanvasSize, showLocationZones, sheetGeometry.widthPx, sheetGeometry.heightPx]);
 
   const handleFocusDevice = useCallback(
     (deviceId: string, sheetId: string) => {
@@ -1096,13 +1225,26 @@ export default function App() {
         prev.map((s) => {
           if (s.id === fromSId || s.id === toSId) {
             const exists = s.cables.some((c) => c.id === newCable.id);
-            return exists ? s : { ...s, cables: [...s.cables, newCable] };
+            if (exists) return s;
+            const nextCables = [...s.cables, newCable];
+            const nextZones =
+              s.locationGroups && s.locationGroups.length > 0
+                ? expandZonesToFitDevices(
+                    s.locationGroups,
+                    s.devices,
+                    nextCables,
+                    euroblockMode,
+                    undefined,
+                    sheetGeometry.safeBounds
+                  )
+                : s.locationGroups;
+            return { ...s, cables: nextCables, locationGroups: nextZones };
           }
           return s;
         })
       );
     },
-    [activeSheetId, activeColorStandard, sheets]
+    [activeSheetId, activeColorStandard, sheets, euroblockMode, sheetGeometry.safeBounds]
   );
 
   // Update annotations on active sheet
@@ -1175,7 +1317,8 @@ export default function App() {
       currentSheet.devices,
       currentSheet.cables,
       currentSheet.locationGroups || [],
-      euroblockMode
+      euroblockMode,
+      sheetGeometry.safeBounds
     );
     setSheets((prev) =>
       prev.map((s) =>
@@ -1218,7 +1361,55 @@ export default function App() {
       setZoom(nextVp.zoom);
       setPan(nextVp.pan);
     }
-  }, [currentSheet, workspaceMode, euroblockMode, activeSheetId, getVisibleCanvasSize]);
+  }, [currentSheet, workspaceMode, euroblockMode, activeSheetId, getVisibleCanvasSize, sheetGeometry.safeBounds]);
+
+  // One-click Auto-Clean Layout: organizes signal flow + non-overlapping zones + reports before/after improvements
+  const handleAutoCleanLayout = useCallback(() => {
+    if (!currentSheet || workspaceMode === 'commission' || currentSheet.devices.length === 0) return;
+    const cleaned = autoCleanSheetLayout(currentSheet, euroblockMode, sheetGeometry.safeBounds);
+    if (cleaned.modeUsed === 'by-location' && cleaned.locationGroups.length > 0) {
+      setShowLocationZones(true);
+    }
+    setSheets((prev) =>
+      prev.map((s) =>
+        s.id === activeSheetId
+          ? {
+              ...s,
+              devices: cleaned.devices,
+              locationGroups: cleaned.locationGroups,
+              cables: cleaned.cables,
+            }
+          : s
+      )
+    );
+    const { beforeReport, afterReport } = cleaned;
+    setZoneNotice({
+      message: `Auto-cleaned layout: ${afterReport.issueCount} layout ${afterReport.issueCount === 1 ? 'issue' : 'issues'} (was ${beforeReport.issueCount}), ${afterReport.crossingCount} ${afterReport.crossingCount === 1 ? 'crossing' : 'crossings'} (was ${beforeReport.crossingCount}).`,
+    });
+
+    const { width, height } = getVisibleCanvasSize();
+    const wiredMap = buildWiredPortMap(cleaned.cables);
+    const rects = [
+      ...cleaned.devices.map((d) => {
+        const layout = getDeviceLayout(d, {
+          wiredPortIds: wiredMap.get(d.id),
+          euroblockMode,
+        });
+        return { x: d.x, y: d.y, width: layout.deviceWidth, height: layout.totalHeight };
+      }),
+      ...cleaned.locationGroups.map((z) => ({
+        x: z.x,
+        y: Math.max(0, z.y - 20),
+        width: z.width,
+        height: z.height + 20,
+      })),
+    ];
+    if (rects.length > 0) {
+      const nextVp = computeFitToContentViewport(rects, width, height);
+      setZoom(nextVp.zoom);
+      setPan(nextVp.pan);
+    }
+  }, [currentSheet, workspaceMode, euroblockMode, activeSheetId, getVisibleCanvasSize, sheetGeometry.safeBounds]);
 
   // Add a symbol from sidebar preset (attaches to selected cable if one is selected, otherwise places cleanly)
   const handleAddSymbolFromSidebar = useCallback(
@@ -1274,7 +1465,9 @@ export default function App() {
           snapY,
           tempLayout,
           currentSheet.devices,
-          currentSheet.cables
+          currentSheet.cables,
+          undefined,
+          sheetGeometry.safeBounds
         );
         finalX = constrained.x;
         finalY = constrained.y;
@@ -1313,21 +1506,46 @@ export default function App() {
 
       if (currentSheet) {
         // Auto-assign location if dropped inside a visible Location Boundary Zone
-        const activeZones = showLocationZones ? currentSheet.locationGroups || [] : [];
+        const allZones = currentSheet.locationGroups || [];
+        const activeZones = showLocationZones ? allZones : [];
+        let dropZoneId: string | null = null;
         if (activeZones.length > 0) {
           const dropZone = findBestEnclosingZone(newDev, activeZones, undefined, euroblockMode);
           if (dropZone && dropZone.autoAssignOnDrop !== false) {
             newDev.location = mergeLocationWithRackSuffix(dropZone.name, newDev.location);
+            dropZoneId = dropZone.id;
           }
         }
-        handleUpdateDevices([...currentSheet.devices, newDev]);
+        const nextDevices = [...currentSheet.devices, newDev];
+        const extraMap = dropZoneId
+          ? new Map<string, Set<string>>([[dropZoneId, new Set([newDev.id])]])
+          : undefined;
+        const nextZones =
+          allZones.length > 0
+            ? expandZonesToFitDevices(
+                allZones,
+                nextDevices,
+                currentSheet.cables,
+                euroblockMode,
+                extraMap,
+                sheetGeometry.safeBounds
+              )
+            : allZones;
+
+        setSheets((prev) =>
+          prev.map((s) =>
+            s.id === activeSheetId
+              ? { ...s, devices: nextDevices, locationGroups: nextZones }
+              : s
+          )
+        );
         setSelectedDeviceId(newDev.id);
         setSelectedCableId(null);
         setSelectedSymbolId(null);
         setSelectedLocationGroupId(null);
       }
     },
-    [currentSheet, handleUpdateDevices, showLocationZones, euroblockMode]
+    [currentSheet, activeSheetId, showLocationZones, euroblockMode, sheetGeometry.safeBounds]
   );
 
   // Atomically place multiple speakers with optional daisy-chaining and amplifier wiring
@@ -1352,15 +1570,28 @@ export default function App() {
       });
 
       setSheets((prev) =>
-        prev.map((s) =>
-          s.id === activeSheetId
-            ? {
-                ...s,
-                devices: [...s.devices, ...result.devices],
-                cables: [...s.cables, ...result.cables],
-              }
-            : s
-        )
+        prev.map((s) => {
+          if (s.id !== activeSheetId) return s;
+          const nextDevices = [...s.devices, ...result.devices];
+          const nextCables = [...s.cables, ...result.cables];
+          const nextZones =
+            s.locationGroups && s.locationGroups.length > 0
+              ? expandZonesToFitDevices(
+                  s.locationGroups,
+                  nextDevices,
+                  nextCables,
+                  euroblockMode,
+                  undefined,
+                  sheetGeometry.safeBounds
+                )
+              : s.locationGroups;
+          return {
+            ...s,
+            devices: nextDevices,
+            cables: nextCables,
+            locationGroups: nextZones,
+          };
+        })
       );
 
       setSelectedDeviceIds(new Set(result.devices.map((d) => d.id)));
@@ -1390,15 +1621,21 @@ export default function App() {
       activeColorStandard,
       euroblockMode,
       activeSheetId,
+      sheetGeometry.safeBounds,
     ]
   );
 
   // Auto-space current sheet devices maintaining 20px vertical space minimum and cable-type-aware horizontal raceways
   const handleAutoSpaceCurrentSheet = useCallback(() => {
     if (!currentSheet) return;
-    const spaced = autoSpaceSheetDevices(currentSheet.devices, currentSheet.cables, euroblockMode);
+    const spaced = autoSpaceSheetDevices(
+      currentSheet.devices,
+      currentSheet.cables,
+      euroblockMode,
+      sheetGeometry.safeBounds
+    );
     handleUpdateDevices(spaced);
-  }, [currentSheet, handleUpdateDevices, euroblockMode]);
+  }, [currentSheet, handleUpdateDevices, euroblockMode, sheetGeometry.safeBounds]);
 
   // Add new sheet
   const handleAddSheet = () => {
@@ -1797,6 +2034,8 @@ export default function App() {
               setSelectedLocationGroupId(null);
             }}
             onAutoSpaceLayout={handleAutoSpaceCurrentSheet}
+            onAutoCleanLayout={handleAutoCleanLayout}
+            layoutIssueCount={layoutReport.issueCount}
             onOpenFieldView={openFieldView}
           />
 
@@ -1827,7 +2066,11 @@ export default function App() {
                 // Place near center of visible viewport
                 const canvasX = Math.round((-pan.x + 300) / zoom / 20) * 20;
                 const canvasY = Math.round((-pan.y + 200) / zoom / 20) * 20;
-                handleAddDeviceFromTemplate(template, Math.max(50, canvasX), Math.max(50, canvasY));
+                handleAddDeviceFromTemplate(
+                  template,
+                  Math.max(sheetGeometry.safeBounds.minX + 60, canvasX),
+                  Math.max(sheetGeometry.safeBounds.minY, canvasY)
+                );
               }}
               onOpenPlaceMultipleSpeakers={(template) => setBulkSpeakerTemplate(template)}
               onAddSymbolToCanvas={handleAddSymbolFromSidebar}
@@ -1908,6 +2151,7 @@ export default function App() {
               metadata={metadata}
               onOpenProjectMetadata={() => setIsProjectMetadataOpen(true)}
               onOpenSheetManager={() => setIsSheetManagerOpen(true)}
+              sheetGeometry={sheetGeometry}
             />
 
             {/* Non-blocking Location Zone Feedback Toast */}
@@ -1947,7 +2191,7 @@ export default function App() {
               onZoomOut={() => handleZoomByStep(-0.15)}
               onZoomReset={() => {
                 setZoom(1);
-                setPan({ x: 24, y: 24 });
+                setPan({ x: 56, y: 40 });
               }}
               onFitToView={handleFitToView}
             />
@@ -1967,6 +2211,9 @@ export default function App() {
             }}
             onOpenSmartTap={() => setIsSmartTapOpen(true)}
             onAutoOptimizeZone={handleAutoOptimizeZone}
+            layoutIssues={layoutReport.issues}
+            crossingCount={layoutReport.crossingCount}
+            onAutoCleanLayout={workspaceMode === 'commission' ? undefined : handleAutoCleanLayout}
           />
         </div>
 
@@ -2091,6 +2338,8 @@ export default function App() {
         metadata={metadata}
         onUpdateMetadata={setMetadata}
         euroblockMode={euroblockMode}
+        pageConfig={pdfPageConfig}
+        onPageConfigChange={handleChangePdfPageConfig}
       />
 
       <CollaborationModal
@@ -2157,6 +2406,8 @@ export default function App() {
         onSelectSheet={setActiveSheetId}
         onUpdateSheets={handleUpdateSheets}
         onAddSheet={handleAddSheet}
+        sheetGeometry={sheetGeometry}
+        euroblockMode={euroblockMode}
       />
 
       {/* Printable Wire-Label Studio (AVIXA F501.01 / ANSI/TIA-606-C) */}

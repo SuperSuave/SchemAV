@@ -30,6 +30,7 @@ import {
   LOCATION_ZONE_MIN_WIDTH,
   computeBoundingRectForDevices,
   createLocationGroup,
+  expandZonesToFitDevices,
   findBestEnclosingZone,
   fitZoneToDevices,
   getEnclosedDevices,
@@ -46,6 +47,7 @@ import {
   getPolylineSamplePoints,
   getPresetByVariant,
   projectPointOntoPolyline,
+  resolveSheetSymbolGeometries,
   resolveSymbolWorldPosition,
   supportsLeaderLine,
 } from '../utils/cableSymbols';
@@ -56,6 +58,7 @@ import {
   getCableBadgeWidth,
   buildPathWithJumpArcs,
   computeSheetCableRoutes,
+  resolveSheetBadgePlacements,
   Point,
 } from '../utils/routing';
 import { validateCable, checkPortCompatibility, isPowerPort } from '../utils/validation';
@@ -73,7 +76,13 @@ import {
   constrainDevicePosition,
   calculateRequiredHorizontalGap,
   MIN_VERTICAL_DEVICE_GAP,
+  WORKSPACE_PX_PER_INCH,
 } from '../utils/cadLayout';
+import {
+  DEFAULT_PDF_PAGE_CONFIG,
+  WorkspaceSheetGeometry,
+  computeWorkspaceSheetGeometry,
+} from '../utils/pdfPageSizes';
 import {
   buildWiredPortMap,
   getCleanPortLabel,
@@ -223,6 +232,7 @@ interface CanvasProps {
   onOpenProjectMetadata?: () => void;
   onOpenSheetManager?: () => void;
   workspaceMode?: WorkspaceMode;
+  sheetGeometry?: WorkspaceSheetGeometry;
 }
 
 export const Canvas: React.FC<CanvasProps> = ({
@@ -272,7 +282,14 @@ export const Canvas: React.FC<CanvasProps> = ({
   onOpenProjectMetadata,
   onOpenSheetManager,
   workspaceMode = 'design',
+  sheetGeometry: sheetGeometryProp,
 }) => {
+  const sheetGeometry = useMemo(
+    () => sheetGeometryProp ?? computeWorkspaceSheetGeometry(DEFAULT_PDF_PAGE_CONFIG),
+    [sheetGeometryProp]
+  );
+  const sheetWidthInCeil = Math.max(1, Math.ceil(sheetGeometry.widthIn));
+  const sheetHeightInCeil = Math.max(1, Math.ceil(sheetGeometry.heightIn));
   const isCommissionMode = workspaceMode === 'commission';
   const containerRef = useRef<HTMLDivElement>(null);
   const worldRef = useRef<HTMLDivElement>(null);
@@ -1380,7 +1397,8 @@ export const Canvas: React.FC<CanvasProps> = ({
           lay,
           staticDevices,
           cables,
-          init
+          init,
+          sheetGeometry.safeBounds
         );
 
         return {
@@ -1523,6 +1541,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       if (showLocationZones && locationGroups.length > 0) {
         const draggedSet = new Set(activeDraggingIds);
         let didChangeLocation = false;
+        const extraMap = new Map<string, Set<string>>();
         const assignedDevices = devices.map((d) => {
           if (!draggedSet.has(d.id)) return d;
           const zone = findBestEnclosingZone(
@@ -1532,6 +1551,8 @@ export const Canvas: React.FC<CanvasProps> = ({
             euroblockMode
           );
           if (zone && zone.autoAssignOnDrop !== false) {
+            if (!extraMap.has(zone.id)) extraMap.set(zone.id, new Set());
+            extraMap.get(zone.id)!.add(d.id);
             const nextLoc = mergeLocationWithRackSuffix(zone.name, d.location);
             if (nextLoc !== d.location) {
               didChangeLocation = true;
@@ -1542,6 +1563,19 @@ export const Canvas: React.FC<CanvasProps> = ({
         });
         if (didChangeLocation) {
           onUpdateDevices(assignedDevices);
+        }
+        if (extraMap.size > 0 && onUpdateLocationGroups) {
+          const expandedZones = expandZonesToFitDevices(
+            locationGroups,
+            didChangeLocation ? assignedDevices : devices,
+            cables,
+            euroblockMode,
+            extraMap,
+            sheetGeometry.safeBounds
+          );
+          if (expandedZones !== locationGroups) {
+            onUpdateLocationGroups(expandedZones);
+          }
         }
       }
       setDropTargetZoneId(null);
@@ -1963,10 +1997,33 @@ export const Canvas: React.FC<CanvasProps> = ({
     return { x, y, width, height };
   }, [draftZone]);
 
+  const routingZones = useMemo(
+    () =>
+      showLocationZones
+        ? locationGroups.map((z) => ({
+            id: z.id,
+            x: z.x,
+            y: z.y,
+            width: z.width,
+            height: z.height,
+            memberDeviceIds: (enclosedDevicesByZoneId.get(z.id) || []).map((d) => d.id),
+          }))
+        : [],
+    [showLocationZones, locationGroups, enclosedDevicesByZoneId]
+  );
+
   // Precompute orthogonal routes and vertical segments via shared two-pass routing engine
   const { cableRouteMap, allVerticalSegments, allRoutedSegments } = useMemo(
-    () => computeSheetCableRoutes(cables, obstacles, getPortCoordinates, getPortSide),
-    [cables, devices, obstacles, wiredPortMap, euroblockMode]
+    () =>
+      computeSheetCableRoutes(
+        cables,
+        obstacles,
+        getPortCoordinates,
+        getPortSide,
+        routingZones,
+        sheetGeometry.safeBounds
+      ),
+    [cables, devices, obstacles, wiredPortMap, euroblockMode, routingZones, sheetGeometry.safeBounds]
   );
 
   // Sampled polyline lookup for accurate symbol projection & dynamic cable tracking
@@ -1989,6 +2046,29 @@ export const Canvas: React.FC<CanvasProps> = ({
     });
     return map;
   }, [cables, cableRouteMap, devices]);
+
+  // Precompute collision-free badge placements & attached-symbol geometries (shared with PDF export)
+  const cableBadgePlacementMap = useMemo(
+    () =>
+      resolveSheetBadgePlacements({
+        cables,
+        cableRouteMap,
+        allRoutedSegments,
+        obstacles,
+        zones: routingZones,
+      }),
+    [cables, cableRouteMap, allRoutedSegments, obstacles, routingZones]
+  );
+
+  const resolvedSymbolGeometryMap = useMemo(() => {
+    const allBadges = Array.from(cableBadgePlacementMap.values()).flat();
+    return resolveSheetSymbolGeometries(symbols, cables, cablePolylineMap, {
+      badges: allBadges,
+      routedSegments: allRoutedSegments,
+      obstacles,
+      zones: routingZones,
+    });
+  }, [symbols, cables, cablePolylineMap, cableBadgePlacementMap, allRoutedSegments, obstacles, routingZones]);
 
   const liveVp = viewportRef.current;
   const liveMajorGridStep = 100 * liveVp.zoom;
@@ -2047,27 +2127,153 @@ export const Canvas: React.FC<CanvasProps> = ({
           transform: `translate3d(${liveVp.x}px, ${liveVp.y}px, 0) scale(${liveVp.zoom})`,
         }}
       >
-        {/* Visual CAD Page Sheet Border */}
+        {/* Visual CAD Page Sheet Border (live-synced with active PDF page size at 100px/in = 1 major grid sq per inch) */}
         <div
+          data-workspace-sheet="true"
+          data-workspace-width-in={sheetGeometry.widthIn}
+          data-workspace-height-in={sheetGeometry.heightIn}
+          data-workspace-page-size={sheetGeometry.pageSize}
           style={{
             position: 'absolute',
             top: 0,
             left: 0,
-            width: '3200px',
-            height: '2400px',
-            border: '2.5px solid rgba(148, 163, 184, 0.25)', // Professional grey grid line
-            boxShadow: '0 0 35px rgba(0, 0, 0, 0.75)',
-            backgroundColor: 'rgba(11, 15, 25, 0.15)', // Active drawing space sheet background
+            width: `${sheetGeometry.widthPx}px`,
+            height: `${sheetGeometry.heightPx}px`,
+            border: '2.5px solid rgba(148, 163, 184, 0.35)',
+            boxShadow: '0 0 40px rgba(0, 0, 0, 0.8)',
+            backgroundColor: 'rgba(11, 15, 25, 0.15)',
             pointerEvents: 'none',
           }}
           className="z-0"
         >
-          {/* Subtle watermarks/labels on the sheet borders */}
-          <div className="absolute top-4 left-4 font-mono text-[9px] text-slate-500/40 uppercase tracking-widest select-none">
-            Active Layout Workspace
+          {/* Top Inch Ruler (0" – sheet width) */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none select-none font-mono"
+            style={{
+              position: 'absolute',
+              top: '-28px',
+              left: 0,
+              width: `${sheetGeometry.widthPx}px`,
+              height: '24px',
+            }}
+          >
+            {Array.from({ length: sheetWidthInCeil + 1 }, (_, inch) => {
+              const isMajor = inch === 0 || inch % 5 === 0 || inch === sheetWidthInCeil;
+              return (
+                <div
+                  key={`rx-${inch}`}
+                  style={{
+                    position: 'absolute',
+                    left: `${Math.min(inch * WORKSPACE_PX_PER_INCH, sheetGeometry.widthPx)}px`,
+                    bottom: 0,
+                    transform: 'translateX(-50%)',
+                  }}
+                  className="flex flex-col items-center"
+                >
+                  <span
+                    className={`leading-none mb-1 whitespace-nowrap ${
+                      isMajor
+                        ? 'text-[15px] font-semibold text-slate-300/80'
+                        : 'text-[11px] text-slate-500/55'
+                    }`}
+                  >
+                    {inch}&quot;
+                  </span>
+                  <div
+                    className={
+                      isMajor ? 'w-[2px] h-2.5 bg-slate-400/70' : 'w-[1px] h-1.5 bg-slate-500/45'
+                    }
+                  />
+                </div>
+              );
+            })}
           </div>
-          <div className="absolute bottom-4 left-4 font-mono text-[8px] text-slate-500/30 uppercase tracking-widest select-none">
-            Origin (0,0)
+
+          {/* Left Inch Ruler (0" – sheet height) */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none select-none font-mono"
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: '-44px',
+              width: '40px',
+              height: `${sheetGeometry.heightPx}px`,
+            }}
+          >
+            {Array.from({ length: sheetHeightInCeil + 1 }, (_, inch) => {
+              const isMajor = inch === 0 || inch % 5 === 0 || inch === sheetHeightInCeil;
+              return (
+                <div
+                  key={`ry-${inch}`}
+                  style={{
+                    position: 'absolute',
+                    top: `${Math.min(inch * WORKSPACE_PX_PER_INCH, sheetGeometry.heightPx)}px`,
+                    right: 0,
+                    transform: 'translateY(-50%)',
+                  }}
+                  className="flex items-center gap-1"
+                >
+                  <span
+                    className={`leading-none whitespace-nowrap ${
+                      isMajor
+                        ? 'text-[15px] font-semibold text-slate-300/80'
+                        : 'text-[11px] text-slate-500/55'
+                    }`}
+                  >
+                    {inch}&quot;
+                  </span>
+                  <div
+                    className={
+                      isMajor ? 'h-[2px] w-2.5 bg-slate-400/70' : 'h-[1px] w-1.5 bg-slate-500/45'
+                    }
+                  />
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Dashed PDF Printable Margin Guide */}
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: `${sheetGeometry.printMarginPx}px`,
+              left: `${sheetGeometry.printMarginPx}px`,
+              right: `${sheetGeometry.printMarginPx}px`,
+              bottom: `${sheetGeometry.printMarginPx}px`,
+              border: '1px dashed rgba(148, 163, 184, 0.22)',
+              pointerEvents: 'none',
+            }}
+          />
+
+          {/* Subtle PDF Title Block & Legend Reserved Band guide */}
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              left: `${sheetGeometry.printMarginPx}px`,
+              right: `${sheetGeometry.printMarginPx}px`,
+              bottom: `${sheetGeometry.printMarginPx + sheetGeometry.legendReserveBottomPx}px`,
+              borderTop: '1px dashed rgba(56, 189, 248, 0.16)',
+              pointerEvents: 'none',
+            }}
+          >
+            <span className="absolute -top-3.5 left-1 font-mono text-[9px] uppercase tracking-wider text-sky-400/35 select-none">
+              PDF Legend &amp; Title Block Clear Zone
+            </span>
+          </div>
+
+          {/* Subtle watermarks/labels on the sheet borders */}
+          <div className="absolute top-4 left-4 font-mono text-[11px] text-slate-400/55 uppercase tracking-widest select-none">
+            {sheetGeometry.name} ({Math.round(sheetGeometry.widthIn * 100) / 100}&quot; × {Math.round(sheetGeometry.heightIn * 100) / 100}&quot;) · 1 Major Sq = 1&quot; · Origin (0&quot;, 0&quot;)
+          </div>
+          <div className="absolute top-4 right-4 font-mono text-[10px] text-slate-500/45 uppercase tracking-widest select-none">
+            PDF Margin: {sheetGeometry.printMarginIn}&quot;
+          </div>
+          <div className="absolute bottom-4 left-4 font-mono text-[10px] text-slate-500/40 uppercase tracking-widest select-none">
+            {Math.round(sheetGeometry.widthIn * 100) / 100}&quot;W × {Math.round(sheetGeometry.heightIn * 100) / 100}&quot;H Sheet ({sheetGeometry.widthPx} × {sheetGeometry.heightPx} px)
           </div>
 
           {/* AV Engineering Title Block (AVIXA / ANSI Standard Title Block) */}
@@ -2161,6 +2367,10 @@ export const Canvas: React.FC<CanvasProps> = ({
                     </span>
                   </div>
                 </div>
+              </div>
+              <div className="mt-2 pt-1.5 border-t border-slate-800/80 flex items-center justify-between text-[9.5px] text-slate-400">
+                <span className="uppercase tracking-wider">Sheet Size: {sheetGeometry.titleBlockLabel}</span>
+                <span className="text-slate-500">1 sq = 1&quot; (100 px/in)</span>
               </div>
             </div>
           )}
@@ -2784,20 +2994,23 @@ export const Canvas: React.FC<CanvasProps> = ({
               ? '#ef4444'
               : cable.color;
 
-            // Short runs or tight S-patterns (<180px) where two badges would collide: use a single badge (except wireless or same-side/bidirectional wrap runs)
-            const isFacingForward = fromDirection === 'right' && toDirection === 'left';
-            const isSameHorizontal = isFacingForward && Math.abs(p1.y - p2.y) < 2 && p2.x > p1.x;
-            const horizontalDist = p2.x - p1.x;
-            const isShortCable =
-              isFacingForward &&
-              cable.lineStyle !== 'wireless' &&
-              ((isSameHorizontal && horizontalDist < 260) ||
-                (p2.x > p1.x && horizontalDist < 180));
+            // Read shared collision-free badge placement(s) (100% parity with PDF export)
+            const resolvedBadges = cableBadgePlacementMap.get(cable.id) || [];
+            const singleBadge = resolvedBadges.find((b) => b.role === 'single');
+            const srcBadge = resolvedBadges.find((b) => b.role === 'source');
+            const dstBadge = resolvedBadges.find((b) => b.role === 'destination');
+            const isShortCable = Boolean(singleBadge);
 
-            const sourceBadgeX =
-              fromDirection === 'right' ? p1.x + 20 : p1.x - 20 - badgeWidth;
-            const destBadgeX =
-              toDirection === 'left' ? p2.x - 20 - badgeWidth : p2.x + 20;
+            const sourceBadgeX = srcBadge
+              ? srcBadge.x
+              : fromDirection === 'right'
+              ? p1.x + 20
+              : p1.x - 20 - badgeWidth;
+            const destBadgeX = dstBadge
+              ? dstBadge.x
+              : toDirection === 'left'
+              ? p2.x - 20 - badgeWidth
+              : p2.x + 20;
 
             const statusMarkerW = commOverlay
               ? Math.max(46, commOverlay.label.length * 5.2 + 10)
@@ -2806,14 +3019,10 @@ export const Canvas: React.FC<CanvasProps> = ({
             return (
               <g key={`labels-${cable.id}`} className="pointer-events-auto">
                 {/* Cable Tag Label Badge(s) */}
-                {isShortCable ? (
+                {isShortCable && singleBadge ? (
                   /* Single Centered Badge for Short Runs / Tight S-Patterns */
                   <g
-                    transform={
-                      isSameHorizontal
-                        ? `translate(${(p1.x + p2.x) / 2 - (badgeWidth + (commOverlay ? statusMarkerW + 3 : 0)) / 2}, ${p1.y})`
-                        : `translate(${pathResult.midPoint.x - (badgeWidth + (commOverlay ? statusMarkerW + 3 : 0)) / 2}, ${pathResult.midPoint.y})`
-                    }
+                    transform={`translate(${singleBadge.x - (commOverlay ? (statusMarkerW + 3) / 2 : 0)}, ${singleBadge.y})`}
                     className="cursor-pointer"
                     onClick={(e) => {
                       e.stopPropagation();
@@ -3114,9 +3323,17 @@ export const Canvas: React.FC<CanvasProps> = ({
                 {(hasError || hasWarning) && (
                   <g
                     transform={`translate(${
-                      p1 ? p1.x + 20 + badgeWidth : pathResult.midPoint.x
+                      singleBadge
+                        ? singleBadge.x + singleBadge.width
+                        : p1
+                        ? sourceBadgeX + badgeWidth
+                        : pathResult.midPoint.x
                     }, ${
-                      p1 ? p1.y - 10 : pathResult.midPoint.y - 14
+                      singleBadge
+                        ? singleBadge.y - 10
+                        : p1
+                        ? p1.y - 10
+                        : pathResult.midPoint.y - 14
                     })`}
                     className="cursor-help"
                   >
@@ -3416,7 +3633,9 @@ export const Canvas: React.FC<CanvasProps> = ({
 
           {/* Layer 3: Cable-Attached & Canvas Text Boxes, AVIXA Symbols, and Page References */}
           {symbols.map((sym) => {
-            const geom = resolveSymbolWorldPosition(sym, cables, cablePolylineMap);
+            const geom =
+              resolvedSymbolGeometryMap.get(sym.id) ||
+              resolveSymbolWorldPosition(sym, cables, cablePolylineMap);
             const targetSheet = sym.targetSheetId
               ? sheets.find((s) => s.id === sym.targetSheetId)
               : undefined;
@@ -5047,9 +5266,23 @@ export const Canvas: React.FC<CanvasProps> = ({
               variant="primary"
               onPress={() => {
                 if (!editingDevice) return;
-                onUpdateDevices(
-                  devices.map((d) => (d.id === editingDevice.id ? editingDevice : d))
+                const nextDevices = devices.map((d) =>
+                  d.id === editingDevice.id ? editingDevice : d
                 );
+                onUpdateDevices(nextDevices);
+                if (locationGroups.length > 0 && onUpdateLocationGroups) {
+                  const expandedZones = expandZonesToFitDevices(
+                    locationGroups,
+                    nextDevices,
+                    cables,
+                    euroblockMode,
+                    undefined,
+                    sheetGeometry.safeBounds
+                  );
+                  if (expandedZones !== locationGroups) {
+                    onUpdateLocationGroups(expandedZones);
+                  }
+                }
                 setEditingDevice(null);
                 setSelectedPropEuroblockKey(null);
               }}

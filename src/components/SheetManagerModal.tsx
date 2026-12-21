@@ -21,6 +21,14 @@ import {
 } from '@heroui/react';
 import { AppModal } from './ui/HeroHelpers';
 import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
+import {
+  DEFAULT_PDF_PAGE_CONFIG,
+  WorkspaceSheetGeometry,
+  computeWorkspaceSheetGeometry,
+} from '../utils/pdfPageSizes';
+import { getDeviceLayout } from '../utils/cadLayout';
+import { buildWiredPortMap } from '../utils/euroblock';
+import { EuroblockDisplayMode } from '../types/cad';
 
 interface SheetManagerModalProps {
   isOpen: boolean;
@@ -30,6 +38,8 @@ interface SheetManagerModalProps {
   onSelectSheet: (id: string) => void;
   onUpdateSheets: (sheets: CanvasSheet[]) => void;
   onAddSheet: () => void;
+  sheetGeometry?: WorkspaceSheetGeometry;
+  euroblockMode?: EuroblockDisplayMode;
 }
 
 export const SheetManagerModal: React.FC<SheetManagerModalProps> = ({
@@ -39,7 +49,27 @@ export const SheetManagerModal: React.FC<SheetManagerModalProps> = ({
   activeSheetId,
   onSelectSheet,
   onUpdateSheets,
+  sheetGeometry: sheetGeometryProp,
+  euroblockMode = 'wired',
 }) => {
+  const sheetGeometry =
+    sheetGeometryProp ?? computeWorkspaceSheetGeometry(DEFAULT_PDF_PAGE_CONFIG);
+  const getSheetOobDeviceCount = (sheet: CanvasSheet): number => {
+    const wiredMap = buildWiredPortMap(sheet.cables);
+    let oob = 0;
+    for (const d of sheet.devices) {
+      const lay = getDeviceLayout(d, { wiredPortIds: wiredMap.get(d.id), euroblockMode });
+      if (
+        d.x - lay.maxLeftOutset < sheetGeometry.safeBounds.minX ||
+        d.x + lay.deviceWidth + lay.maxRightOutset > sheetGeometry.safeBounds.maxX ||
+        d.y < sheetGeometry.safeBounds.minY ||
+        d.y + lay.totalHeight > sheetGeometry.safeBounds.maxY
+      ) {
+        oob++;
+      }
+    }
+    return oob;
+  };
   const [localSheets, setLocalSheets] = useState<CanvasSheet[]>(() =>
     sheets.map((s) => ({ ...s }))
   );
@@ -173,6 +203,8 @@ export const SheetManagerModal: React.FC<SheetManagerModalProps> = ({
         <>
           <span className="text-xs text-muted">
             Total Sheets: <span className="font-mono text-foreground">{localSheets.length}</span>
+            <span className="mx-2 text-border">·</span>
+            Print Size: <span className="font-mono text-sky-300">{sheetGeometry.titleBlockLabel}</span>
           </span>
           <div className="flex items-center gap-2">
             <Button size="sm" variant="ghost" onPress={onClose}>
@@ -230,6 +262,13 @@ export const SheetManagerModal: React.FC<SheetManagerModalProps> = ({
                     <span>{sheet.devices.length} devs</span>
                     <span>•</span>
                     <span>{sheet.cables.length} cables</span>
+                    {(() => {
+                      const oob = getSheetOobDeviceCount(sheet);
+                      if (oob === 0) return null;
+                      return (
+                        <span className="text-amber-300">• {oob} outside margin</span>
+                      );
+                    })()}
                   </div>
                 </div>
 
