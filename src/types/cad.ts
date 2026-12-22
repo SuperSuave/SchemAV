@@ -302,14 +302,47 @@ export interface PreflightSettings {
   disabledRules?: Partial<Record<PreflightRuleId, PreflightRuleException>>;
 }
 
+export type AnnotationStatus = 'open' | 'resolved' | 'approved';
+export type AnnotationKind = 'pin' | 'redline';
+export type AnnotationTargetType = 'sheet' | 'device' | 'cable';
+
+export interface AnnotationReply {
+  id: string;
+  author: string;
+  comment: string;
+  createdAt: string;
+}
+
+export type RedlineShape = 'rectangle' | 'arrow' | 'freehand';
+
+export interface RedlineMarkup {
+  shape: RedlineShape;
+  points: Array<{ x: number; y: number }>;
+  color: string;
+  strokeWidth?: number;
+}
+
 export interface AnnotationPin {
   id: string;
   x: number;
   y: number;
   author: string;
   comment: string;
-  status: 'open' | 'resolved' | 'approved';
+  status: AnnotationStatus;
   createdAt: string;
+  /** Pin comment (default) or drawn redline markup. */
+  kind?: AnnotationKind;
+  /** What the comment refers to. Missing targetType means 'sheet' for older data. */
+  targetType?: AnnotationTargetType;
+  targetId?: string;
+  targetLabel?: string;
+  replies?: AnnotationReply[];
+  redline?: RedlineMarkup;
+  resolvedBy?: string;
+  resolvedAt?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  updatedAt?: string;
 }
 
 export type CableSymbolCategory = 'textbox' | 'avixa' | 'page-ref';
@@ -534,6 +567,8 @@ export interface ProjectMetadata {
     signed: boolean;
     signee: string;
     signedAt?: string;
+    /** ISO timestamp used to resolve approve/revoke conflicts during team sync. */
+    updatedAt?: string;
   };
   commissioningSignOff?: ProjectCommissioningSignOff;
   /** Project-wide Location Map positions, cable routes, and length rules. */

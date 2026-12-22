@@ -382,3 +382,131 @@ test('use-incoming replaces only the targeted sheet while keeping other local sh
   assert.equal(result.sheets[1].id, 'sheet-control');
   assert.equal(result.summary.sheetsReplaced, 1);
 });
+
+test('sign-off merge propagates revocations and newer signers while blocking approval with open items', () => {
+  const cleanSheets = makeBaseSheets();
+  cleanSheets[0].annotations = [];
+
+  const planFor = (analysis: ReturnType<typeof analyzeProjectMerge>) => ({
+    sheetActions: analysis.defaultSheetActions,
+    mergeRevisions: analysis.defaultMergeRevisions,
+    updateTitleBlock: analysis.defaultUpdateTitleBlock,
+    adoptSignOff: analysis.defaultAdoptSignOff,
+  });
+
+  const signedLocal = makeBaseMetadata();
+  signedLocal.signOff = {
+    signed: true,
+    signee: 'Lead A',
+    signedAt: '2026-12-22',
+    updatedAt: '2026-12-22T10:00:00.000Z',
+  };
+  const revokedIncoming = {
+    ...makeBaseMetadata(),
+    signOff: {
+      signed: false,
+      signee: '',
+      updatedAt: '2026-12-22T11:00:00.000Z',
+    },
+  };
+
+  // Newer revocation overrides a local signature.
+  const revokeAnalysis = analyzeProjectMerge(
+    cleanSheets,
+    signedLocal,
+    cleanSheets,
+    revokedIncoming
+  );
+  assert.equal(revokeAnalysis.defaultAdoptSignOff, true);
+  const revokedResult = applyProjectMerge(
+    cleanSheets,
+    signedLocal,
+    cleanSheets,
+    revokedIncoming,
+    planFor(revokeAnalysis)
+  );
+  assert.equal(revokedResult.metadata.signOff?.signed, false);
+  assert.equal(revokedResult.summary.signOffUpdated, true);
+
+  // A stale signed snapshot must not re-approve the local revocation.
+  const localRevoked = { ...makeBaseMetadata(), signOff: revokedIncoming.signOff };
+  const staleAnalysis = analyzeProjectMerge(
+    cleanSheets,
+    localRevoked,
+    cleanSheets,
+    signedLocal
+  );
+  assert.equal(staleAnalysis.defaultAdoptSignOff, false);
+  const staleResult = applyProjectMerge(
+    cleanSheets,
+    localRevoked,
+    cleanSheets,
+    signedLocal,
+    planFor(staleAnalysis)
+  );
+  assert.equal(staleResult.metadata.signOff?.signed, false);
+  assert.equal(staleResult.summary.signOffUpdated, false);
+
+  // A newer signature from another reviewer replaces an older signature.
+  const newerSignedIncoming = {
+    ...makeBaseMetadata(),
+    signOff: {
+      signed: true,
+      signee: 'Lead B',
+      signedAt: '2026-12-22',
+      updatedAt: '2026-12-22T12:00:00.000Z',
+    },
+  };
+  const signerAnalysis = analyzeProjectMerge(
+    cleanSheets,
+    signedLocal,
+    cleanSheets,
+    newerSignedIncoming
+  );
+  assert.equal(signerAnalysis.defaultAdoptSignOff, true);
+  const signerResult = applyProjectMerge(
+    cleanSheets,
+    signedLocal,
+    cleanSheets,
+    newerSignedIncoming,
+    planFor(signerAnalysis)
+  );
+  assert.equal(signerResult.metadata.signOff?.signed, true);
+  assert.equal(signerResult.metadata.signOff?.signee, 'Lead B');
+
+  // Merging a signed snapshot with a preserved local open comment invalidates sign-off
+  // and bumps the version so the same snapshot cannot re-approve on the next sync.
+  const sheetsWithOpen = makeBaseSheets();
+  const openResult = applyProjectMerge(
+    sheetsWithOpen,
+    makeBaseMetadata(),
+    sheetsWithOpen,
+    newerSignedIncoming,
+    {
+      sheetActions: { 'sheet-audio': 'merge-additive' },
+      mergeRevisions: false,
+      updateTitleBlock: false,
+      adoptSignOff: true,
+    }
+  );
+  assert.equal(openResult.metadata.signOff?.signed, false);
+  assert.equal(openResult.summary.signOffUpdated, true);
+  assert.equal(openResult.sheets[0].annotations.some((pin) => pin.status === 'open'), true);
+
+  const repeatAnalysis = analyzeProjectMerge(
+    openResult.sheets,
+    openResult.metadata,
+    sheetsWithOpen,
+    newerSignedIncoming
+  );
+  assert.equal(repeatAnalysis.defaultAdoptSignOff, false);
+  const repeatResult = applyProjectMerge(
+    openResult.sheets,
+    openResult.metadata,
+    sheetsWithOpen,
+    newerSignedIncoming,
+    planFor(repeatAnalysis)
+  );
+  assert.equal(repeatResult.metadata.signOff?.signed, false);
+  assert.equal(repeatResult.summary.signOffUpdated, false);
+});

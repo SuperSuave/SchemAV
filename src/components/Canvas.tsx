@@ -4,6 +4,8 @@ import {
   CableConnection,
   PortDefinition,
   AnnotationPin,
+  RedlineMarkup,
+  RedlineShape,
   CanvasSymbol,
   ValidationIssue,
   DeviceTemplate,
@@ -98,7 +100,24 @@ import {
   toggleStereoChannel,
 } from '../utils/cableLabeling';
 import {
+  applyAnnotationStatus,
+  buildFreehandPath,
+  createReviewAnnotation,
+  DEFAULT_REDLINE_COLOR,
+  getAnnotationKind,
+  getAnnotationTargetLabel,
+  getAnnotationTargetType,
+  getArrowHeadPoints,
+  getRedlineBounds,
+  getRedlineShapeLabel,
+  isRedlineLargeEnough,
+  makeRedlineMarkup,
+  REDLINE_COLORS,
+  resolveAnnotationPosition,
+} from '../utils/review';
+import {
   AlertTriangle,
+  Highlighter,
   CheckCircle2,
   XCircle,
   Trash2,
@@ -175,6 +194,71 @@ import {
   hasExceededDragThreshold,
 } from '../utils/canvasNavigation';
 
+const RedlineShapeSvg: React.FC<{ redline: RedlineMarkup; preview?: boolean }> = ({
+  redline,
+  preview = false,
+}) => {
+  const color = redline.color || DEFAULT_REDLINE_COLOR;
+  const strokeWidth = redline.strokeWidth || 6;
+  const points = redline.points || [];
+  if (points.length === 0) return null;
+
+  if (redline.shape === 'rectangle') {
+    const bounds = getRedlineBounds(points);
+    return (
+      <rect
+        x={bounds.x}
+        y={bounds.y}
+        width={Math.max(bounds.width, 4)}
+        height={Math.max(bounds.height, 4)}
+        rx={10}
+        fill={color}
+        fillOpacity={preview ? 0.05 : 0.08}
+        stroke={color}
+        strokeWidth={strokeWidth}
+        strokeDasharray={preview ? '16 10' : undefined}
+      />
+    );
+  }
+
+  if (redline.shape === 'arrow') {
+    const start = points[0];
+    const end = points[points.length - 1];
+    if (!start || !end) return null;
+    return (
+      <g opacity={preview ? 0.75 : 1}>
+        <line
+          x1={start.x}
+          y1={start.y}
+          x2={end.x}
+          y2={end.y}
+          stroke={color}
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeDasharray={preview ? '16 10' : undefined}
+        />
+        <polygon
+          points={getArrowHeadPoints(start, end, Math.max(18, strokeWidth * 3))}
+          fill={color}
+        />
+      </g>
+    );
+  }
+
+  return (
+    <path
+      d={buildFreehandPath(points)}
+      fill="none"
+      stroke={color}
+      strokeWidth={strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      strokeDasharray={preview ? '16 10' : undefined}
+      opacity={preview ? 0.75 : 1}
+    />
+  );
+};
+
 interface CanvasProps {
   devices: PlacedDevice[];
   cables: CableConnection[];
@@ -233,6 +317,8 @@ interface CanvasProps {
     isSourceOutput?: boolean
   ) => void;
   onOpenSmartTap?: () => void;
+  annotationAuthor?: string;
+  canEditAnnotations?: boolean;
   metadata?: ProjectMetadata;
   onOpenProjectMetadata?: () => void;
   onOpenSheetManager?: () => void;
@@ -282,6 +368,8 @@ export const Canvas: React.FC<CanvasProps> = ({
   onNavigateToSheet,
   onCreateCrossSheetCable,
   onOpenSmartTap,
+  annotationAuthor = 'AV Engineer',
+  canEditAnnotations = true,
   onZoomChange,
   metadata,
   onOpenProjectMetadata,
@@ -688,6 +776,22 @@ export const Canvas: React.FC<CanvasProps> = ({
   const [pendingAnnotationPos, setPendingAnnotationPos] = useState<Point | null>(null);
   const [annotationText, setAnnotationText] = useState('');
 
+  // Redline markup drawing state
+  const [redlineShape, setRedlineShape] = useState<RedlineShape>('rectangle');
+  const [redlineColor, setRedlineColor] = useState<string>(DEFAULT_REDLINE_COLOR);
+  const [draftRedline, setDraftRedline] = useState<{
+    start: Point;
+    current: Point;
+    points: Point[];
+  } | null>(null);
+  const draftRedlineRef = useRef<{ start: Point; current: Point; points: Point[] } | null>(null);
+  const [pendingRedline, setPendingRedline] = useState<{
+    shape: RedlineShape;
+    points: Point[];
+    color: string;
+  } | null>(null);
+  const [redlineNote, setRedlineNote] = useState('');
+
   // Editing device modal / popover
   const [editingDevice, setEditingDevice] = useState<PlacedDevice | null>(null);
   const [selectedPropEuroblockKey, setSelectedPropEuroblockKey] = useState<string | null>(null);
@@ -718,10 +822,12 @@ export const Canvas: React.FC<CanvasProps> = ({
   );
 
   useEscapeDismiss(
-    Boolean(selectionBox || draftZone),
+    Boolean(selectionBox || draftZone || draftRedline),
     () => {
       setSelectionBox(null);
       setDraftZone(null);
+      draftRedlineRef.current = null;
+      setDraftRedline(null);
     },
     ESCAPE_PRIORITY.GESTURE
   );
@@ -838,6 +944,22 @@ export const Canvas: React.FC<CanvasProps> = ({
       return;
     }
 
+    if (e.button === 0 && currentTool === 'redline' && !isCommissionMode) {
+      if (!canEditAnnotations) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const coords = getCanvasCoords(e.clientX, e.clientY);
+      setPendingDeviceDrag(null);
+      const draft = { start: coords, current: coords, points: [coords] };
+      draftRedlineRef.current = draft;
+      setDraftRedline(draft);
+      if (wiringStart) {
+        setWiringStart(null);
+        setWirePreviewValidation(null);
+      }
+      return;
+    }
+
     if (
       e.button === 0 &&
       currentTool !== 'pan' &&
@@ -932,7 +1054,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       if (isCanvasBackground) {
         if (isCommissionMode) {
           onSelectElement(null, null);
-        } else if (currentTool === 'annotate') {
+        } else if (currentTool === 'annotate' && canEditAnnotations) {
           const coords = getCanvasCoords(e.clientX, e.clientY);
           setPendingAnnotationPos(coords);
         } else if (currentTool === 'symbol') {
@@ -988,6 +1110,8 @@ export const Canvas: React.FC<CanvasProps> = ({
       !draggingWaypoint &&
       !selectionBox &&
       !draftZone &&
+      !draftRedline &&
+      !draftRedlineRef.current &&
       !draggingZone &&
       !resizingZone &&
       activeDraggingIds.length === 0 &&
@@ -998,6 +1122,28 @@ export const Canvas: React.FC<CanvasProps> = ({
     }
 
     const coords = getCanvasCoords(e.clientX, e.clientY);
+
+    // 00. Live drafting redline markup
+    const activeRedlineDraft = draftRedlineRef.current;
+    if (activeRedlineDraft) {
+      let nextDraft: { start: Point; current: Point; points: Point[] };
+      if (redlineShape === 'freehand') {
+        const lastPoint = activeRedlineDraft.points[activeRedlineDraft.points.length - 1];
+        const minStep = snapToGrid ? 20 : 10;
+        const shouldAppend =
+          !lastPoint || Math.hypot(coords.x - lastPoint.x, coords.y - lastPoint.y) >= minStep;
+        const nextPoints =
+          shouldAppend && activeRedlineDraft.points.length < 240
+            ? [...activeRedlineDraft.points, coords]
+            : activeRedlineDraft.points;
+        nextDraft = { ...activeRedlineDraft, current: coords, points: nextPoints };
+      } else {
+        nextDraft = { ...activeRedlineDraft, current: coords };
+      }
+      draftRedlineRef.current = nextDraft;
+      setDraftRedline(nextDraft);
+      return;
+    }
 
     // 00a. Live drafting a new Location Boundary Zone
     if (draftZone) {
@@ -1465,6 +1611,31 @@ export const Canvas: React.FC<CanvasProps> = ({
       setResizingZone(null);
     }
 
+    // Finalize redline markup drawing
+    const finishedRedlineDraft = draftRedlineRef.current;
+    if (finishedRedlineDraft) {
+      const draft = finishedRedlineDraft;
+      draftRedlineRef.current = null;
+      setDraftRedline(null);
+      if (
+        currentTool === 'redline' &&
+        canEditAnnotations &&
+        isRedlineLargeEnough(redlineShape, draft.start, draft.current, draft.points)
+      ) {
+        const markup = makeRedlineMarkup(
+          redlineShape,
+          redlineShape === 'freehand' ? draft.points : [draft.start, draft.current],
+          redlineColor
+        );
+        setPendingRedline({
+          shape: markup.shape,
+          points: markup.points,
+          color: markup.color || redlineColor,
+        });
+        setRedlineNote('');
+      }
+    }
+
     // Finalize manual Location Zone drawing
     if (draftZone && onUpdateLocationGroups) {
       const minX = Math.min(draftZone.start.x, draftZone.current.x);
@@ -1630,23 +1801,29 @@ export const Canvas: React.FC<CanvasProps> = ({
     draggingWaypoint !== null ||
     draggingSymbol !== null ||
     draftZone !== null ||
+    draftRedline !== null ||
     draggingZone !== null ||
     resizingZone !== null;
 
+  const shouldTrackWindowMouse =
+    hasActiveWindowDrag || (currentTool === 'redline' && !isCommissionMode);
+
   useEffect(() => {
-    if (!hasActiveWindowDrag) return;
+    if (!shouldTrackWindowMouse) return;
     const onWinMove = (ev: MouseEvent) => latestDragHandlersRef.current.move(ev);
     const onWinUp = () => latestDragHandlersRef.current.up();
 
-    window.addEventListener('mousemove', onWinMove);
-    window.addEventListener('mouseup', onWinUp);
-    window.addEventListener('blur', onWinUp);
+    // Capture phase guarantees drags finish even when the pointer releases over
+    // a device/port handler that stops mouseup propagation.
+    window.addEventListener('mousemove', onWinMove, true);
+    window.addEventListener('mouseup', onWinUp, true);
+    window.addEventListener('blur', onWinUp, true);
     return () => {
-      window.removeEventListener('mousemove', onWinMove);
-      window.removeEventListener('mouseup', onWinUp);
-      window.removeEventListener('blur', onWinUp);
+      window.removeEventListener('mousemove', onWinMove, true);
+      window.removeEventListener('mouseup', onWinUp, true);
+      window.removeEventListener('blur', onWinUp, true);
     };
-  }, [hasActiveWindowDrag]);
+  }, [shouldTrackWindowMouse]);
 
   // Start dragging a device (supports dragging all selected devices together)
   const handleStartDeviceDrag = (deviceId: string, e: React.MouseEvent) => {
@@ -2082,6 +2259,25 @@ export const Canvas: React.FC<CanvasProps> = ({
   const liveMajorGridStep = 100 * liveVp.zoom;
   const liveGridTile = computeGridTileOffset(liveVp.x, liveVp.y, liveVp.zoom);
 
+  const resolvePinPosition = (pin: AnnotationPin): Point => {
+    const targetType = getAnnotationTargetType(pin);
+    let deviceWidth: number | undefined;
+    if (targetType === 'device' && pin.targetId) {
+      const device = devices.find((entry) => entry.id === pin.targetId);
+      if (device) {
+        deviceWidth = getDeviceLayout(device, {
+          wiredPortIds: wiredPortMap.get(device.id),
+          euroblockMode,
+        }).deviceWidth;
+      }
+    }
+    const cablePoint =
+      targetType === 'cable' && pin.targetId
+        ? cableRouteMap.get(pin.targetId)?.pathResult?.midPoint || null
+        : null;
+    return resolveAnnotationPosition(pin, { devices }, { deviceWidth, cablePoint });
+  };
+
   return (
     <div
       ref={containerRef}
@@ -2104,7 +2300,10 @@ export const Canvas: React.FC<CanvasProps> = ({
           ? 'cursor-grabbing'
           : isPanLocked
           ? 'cursor-grab'
-          : currentTool === 'wire' || currentTool === 'symbol' || currentTool === 'zone'
+          : currentTool === 'wire' ||
+              currentTool === 'symbol' ||
+              currentTool === 'zone' ||
+              currentTool === 'redline'
           ? 'cursor-crosshair'
           : currentTool === 'annotate'
           ? 'cursor-cell'
@@ -3893,53 +4092,152 @@ export const Canvas: React.FC<CanvasProps> = ({
           />
         )}
 
-        {/* Render Review Annotation Pins */}
-        {annotations.map((pin, idx) => (
-          <div
-            key={pin.id}
-            style={{ transform: `translate(${pin.x}px, ${pin.y}px)` }}
-            className="absolute z-25 group"
-          >
-            <div
-              className={`w-6 h-6 rounded-full flex items-center justify-center font-bold text-[10px] text-white shadow-lg cursor-pointer ${
-                pin.status === 'approved'
-                  ? 'bg-emerald-600 ring-2 ring-emerald-400'
-                  : 'bg-amber-600 ring-2 ring-amber-400'
-              }`}
-            >
-              {idx + 1}
-            </div>
+        {/* Redline markup drawn directly on the sheet (under annotation pins) */}
+        <svg
+          className="pointer-events-none absolute left-0 top-0 z-20 overflow-visible"
+          width={sheetGeometry.widthPx}
+          height={sheetGeometry.heightPx}
+          viewBox={`0 0 ${sheetGeometry.widthPx} ${sheetGeometry.heightPx}`}
+          aria-hidden="true"
+        >
+          {annotations.map((pin) =>
+            getAnnotationKind(pin) === 'redline' && pin.redline ? (
+              <RedlineShapeSvg key={`redline-${pin.id}`} redline={pin.redline} />
+            ) : null
+          )}
+          {draftRedline && currentTool === 'redline' && (
+            <RedlineShapeSvg
+              redline={makeRedlineMarkup(
+                redlineShape,
+                redlineShape === 'freehand'
+                  ? [...draftRedline.points, draftRedline.current]
+                  : [draftRedline.start, draftRedline.current],
+                redlineColor
+              )}
+              preview
+            />
+          )}
+        </svg>
 
-            {/* Hover Tooltip Card */}
-            <Surface className="hidden group-hover:block absolute left-7 top-0 w-64 bg-surface/95 border border-border rounded-lg p-2.5 shadow-xl text-xs z-30 backdrop-blur-md">
-              <div className="flex items-center justify-between mb-1">
-                <span className="font-semibold text-foreground">{pin.author}</span>
-                <span className="text-[10px] text-muted">{pin.createdAt}</span>
+        {/* Render Review Annotation Pins (comments and redline markers) */}
+        {annotations.map((pin, idx) => {
+          const position = resolvePinPosition(pin);
+          const isRedline = getAnnotationKind(pin) === 'redline';
+          const targetType = getAnnotationTargetType(pin);
+          const targetLabel = getAnnotationTargetLabel(pin);
+          const pinBadgeClass =
+            pin.status === 'approved'
+              ? 'bg-emerald-600 ring-2 ring-emerald-400'
+              : pin.status === 'resolved'
+              ? 'bg-sky-600 ring-2 ring-sky-400'
+              : isRedline
+              ? 'bg-rose-600 ring-2 ring-rose-400'
+              : 'bg-amber-600 ring-2 ring-amber-400';
+          return (
+            <div
+              key={pin.id}
+              data-annotation-pin={pin.id}
+              style={{ transform: `translate(${position.x}px, ${position.y}px)` }}
+              className="absolute z-25 group"
+            >
+              <div
+                className={`w-6 h-6 flex items-center justify-center font-bold text-[10px] text-white shadow-lg cursor-pointer ${pinBadgeClass} ${
+                  isRedline ? 'rounded-md' : 'rounded-full'
+                }`}
+              >
+                {idx + 1}
               </div>
-              <p className="text-muted text-[11px] mb-2">{pin.comment}</p>
-              <div className="flex items-center justify-between text-[10px]">
-                <Chip
-                  size="sm"
-                  variant="soft"
-                  color={pin.status === 'approved' ? 'success' : 'warning'}
-                  className="capitalize font-mono text-[10px] h-5"
-                >
-                  {pin.status}
-                </Chip>
-                <Button
-                  size="sm"
-                  variant="danger-soft"
-                  onPress={() => {
-                    onUpdateAnnotations(annotations.filter((a) => a.id !== pin.id));
-                  }}
-                  className="h-6 px-2 text-[10px]"
-                >
-                  Delete
-                </Button>
-              </div>
-            </Surface>
-          </div>
-        ))}
+
+              {/* Hover Tooltip Card */}
+              <Surface className="hidden group-hover:block absolute left-7 top-0 w-72 bg-surface/95 border border-border rounded-lg p-2.5 shadow-xl text-xs z-30 backdrop-blur-md">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <span className="font-semibold text-foreground truncate">{pin.author}</span>
+                  <span className="text-[10px] text-muted shrink-0">{pin.createdAt}</span>
+                </div>
+                {(isRedline || targetType !== 'sheet') && (
+                  <div className="flex flex-wrap gap-1 mb-1.5">
+                    {isRedline && pin.redline && (
+                      <Chip
+                        size="sm"
+                        variant="soft"
+                        color="danger"
+                        className="font-mono text-[10px] h-5"
+                      >
+                        Redline · {getRedlineShapeLabel(pin.redline.shape)}
+                      </Chip>
+                    )}
+                    {targetType !== 'sheet' && (
+                      <Chip
+                        size="sm"
+                        variant="soft"
+                        color="accent"
+                        className="font-mono text-[10px] h-5"
+                      >
+                        {targetType === 'device' ? 'Device' : 'Cable'} · {targetLabel}
+                      </Chip>
+                    )}
+                  </div>
+                )}
+                <p className="text-muted text-[11px] mb-2 break-words">{pin.comment}</p>
+                {pin.replies && pin.replies.length > 0 && (
+                  <p className="text-[10px] text-muted mb-2 truncate">
+                    {pin.replies.length} repl{pin.replies.length === 1 ? 'y' : 'ies'} ·{' '}
+                    {pin.replies[pin.replies.length - 1].author}:{' '}
+                    {pin.replies[pin.replies.length - 1].comment}
+                  </p>
+                )}
+                <div className="flex items-center justify-between gap-2 text-[10px]">
+                  <Chip
+                    size="sm"
+                    variant="soft"
+                    color={
+                      pin.status === 'approved'
+                        ? 'success'
+                        : pin.status === 'resolved'
+                        ? 'accent'
+                        : 'warning'
+                    }
+                    className="capitalize font-mono text-[10px] h-5"
+                  >
+                    {pin.status}
+                  </Chip>
+                  {canEditAnnotations && (
+                    <div className="flex items-center gap-1">
+                      {pin.status === 'open' && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onPress={() => {
+                            onUpdateAnnotations(
+                              annotations.map((entry) =>
+                                entry.id === pin.id
+                                  ? applyAnnotationStatus(entry, 'resolved', annotationAuthor)
+                                  : entry
+                              )
+                            );
+                          }}
+                          className="h-6 px-2 text-[10px]"
+                        >
+                          Resolve
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="danger-soft"
+                        onPress={() => {
+                          onUpdateAnnotations(annotations.filter((a) => a.id !== pin.id));
+                        }}
+                        className="h-6 px-2 text-[10px]"
+                      >
+                        Delete
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </Surface>
+            </div>
+          );
+        })}
       </div>
 
       {/* Pan Surface Shield: sits above canvas world (z-10) and below floating HUDs (z-30+)
@@ -4139,6 +4437,62 @@ export const Canvas: React.FC<CanvasProps> = ({
               <span>Arrange by Location</span>
             </Button>
           )}
+          <Separator orientation="vertical" className="h-4" />
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={() => onSelectTool?.('select')}
+            className="h-6 px-2 text-[10px] text-muted shrink-0"
+          >
+            Done
+          </Button>
+        </Surface>
+      )}
+
+      {/* Floating Bottom Redline Tool HUD when Redline Tool (R) is active */}
+      {!isCommissionMode && currentTool === 'redline' && !wiringStart && (
+        <Surface
+          data-testid="redline-tool-hud"
+          data-canvas-hud="true"
+          className="absolute bottom-5 left-1/2 -translate-x-1/2 bg-surface/95 border border-rose-500/40 px-3 py-2 rounded-xl shadow-2xl flex items-center gap-2 z-40 backdrop-blur-md text-xs select-none max-w-[94%] overflow-x-auto"
+        >
+          <div className="flex items-center gap-1.5 text-rose-300 shrink-0">
+            <Highlighter className="w-3.5 h-3.5 text-rose-400" />
+            <span className="font-medium whitespace-nowrap">Drag on canvas to draw a redline</span>
+          </div>
+          <Separator orientation="vertical" className="h-4" />
+          <div className="flex items-center gap-1 shrink-0">
+            {(['rectangle', 'arrow', 'freehand'] as RedlineShape[]).map((shape) => (
+              <Button
+                key={shape}
+                size="sm"
+                variant={redlineShape === shape ? 'primary' : 'secondary'}
+                aria-label={`Redline shape ${getRedlineShapeLabel(shape)}`}
+                aria-pressed={redlineShape === shape}
+                onPress={() => setRedlineShape(shape)}
+                className="h-6 px-2 text-[10px] rounded-md whitespace-nowrap shrink-0"
+              >
+                {getRedlineShapeLabel(shape)}
+              </Button>
+            ))}
+          </div>
+          <Separator orientation="vertical" className="h-4" />
+          <div className="flex items-center gap-1.5 shrink-0">
+            {REDLINE_COLORS.map((color) => (
+              <button
+                key={color}
+                type="button"
+                aria-label={`Redline color ${color}`}
+                aria-pressed={redlineColor === color}
+                title={`Redline color ${color}`}
+                onClick={() => setRedlineColor(color)}
+                className={`h-4 w-4 rounded-full border transition-transform cursor-pointer ${
+                  redlineColor === color ? 'ring-2 ring-white/80 scale-110 border-white' : 'border-white/40'
+                }`}
+                style={{ backgroundColor: color }}
+              />
+            ))}
+          </div>
           <Separator orientation="vertical" className="h-4" />
           <Button
             size="sm"
@@ -5214,16 +5568,13 @@ export const Canvas: React.FC<CanvasProps> = ({
               size="sm"
               variant="primary"
               onPress={() => {
-                if (pendingAnnotationPos && annotationText.trim()) {
-                  const newPin: AnnotationPin = {
-                    id: `pin-${Date.now()}`,
+                if (pendingAnnotationPos && annotationText.trim() && canEditAnnotations) {
+                  const newPin = createReviewAnnotation({
                     x: pendingAnnotationPos.x,
                     y: pendingAnnotationPos.y,
-                    author: 'AV Engineer',
-                    comment: annotationText.trim(),
-                    status: 'open',
-                    createdAt: new Date().toISOString().split('T')[0],
-                  };
+                    author: annotationAuthor,
+                    comment: annotationText,
+                  });
                   onUpdateAnnotations([...annotations, newPin]);
                 }
                 setPendingAnnotationPos(null);
@@ -5246,6 +5597,78 @@ export const Canvas: React.FC<CanvasProps> = ({
             autoFocus
             className="w-full text-xs"
           />
+        </div>
+      </AppModal>
+
+      {/* Pending Redline Markup Modal */}
+      <AppModal
+        isOpen={Boolean(pendingRedline)}
+        onClose={() => {
+          setPendingRedline(null);
+          setRedlineNote('');
+        }}
+        maxWidthClass="max-w-md"
+        icon={<Highlighter className="w-4 h-4" />}
+        title="Add Redline Markup"
+        subtitle={
+          pendingRedline
+            ? `${getRedlineShapeLabel(pendingRedline.shape)} markup on this sheet`
+            : undefined
+        }
+        footer={
+          <>
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() => {
+                setPendingRedline(null);
+                setRedlineNote('');
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              onPress={() => {
+                if (pendingRedline && canEditAnnotations) {
+                  const newPin = createReviewAnnotation({
+                    author: annotationAuthor,
+                    comment: redlineNote,
+                    redline: {
+                      shape: pendingRedline.shape,
+                      points: pendingRedline.points,
+                      color: pendingRedline.color,
+                      strokeWidth: 6,
+                    },
+                  });
+                  onUpdateAnnotations([...annotations, newPin]);
+                }
+                setPendingRedline(null);
+                setRedlineNote('');
+              }}
+            >
+              Save Redline
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2">
+          <Label className="text-[10px] font-mono uppercase text-muted block">
+            Redline Note (optional)
+          </Label>
+          <TextArea
+            aria-label="Redline markup comment"
+            value={redlineNote}
+            onChange={(e) => setRedlineNote(e.target.value)}
+            placeholder="e.g. Move this block left to clear the raceway..."
+            rows={3}
+            autoFocus
+            className="w-full text-xs"
+          />
+          <p className="text-[10px] text-muted">
+            The markup appears on the canvas and in the Design Review list. Resolve it before sign-off approval.
+          </p>
         </div>
       </AppModal>
 

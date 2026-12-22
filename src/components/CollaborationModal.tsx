@@ -27,6 +27,7 @@ import {
 } from '@heroui/react';
 import { AppCheckbox, AppModal, AppSelect, SelectOption } from './ui/HeroHelpers';
 import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
+import { isReviewReadyForApproval } from '../utils/review';
 import {
   analyzeProjectMerge,
   applyProjectMerge,
@@ -42,6 +43,7 @@ interface CollaborationModalProps {
   onClose: () => void;
   sheets: CanvasSheet[];
   metadata: ProjectMetadata;
+  canEdit?: boolean;
   onUpdateMetadata?: (meta: ProjectMetadata) => void;
   onImportProject: (
     sheets: CanvasSheet[],
@@ -158,6 +160,7 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
   onClose,
   sheets,
   metadata,
+  canEdit = true,
   onUpdateMetadata,
   onImportProject,
   canUndoLastImport = false,
@@ -251,23 +254,28 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
     setPastedJson('');
   };
 
+  const allAnnotations = sheets.flatMap((s) =>
+    (s.annotations || []).map((a) => ({ ...a, sheetName: s.name, sheetNumber: s.sheetNumber }))
+  );
+  const openAnnotationsCount = allAnnotations.filter((a) => a.status === 'open').length;
+  const reviewReadyForApproval = isReviewReadyForApproval(sheets);
+
   const persistSignOff = (signed: boolean, signee: string) => {
+    if (!canEdit) return;
+    if (signed && !reviewReadyForApproval) return;
+    const now = new Date();
     onUpdateMetadata?.({
       ...metadata,
       signOff: {
         signed,
         signee,
         signedAt: signed
-          ? metadata.signOff?.signedAt || new Date().toISOString().split('T')[0]
+          ? metadata.signOff?.signedAt || now.toISOString().split('T')[0]
           : undefined,
+        updatedAt: now.toISOString(),
       },
     });
   };
-
-  const allAnnotations = sheets.flatMap((s) =>
-    s.annotations.map((a) => ({ ...a, sheetName: s.name, sheetNumber: s.sheetNumber }))
-  );
-  const openAnnotationsCount = allAnnotations.filter((a) => a.status === 'open').length;
 
   const handleExportJson = () => {
     const bundle = {
@@ -892,13 +900,25 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
                 Digitally seal this wiring schematic and signal flow diagram for client submittal,
                 conduit raceway verification, and field installation.
               </p>
+              {!stampSigned && openAnnotationsCount > 0 && (
+                <p className="text-[11px] text-amber-300">
+                  Resolve {openAnnotationsCount} open review item{openAnnotationsCount === 1 ? '' : 's'} before sealing this design.
+                </p>
+              )}
+              {!canEdit && (
+                <p className="text-[11px] text-amber-300">
+                  Viewer mode is read-only. Switch to Editor or Owner to seal this design.
+                </p>
+              )}
 
               <div className="flex items-center gap-2 pt-1">
                 <Label className="text-[11px] text-muted shrink-0">Signee:</Label>
                 <Input
                   type="text"
                   value={engineerSignee}
+                  readOnly={!canEdit}
                   onChange={(e) => {
+                    if (!canEdit) return;
                     const next = e.target.value;
                     setEngineerSignee(next);
                     persistSignOff(stampSigned, next);
@@ -908,31 +928,44 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
               </div>
             </div>
 
-            <Button
-              variant="ghost"
-              onPress={() => {
-                const nextSigned = !stampSigned;
-                setStampSigned(nextSigned);
-                persistSignOff(nextSigned, engineerSignee);
-              }}
-              className={`h-auto py-3 px-4 rounded-xl border-2 border-dashed flex flex-col items-center justify-center text-center transition-all w-52 shrink-0 ${
-                stampSigned
-                  ? 'border-emerald-500 bg-emerald-950/25 text-emerald-400 hover:bg-emerald-950/35'
-                  : 'border-border hover:border-muted bg-surface text-muted'
-              }`}
+            <span
+              title={
+                !canEdit
+                  ? 'Viewer mode is read-only. Open Team Workspace to switch role.'
+                  : !stampSigned && openAnnotationsCount > 0
+                  ? `Resolve ${openAnnotationsCount} open review item${openAnnotationsCount === 1 ? '' : 's'} before sealing this design.`
+                  : undefined
+              }
+              className="shrink-0 w-52"
             >
-              <Award
-                className={`w-6 h-6 mb-1 ${stampSigned ? 'text-emerald-400' : 'text-muted'}`}
-              />
-              <span className="text-xs font-bold uppercase tracking-wider">
-                {stampSigned ? 'APPROVED FOR INSTALL' : 'CLICK TO SEAL'}
-              </span>
-              <span className="text-[9px] font-mono mt-0.5 opacity-85">
-                {stampSigned
-                  ? `${engineerSignee} · ${metadata.signOff?.signedAt || metadata.date}`
-                  : 'AVIXA / CTS-D Standard'}
-              </span>
-            </Button>
+              <Button
+                variant="ghost"
+                isDisabled={!canEdit || (!stampSigned && !reviewReadyForApproval)}
+                onPress={() => {
+                  if (!canEdit || (!stampSigned && !reviewReadyForApproval)) return;
+                  const nextSigned = !stampSigned;
+                  setStampSigned(nextSigned);
+                  persistSignOff(nextSigned, engineerSignee);
+                }}
+                className={`h-auto py-3 px-4 rounded-xl border-2 border-dashed flex flex-col items-center justify-center text-center transition-all w-full ${
+                  stampSigned
+                    ? 'border-emerald-500 bg-emerald-950/25 text-emerald-400 hover:bg-emerald-950/35'
+                    : 'border-border hover:border-muted bg-surface text-muted'
+                } ${!canEdit || (!stampSigned && !reviewReadyForApproval) ? 'opacity-50 cursor-not-allowed' : ''}`}
+              >
+                <Award
+                  className={`w-6 h-6 mb-1 ${stampSigned ? 'text-emerald-400' : 'text-muted'}`}
+                />
+                <span className="text-xs font-bold uppercase tracking-wider">
+                  {stampSigned ? 'APPROVED FOR INSTALL' : 'CLICK TO SEAL'}
+                </span>
+                <span className="text-[9px] font-mono mt-0.5 opacity-85">
+                  {stampSigned
+                    ? `${engineerSignee} · ${metadata.signOff?.signedAt || metadata.date}`
+                    : 'AVIXA / CTS-D Standard'}
+                </span>
+              </Button>
+            </span>
           </Card>
         </div>
 
@@ -989,8 +1022,9 @@ export const CollaborationModal: React.FC<CollaborationModalProps> = ({
                     <Button
                       size="sm"
                       variant="secondary"
+                      isDisabled={!canEdit}
                       onPress={() => onResolveAnnotation(pin.id)}
-                      className="h-7 px-2.5 text-[11px] hover:bg-emerald-600 hover:text-white gap-1 shrink-0"
+                      className={`h-7 px-2.5 text-[11px] hover:bg-emerald-600 hover:text-white gap-1 shrink-0 ${!canEdit ? 'opacity-50 cursor-not-allowed' : ''}`}
                     >
                       <CheckCircle2 className="w-3 h-3" />
                       <span>Resolve</span>

@@ -10,6 +10,8 @@ import {
   PlacedDevice,
   CableConnection,
   AnnotationPin,
+  AnnotationStatus,
+  AnnotationTargetType,
   CanvasSymbol,
   LocationGroup,
   DeviceTemplate,
@@ -112,6 +114,7 @@ import { RackElevationModal } from './components/RackElevationModal';
 import { TemplatesModal } from './components/TemplatesModal';
 import { PdfExportModal } from './components/PdfExportModal';
 import { CollaborationModal } from './components/CollaborationModal';
+import { ReviewModal } from './components/ReviewModal';
 import { ProjectMetadataModal } from './components/ProjectMetadataModal';
 import { SheetManagerModal } from './components/SheetManagerModal';
 import { NewProjectModal } from './components/NewProjectModal';
@@ -178,6 +181,15 @@ import { findConstantVoltageZones, optimizeZoneTaps } from './utils/constantVolt
 import { getCableLengthUnit, getMeasurementSystem } from './utils/measurementUnits';
 import { useViewportMode } from './utils/mobileField';
 import { buildWiredPortMap, isEuroblockPort, shouldExpandEuroblock } from './utils/euroblock';
+import {
+  appendAnnotationReply,
+  applyAnnotationStatus,
+  createAnnotationReply,
+  createReviewAnnotation,
+  getTargetAnchor,
+  isReviewReadyForApproval,
+  summarizeReview,
+} from './utils/review';
 import {
   computeFitToContentViewport,
   zoomAroundAnchor,
@@ -548,6 +560,7 @@ export default function App() {
   const [isTemplatesModalOpen, setIsTemplatesModalOpen] = useState(false);
   const [isPdfModalOpen, setIsPdfModalOpen] = useState(false);
   const [isCollabOpen, setIsCollabOpen] = useState(false);
+  const [isReviewOpen, setIsReviewOpen] = useState(false);
   const [lastImportUndo, setLastImportUndo] = useState<{
     sheets: CanvasSheet[];
     metadata: ProjectMetadata;
@@ -960,7 +973,11 @@ export default function App() {
     setWorkspaceMode(mode);
     if (mode === 'commission') {
       setCurrentTool((prev) =>
-        prev === 'wire' || prev === 'symbol' || prev === 'zone' || prev === 'annotate'
+        prev === 'wire' ||
+        prev === 'symbol' ||
+        prev === 'zone' ||
+        prev === 'annotate' ||
+        prev === 'redline'
           ? 'select'
           : prev
       );
@@ -2019,15 +2036,235 @@ export default function App() {
     [activeSheetId, activeColorStandard, sheets, euroblockMode, sheetGeometry.safeBounds]
   );
 
-  // Update annotations on active sheet
+  // --- DESIGN REVIEW: COMMENTS, REDLINES & APPROVALS ---
+  const reviewSummary = useMemo(() => summarizeReview(sheets), [sheets]);
+  const reviewAuthor = team.identity.name?.trim() || 'Team Member';
+
+  const invalidateApprovalIfNeeded = useCallback(() => {
+    setMetadata((prev) =>
+      prev.signOff?.signed
+        ? {
+            ...prev,
+            signOff: {
+              signed: false,
+              signee: '',
+              signedAt: undefined,
+              updatedAt: new Date().toISOString(),
+            },
+          }
+        : prev
+    );
+  }, [setMetadata]);
+
+  // Update annotations on active sheet (canvas pins, notes, and redlines)
   const handleUpdateAnnotations = useCallback(
     (newAnnotations: AnnotationPin[]) => {
+      if (!guardEdit()) return;
+      const previousAnnotations = sheets.find((s) => s.id === activeSheetId)?.annotations || [];
+      const hasNewOpenItem = newAnnotations.some(
+        (annotation) =>
+          annotation.status === 'open' &&
+          !previousAnnotations.some((previous) => previous.id === annotation.id)
+      );
       setSheets((prev) =>
         prev.map((s) => (s.id === activeSheetId ? { ...s, annotations: newAnnotations } : s))
       );
+      if (hasNewOpenItem) invalidateApprovalIfNeeded();
     },
-    [activeSheetId]
+    [activeSheetId, guardEdit, setSheets, sheets, invalidateApprovalIfNeeded]
   );
+
+  const handleAddReviewComment = useCallback(
+    (input: {
+      sheetId: string;
+      targetType: AnnotationTargetType;
+      targetId?: string;
+      comment: string;
+    }) => {
+      if (!guardEdit()) return;
+      const sheet = sheets.find((s) => s.id === input.sheetId);
+      if (!sheet) return;
+
+      let x: number | undefined;
+      let y: number | undefined;
+      if (input.targetType === 'sheet') {
+        const viewport = getVisibleCanvasSize();
+        const centerX = (viewport.width / 2 - pan.x) / zoom;
+        const centerY = (viewport.height / 2 - pan.y) / zoom;
+        const offset = ((sheet.annotations?.length || 0) % 6) * 28;
+        const bounds = sheetGeometry.safeBounds;
+        const nextX = Math.round((centerX + offset) / 20) * 20;
+        const nextY = Math.round((centerY + offset) / 20) * 20;
+        x = Math.min(Math.max(nextX, bounds.minX + 40), bounds.maxX - 320);
+        y = Math.min(Math.max(nextY, bounds.minY + 40), bounds.maxY - 160);
+      } else {
+        const anchor = getTargetAnchor(sheet, input.targetType, input.targetId);
+        x = anchor.x;
+        y = anchor.y;
+      }
+
+      const newPin = createReviewAnnotation({
+        sheet,
+        targetType: input.targetType,
+        targetId: input.targetId,
+        comment: input.comment,
+        author: reviewAuthor,
+        x,
+        y,
+      });
+      setSheets((prev) =>
+        prev.map((s) =>
+          s.id === sheet.id ? { ...s, annotations: [...(s.annotations || []), newPin] } : s
+        )
+      );
+      invalidateApprovalIfNeeded();
+    },
+    [
+      guardEdit,
+      sheets,
+      getVisibleCanvasSize,
+      pan.x,
+      pan.y,
+      zoom,
+      sheetGeometry.safeBounds,
+      reviewAuthor,
+      invalidateApprovalIfNeeded,
+    ]
+  );
+
+  const handleAddReviewReply = useCallback(
+    (sheetId: string, annotationId: string, comment: string) => {
+      if (!guardEdit()) return;
+      const reply = createAnnotationReply(reviewAuthor, comment);
+      setSheets((prev) =>
+        prev.map((s) =>
+          s.id === sheetId
+            ? {
+                ...s,
+                annotations: (s.annotations || []).map((pin) =>
+                  pin.id === annotationId ? appendAnnotationReply(pin, reply) : pin
+                ),
+              }
+            : s
+        )
+      );
+    },
+    [guardEdit, reviewAuthor]
+  );
+
+  const handleSetReviewAnnotationStatus = useCallback(
+    (sheetId: string, annotationId: string, status: AnnotationStatus) => {
+      if (!guardEdit()) return;
+      setSheets((prev) =>
+        prev.map((s) =>
+          s.id === sheetId
+            ? {
+                ...s,
+                annotations: (s.annotations || []).map((pin) =>
+                  pin.id === annotationId
+                    ? applyAnnotationStatus(pin, status, reviewAuthor)
+                    : pin
+                ),
+              }
+            : s
+        )
+      );
+      if (status === 'open') invalidateApprovalIfNeeded();
+    },
+    [guardEdit, reviewAuthor, invalidateApprovalIfNeeded]
+  );
+
+  const handleDeleteReviewAnnotation = useCallback(
+    (sheetId: string, annotationId: string) => {
+      if (!guardEdit()) return;
+      setSheets((prev) =>
+        prev.map((s) =>
+          s.id === sheetId
+            ? {
+                ...s,
+                annotations: (s.annotations || []).filter((pin) => pin.id !== annotationId),
+              }
+            : s
+        )
+      );
+    },
+    [guardEdit]
+  );
+
+  const handleApproveReviewSignOff = useCallback(() => {
+    if (!guardEdit()) return;
+    if (!isReviewReadyForApproval(sheets)) {
+      const latest = summarizeReview(sheets);
+      setZoneNotice({
+        message: `Resolve ${latest.open} open review item(s) before sign-off approval.`,
+      });
+      return;
+    }
+    const now = new Date();
+    setMetadata((prev) => ({
+      ...prev,
+      signOff: {
+        signed: true,
+        signee: reviewAuthor,
+        signedAt: now.toISOString().split('T')[0],
+        updatedAt: now.toISOString(),
+      },
+    }));
+    setZoneNotice({ message: 'Design approved for sign-off.' });
+  }, [guardEdit, sheets, reviewAuthor, setMetadata]);
+
+  const handleRevokeReviewSignOff = useCallback(() => {
+    if (!guardEdit()) return;
+    setMetadata((prev) => ({
+      ...prev,
+      signOff: {
+        signed: false,
+        signee: '',
+        signedAt: undefined,
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+    setZoneNotice({ message: 'Sign-off approval revoked.' });
+  }, [guardEdit, setMetadata]);
+
+  const handleNavigateReviewTarget = useCallback(
+    (sheetId: string, targetType: AnnotationTargetType, targetId?: string) => {
+      setIsReviewOpen(false);
+      setCurrentTool('select');
+      const sheet = sheets.find((s) => s.id === sheetId);
+      if (targetType === 'device' && targetId && sheet?.devices.some((d) => d.id === targetId)) {
+        handleFocusDevice(targetId, sheetId);
+        return;
+      }
+      if (targetType === 'cable' && targetId && sheet?.cables.some((c) => c.id === targetId)) {
+        handleFocusCable(targetId, sheetId);
+        return;
+      }
+      if (sheetId && sheetId !== activeSheetId) setActiveSheetId(sheetId);
+      setSelectedDeviceIds(new Set());
+      setSelectedCableId(null);
+      setSelectedSymbolId(null);
+      setSelectedLocationGroupId(null);
+      if (targetType !== 'sheet') {
+        setZoneNotice({
+          message: `The linked ${targetType} is no longer on ${
+            sheet?.sheetNumber || 'this sheet'
+          }. Showing the sheet instead.`,
+        });
+      }
+    },
+    [activeSheetId, handleFocusDevice, handleFocusCable, sheets]
+  );
+
+  const handleStartRedlineFromReview = useCallback(() => {
+    if (!guardEdit()) return;
+    setIsReviewOpen(false);
+    setWorkspaceMode('design');
+    setCurrentTool('redline');
+    setZoneNotice({
+      message: 'Redline tool active. Drag Box, Arrow, or Freehand markup on the sheet, then press Done.',
+    });
+  }, [guardEdit]);
 
   // Update cable/canvas symbols (Text Boxes, AVIXA, Page References) on active sheet
   const handleUpdateSymbols = useCallback(
@@ -2789,7 +3026,12 @@ export default function App() {
         if (workspaceMode !== 'commission' && keyLower === 's') setCurrentTool('symbol');
         if (workspaceMode !== 'commission' && keyLower === 'z') setCurrentTool('zone');
         if (keyLower === 't') setCurrentTool('tracer');
-        if (workspaceMode !== 'commission' && keyLower === 'c') setCurrentTool('annotate');
+        if (workspaceMode !== 'commission' && keyLower === 'c' && canEditRef.current) {
+          setCurrentTool('annotate');
+        }
+        if (workspaceMode !== 'commission' && keyLower === 'r' && canEditRef.current) {
+          setCurrentTool('redline');
+        }
       }
       if (e.shiftKey && (e.key === '!' || e.code === 'Digit1')) {
         e.preventDefault();
@@ -2851,6 +3093,12 @@ export default function App() {
     () => setCurrentTool('select'),
     ESCAPE_PRIORITY.TOOL
   );
+
+  useEffect(() => {
+    if (isViewerRole && (currentTool === 'redline' || currentTool === 'annotate')) {
+      setCurrentTool('select');
+    }
+  }, [isViewerRole, currentTool]);
 
   // Calculate live 70V / 100V overload status across project sheets
   const has70vOverload = useMemo(() => {
@@ -3045,6 +3293,9 @@ export default function App() {
             onRedo={requestRedo}
             onOpenCheckpoints={() => setIsCheckpointsOpen(true)}
             checkpointCount={checkpoints.length}
+            onOpenReview={() => setIsReviewOpen(true)}
+            openReviewCount={reviewSummary.open}
+            reviewApproved={Boolean(metadata.signOff?.signed)}
             onBuildHandoverPackage={() => void handleBuildHandoverPackage()}
             isBuildingHandoverPackage={isBuildingHandoverPackage}
             onlineCount={team.onlineCount}
@@ -3162,6 +3413,8 @@ export default function App() {
                 setZoom(newZoom);
                 if (newPan) setPan(newPan);
               }}
+              annotationAuthor={reviewAuthor}
+              canEditAnnotations={!isViewerRole}
               metadata={metadata}
               onOpenProjectMetadata={() => setIsProjectMetadataOpen(true)}
               onOpenSheetManager={() => setIsSheetManagerOpen(true)}
@@ -3472,11 +3725,32 @@ export default function App() {
         onPageConfigChange={handleChangePdfPageConfig}
       />
 
+      <ReviewModal
+        isOpen={isReviewOpen}
+        onClose={() => setIsReviewOpen(false)}
+        sheets={sheets}
+        activeSheetId={activeSheetId}
+        metadata={metadata}
+        canEdit={!isViewerRole}
+        canDrawRedline={workspaceMode !== 'commission'}
+        selectedDeviceId={selectedDeviceId}
+        selectedCableId={selectedCableId}
+        onAddComment={handleAddReviewComment}
+        onAddReply={handleAddReviewReply}
+        onSetAnnotationStatus={handleSetReviewAnnotationStatus}
+        onDeleteAnnotation={handleDeleteReviewAnnotation}
+        onApproveSignOff={handleApproveReviewSignOff}
+        onRevokeSignOff={handleRevokeReviewSignOff}
+        onNavigateToTarget={handleNavigateReviewTarget}
+        onStartRedline={handleStartRedlineFromReview}
+      />
+
       <CollaborationModal
         isOpen={isCollabOpen}
         onClose={() => setIsCollabOpen(false)}
         sheets={sheets}
         metadata={metadata}
+        canEdit={!isViewerRole}
         onUpdateMetadata={setMetadata}
         onImportProject={(importedSheets, importedMeta, options) => {
           setLastImportUndo({
@@ -3508,11 +3782,12 @@ export default function App() {
           setLastImportUndo(null);
         }}
         onResolveAnnotation={(pinId) => {
+          if (!guardEdit()) return;
           setSheets((prev) =>
             prev.map((s) => ({
               ...s,
               annotations: s.annotations.map((a) =>
-                a.id === pinId ? { ...a, status: 'resolved' } : a
+                a.id === pinId ? applyAnnotationStatus(a, 'resolved', reviewAuthor) : a
               ),
             }))
           );

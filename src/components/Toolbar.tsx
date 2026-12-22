@@ -33,6 +33,9 @@ import {
   Package,
   Loader2,
   Users,
+  Highlighter,
+  MessageSquare,
+  CheckCircle2,
 } from 'lucide-react';
 import {
   Button,
@@ -47,7 +50,15 @@ import { EuroblockDisplayMode, WorkspaceMode } from '../types/cad';
 import { AppSelect } from './ui/HeroHelpers';
 import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
 
-export type ToolMode = 'select' | 'wire' | 'symbol' | 'zone' | 'tracer' | 'annotate' | 'pan';
+export type ToolMode =
+  | 'select'
+  | 'wire'
+  | 'symbol'
+  | 'zone'
+  | 'tracer'
+  | 'annotate'
+  | 'redline'
+  | 'pan';
 
 interface ToolbarProps {
   workspaceMode: WorkspaceMode;
@@ -83,6 +94,9 @@ interface ToolbarProps {
   onRedo?: () => void;
   onOpenCheckpoints?: () => void;
   checkpointCount?: number;
+  onOpenReview?: () => void;
+  openReviewCount?: number;
+  reviewApproved?: boolean;
   onBuildHandoverPackage?: () => void;
   isBuildingHandoverPackage?: boolean;
   onlineCount?: number;
@@ -124,6 +138,9 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onRedo,
   onOpenCheckpoints,
   checkpointCount = 0,
+  onOpenReview,
+  openReviewCount = 0,
+  reviewApproved = false,
   onBuildHandoverPackage,
   isBuildingHandoverPackage = false,
   onlineCount = 0,
@@ -350,10 +367,23 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             <ToggleButton
               id="annotate"
               aria-label="Add Engineering Review Note (C)"
+              isDisabled={isViewerRole}
               className="h-6.5 px-2.5 text-[11px] gap-1.5 whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(245,158,11,0.2)] [--toggle-button-bg-selected-hover:rgba(245,158,11,0.28)] [--toggle-button-fg-selected:#fcd34d]"
             >
               <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden lg:inline">Note</span>
+            </ToggleButton>
+          )}
+
+          {!isCommissionMode && (
+            <ToggleButton
+              id="redline"
+              aria-label="Draw Redline Markup (R)"
+              isDisabled={isViewerRole}
+              className="h-6.5 px-2.5 text-[11px] gap-1.5 whitespace-nowrap hover:text-foreground [--toggle-button-bg-selected:rgba(244,63,94,0.2)] [--toggle-button-bg-selected-hover:rgba(244,63,94,0.3)] [--toggle-button-fg-selected:#fda4af]"
+            >
+              <Highlighter className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Redline</span>
             </ToggleButton>
           )}
 
@@ -443,6 +473,32 @@ export const Toolbar: React.FC<ToolbarProps> = ({
             <span className="hidden xl:inline">
               {isBuildingHandoverPackage ? 'Building ZIP...' : 'Handover ZIP'}
             </span>
+          </Button>
+        )}
+
+        {onOpenReview && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={onOpenReview}
+            aria-label="Open Design Review, Comments and Approvals"
+            className="h-7 px-2 text-[11px] font-medium rounded-md border border-border bg-background hover:bg-surface-tertiary text-foreground/90 gap-1.5 whitespace-nowrap shrink-0"
+          >
+            {reviewApproved ? (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            ) : (
+              <MessageSquare className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            )}
+            <span className="hidden xl:inline">Review</span>
+            {reviewApproved ? (
+              <span className="hidden xl:inline text-[10px] font-mono text-emerald-300">
+                Approved
+              </span>
+            ) : openReviewCount > 0 ? (
+              <span className="text-[10px] font-mono text-amber-300 tabular-nums">
+                {openReviewCount}
+              </span>
+            ) : null}
           </Button>
         )}
 

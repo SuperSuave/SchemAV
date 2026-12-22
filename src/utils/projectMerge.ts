@@ -1,5 +1,4 @@
 import {
-  AnnotationPin,
   CableConnection,
   CanvasSheet,
   CanvasSymbol,
@@ -12,6 +11,7 @@ import {
   mergeCableCommissioningRecords,
   mergeDeviceCommissioningRecords,
 } from './commissioning';
+import { mergeAnnotationLists } from './review';
 
 export interface ProjectBundle {
   version?: string;
@@ -110,6 +110,56 @@ function deepClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value));
 }
 
+function getSignOffVersion(signOff?: ProjectMetadata['signOff']): string {
+  return signOff?.updatedAt || signOff?.signedAt || '';
+}
+
+/**
+ * Resolves approve/revoke conflicts using the explicit sign-off timestamp.
+ * Legacy snapshots without updatedAt keep the conservative signed-wins rule.
+ */
+function shouldAdoptIncomingSignOff(
+  current: ProjectMetadata,
+  incoming: ProjectMetadata
+): boolean {
+  const cur = current.signOff;
+  const inc = incoming.signOff;
+  if (!inc) return false;
+
+  const curSigned = Boolean(cur?.signed);
+  const incSigned = Boolean(inc.signed);
+  const curSignee = cur?.signee || current.engineer || '';
+  const incSignee = inc.signee || incoming.engineer || '';
+  const changed = incSigned !== curSigned || (incSigned && incSignee !== curSignee);
+  if (!changed) return false;
+
+  const curVersion = getSignOffVersion(cur);
+  const incVersion = getSignOffVersion(inc);
+  if (curVersion && incVersion) {
+    if (curVersion !== incVersion) return incVersion > curVersion;
+    return !curSigned && incSigned;
+  }
+  if (incVersion && !curVersion) return true;
+  if (curVersion && !incVersion) return false;
+  return !curSigned && incSigned;
+}
+
+function bumpSignOffVersion(version: string): string {
+  const parsed = Date.parse(version);
+  if (!Number.isNaN(parsed)) return new Date(parsed + 1).toISOString();
+  return `${version}.1`;
+}
+
+function countOpenReviewItems(sheets: CanvasSheet[]): number {
+  let openCount = 0;
+  for (const sheet of sheets) {
+    for (const annotation of sheet.annotations || []) {
+      if (annotation.status === 'open') openCount += 1;
+    }
+  }
+  return openCount;
+}
+
 function stableEqual(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
@@ -206,75 +256,6 @@ function revisionKey(entry: RevisionEntry): string {
   return `${(entry.rev || '').trim().toLowerCase()}|${(entry.date || '').trim()}|${(entry.description || '').trim().toLowerCase()}`;
 }
 
-function annotationStatusRank(status: AnnotationPin['status']): number {
-  if (status === 'approved') return 3;
-  if (status === 'resolved') return 2;
-  return 1;
-}
-
-function compareAnnotations(
-  currentPins: AnnotationPin[],
-  incomingPins: AnnotationPin[]
-): { added: number; updated: number } {
-  const currentById = new Map(currentPins.map((p) => [p.id, p]));
-  let added = 0;
-  let updated = 0;
-
-  for (const inc of incomingPins) {
-    const existing = currentById.get(inc.id);
-    if (!existing) {
-      added += 1;
-    } else if (
-      annotationStatusRank(inc.status) > annotationStatusRank(existing.status) ||
-      (inc.comment !== existing.comment && inc.comment.trim().length > 0)
-    ) {
-      updated += 1;
-    }
-  }
-
-  return { added, updated };
-}
-
-function mergeAnnotationsList(
-  currentPins: AnnotationPin[],
-  incomingPins: AnnotationPin[]
-): { merged: AnnotationPin[]; added: number; updated: number } {
-  const merged = deepClone(currentPins);
-  const indexById = new Map(merged.map((p, idx) => [p.id, idx]));
-  let added = 0;
-  let updated = 0;
-
-  for (const inc of incomingPins) {
-    const existingIdx = indexById.get(inc.id);
-    if (existingIdx === undefined) {
-      merged.push(deepClone(inc));
-      indexById.set(inc.id, merged.length - 1);
-      added += 1;
-    } else {
-      const existing = merged[existingIdx];
-      const nextStatus =
-        annotationStatusRank(inc.status) > annotationStatusRank(existing.status)
-          ? inc.status
-          : existing.status;
-      const nextComment =
-        inc.comment !== existing.comment && inc.comment.trim().length > 0
-          ? inc.comment
-          : existing.comment;
-
-      if (nextStatus !== existing.status || nextComment !== existing.comment) {
-        merged[existingIdx] = {
-          ...existing,
-          status: nextStatus,
-          comment: nextComment,
-        };
-        updated += 1;
-      }
-    }
-  }
-
-  return { merged, added, updated };
-}
-
 function compareById<T extends { id: string }>(
   currentItems: T[],
   incomingItems: T[]
@@ -350,7 +331,8 @@ export function analyzeProjectMerge(
       const cabDiff = compareById(cur.cables, inc.cables);
       const symDiff = compareById(cur.symbols || [], inc.symbols || []);
       const locDiff = compareById(cur.locationGroups || [], inc.locationGroups || []);
-      const annDiff = compareAnnotations(cur.annotations, inc.annotations);
+      const annMerge = mergeAnnotationLists(cur.annotations, inc.annotations);
+      const annDiff = { added: annMerge.added, updated: annMerge.updated };
       const sheetMetaChanged =
         cur.name !== inc.name ||
         cur.sheetNumber !== inc.sheetNumber ||
@@ -459,7 +441,7 @@ export function analyzeProjectMerge(
 
   const curSigned = Boolean(currentMetadata.signOff?.signed);
   const incSigned = Boolean(incomingMetadata.signOff?.signed);
-  const curSignee = currentMetadata.signOff?.signee || '';
+  const curSignee = currentMetadata.signOff?.signee || currentMetadata.engineer || '';
   const incSignee = incomingMetadata.signOff?.signee || incomingMetadata.engineer || '';
   const incomingHasSignOffChange =
     incSigned !== curSigned || (incSigned && incSignee !== curSignee);
@@ -485,7 +467,7 @@ export function analyzeProjectMerge(
     defaultSheetActions,
     defaultMergeRevisions: newRevisions.length > 0,
     defaultUpdateTitleBlock: false,
-    defaultAdoptSignOff: !curSigned && incSigned,
+    defaultAdoptSignOff: shouldAdoptIncomingSignOff(currentMetadata, incomingMetadata),
   };
 }
 
@@ -632,7 +614,7 @@ export function applyProjectMerge(
     }
 
     if (action === 'merge-annotations-only') {
-      const annMerge = mergeAnnotationsList(curSheet.annotations, inc.annotations);
+      const annMerge = mergeAnnotationLists(curSheet.annotations, inc.annotations);
       nextSheets[targetIdx] = {
         ...curSheet,
         annotations: annMerge.merged,
@@ -720,7 +702,7 @@ export function applyProjectMerge(
       }
     }
 
-    const annMerge = mergeAnnotationsList(curSheet.annotations, inc.annotations);
+    const annMerge = mergeAnnotationLists(curSheet.annotations, inc.annotations);
     summary.annotationsAdded += annMerge.added;
     summary.annotationsUpdated += annMerge.updated;
 
@@ -799,6 +781,21 @@ export function applyProjectMerge(
 
   if (plan.adoptSignOff && incomingMetadata.signOff) {
     nextMetadata.signOff = deepClone(incomingMetadata.signOff);
+    summary.signOffUpdated = true;
+  }
+
+  // Approval requires zero open review items. If a merge preserves local open
+  // comments/redlines or adopts a signed snapshot that conflicts with them,
+  // invalidate the sign-off with a bumped version so stale signed copies cannot
+  // re-approve the project on the next sync.
+  if (nextMetadata.signOff?.signed && countOpenReviewItems(nextSheets) > 0) {
+    const baseVersion = getSignOffVersion(nextMetadata.signOff);
+    nextMetadata.signOff = {
+      signed: false,
+      signee: '',
+      signedAt: undefined,
+      updatedAt: baseVersion ? bumpSignOffVersion(baseVersion) : new Date(0).toISOString(),
+    };
     summary.signOffUpdated = true;
   }
 
