@@ -21,6 +21,8 @@ import {
   FolderArchive,
   Trash2,
   Sparkles,
+  ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   Button,
@@ -32,6 +34,7 @@ import {
 import { CableSymbolCategory, DeviceTemplate } from '../types/cad';
 import { SYMBOL_PRESETS, SymbolPreset } from '../utils/cableSymbols';
 import { isSpeakerTemplate } from '../utils/speakerBatchPlacement';
+import { getTemplateVersion, scanTemplateDuplicates } from '../utils/deviceLibrary';
 import { SymbolPreviewIcon } from './CableSymbolSvg';
 import { AppSelect } from './ui/HeroHelpers';
 
@@ -47,6 +50,7 @@ interface LibrarySidebarProps {
   onOpenCustomDeviceModal: () => void;
   onOpenVssxImportModal?: () => void;
   onOpenSpecDraftModal?: () => void;
+  onOpenSharedLibrary?: () => void;
   onEditTemplate?: (template: DeviceTemplate) => void;
   onDeleteCustomTemplate?: (templateId: string) => void;
   customTabFocusSignal?: number;
@@ -91,6 +95,7 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
   onOpenCustomDeviceModal,
   onOpenVssxImportModal,
   onOpenSpecDraftModal,
+  onOpenSharedLibrary,
   onEditTemplate,
   onDeleteCustomTemplate,
   customTabFocusSignal,
@@ -110,6 +115,16 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
   }, [customTabFocusSignal]);
 
   const sourceList = activeTab === 'standard' ? templates : customTemplates;
+
+  const duplicateKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const group of scanTemplateDuplicates(templates, customTemplates)) {
+      for (const item of group.items) {
+        keys.add(`${item.source}:${item.template.id}`);
+      }
+    }
+    return keys;
+  }, [templates, customTemplates]);
 
   const filteredTemplates = sourceList.filter((item) => {
     const matchesCategory =
@@ -454,6 +469,17 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                         <span>Import Visio (.vssx)</span>
                       </Button>
                     )}
+                    {onOpenSharedLibrary && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onPress={onOpenSharedLibrary}
+                        className="h-7 text-xs gap-1.5 text-emerald-300"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>Browse vendor packs & library tools</span>
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="secondary"
@@ -492,7 +518,7 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                       <h4 className="text-xs font-semibold text-foreground group-hover:text-sky-300 transition-colors truncate">
                         {item.productName || item.model}
                       </h4>
-                      <div className="flex items-center gap-1.5 text-[10px] text-muted mt-0.5">
+                      <div className="flex items-center gap-1.5 text-[10px] text-muted mt-0.5 min-w-0">
                         <span className="truncate">{item.manufacturer}</span>
                         {item.modelNumber && item.modelNumber !== item.productName && (
                           <>
@@ -501,6 +527,28 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                               {item.modelNumber}
                             </span>
                           </>
+                        )}
+                        {item.verified && (
+                          <ShieldCheck
+                            className="w-3 h-3 text-emerald-400 shrink-0"
+                            aria-label="Verified vendor pack template"
+                          />
+                        )}
+                        {(activeTab === 'custom' || item.verified || getTemplateVersion(item) > 1) && (
+                          <span
+                            className="font-mono text-[9px] text-sky-300/90 shrink-0"
+                            title={`Template version ${getTemplateVersion(item)}`}
+                          >
+                            v{getTemplateVersion(item)}
+                          </span>
+                        )}
+                        {duplicateKeys.has(
+                          `${activeTab === 'standard' ? 'standard' : 'custom'}:${item.id}`
+                        ) && (
+                          <AlertTriangle
+                            className="w-3 h-3 text-amber-400 shrink-0"
+                            aria-label="Duplicate template in shared library"
+                          />
                         )}
                       </div>
                     </div>
@@ -602,14 +650,35 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
         )}
       </div>
 
-      {/* Footer Info */}
-      <div className="p-2.5 border-t border-border bg-background/50 text-[11px] text-muted flex items-center gap-1.5 shrink-0">
-        <Info className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-        <span>
-          {activeTab === 'symbols'
-            ? 'Drag symbols onto any cable to snap & attach, or click Attach/Stamp.'
-            : 'Drag gear onto canvas or click Place.'}
-        </span>
+      {/* Footer Info / Shared Library Entry */}
+      <div className="p-2 border-t border-border bg-background/50 shrink-0">
+        {onOpenSharedLibrary ? (
+          <button
+            type="button"
+            onClick={onOpenSharedLibrary}
+            aria-label="Open Shared Device Library"
+            className="w-full flex items-center gap-2 rounded-md px-1.5 py-1 text-left hover:bg-surface-secondary/70 transition-colors group"
+          >
+            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-[11px] font-medium text-foreground/90 group-hover:text-sky-300 transition-colors">
+                Shared device library
+              </span>
+              <span className="block text-[10px] text-muted truncate">
+                Vendor packs · Versions · Duplicates · Team sync
+              </span>
+            </span>
+          </button>
+        ) : (
+          <div className="p-1 text-[11px] text-muted flex items-center gap-1.5">
+            <Info className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span>
+              {activeTab === 'symbols'
+                ? 'Drag symbols onto any cable to snap & attach, or click Attach/Stamp.'
+                : 'Drag gear onto canvas or click Place.'}
+            </span>
+          </div>
+        )}
       </div>
     </aside>
   );

@@ -292,3 +292,158 @@ test('team sync merges field test plans and reports the change once', () => {
   const repeat = mergeTeamProjectState(result.sheets, result.metadata, makeSheets(), remoteMeta);
   assert.equal(repeat.changed, false);
 });
+
+test('team sync hash includes the shared device library snapshot', () => {
+  const metadata = makeMetadata();
+  const sheets = makeSheets();
+  const baseLibrary = {
+    templates: [
+      {
+        id: 'custom-1',
+        model: 'MX-100',
+        manufacturer: 'AVCorp',
+        category: 'video-switch' as const,
+        width: 260,
+        height: 120,
+        inputs: [],
+        outputs: [],
+        templateVersion: 1,
+        templateUpdatedAt: '2026-12-22T10:00:00.000Z',
+      },
+    ],
+    installedPacks: [{ packId: 'vendor-pack-extron', version: '1.1.0', installedAt: '2026-12-22T10:00:00.000Z' }],
+    updatedAt: '2026-12-22T10:00:00.000Z',
+  };
+  const legacyHash = hashProjectState(metadata, sheets);
+  const libraryHash = hashProjectState(metadata, sheets, baseLibrary);
+  assert.notEqual(libraryHash, legacyHash);
+  assert.equal(hashProjectState(metadata, sheets, baseLibrary), libraryHash);
+
+  const updatedLibrary = {
+    ...baseLibrary,
+    templates: [{ ...baseLibrary.templates[0], templateVersion: 2, templateUpdatedAt: '2026-12-22T11:00:00.000Z' }],
+  };
+  assert.notEqual(hashProjectState(metadata, sheets, updatedLibrary), libraryHash);
+});
+
+test('validateTeamProjectStatePayload accepts library snapshots and rejects tampered libraries', () => {
+  const metadata = makeMetadata();
+  const sheets = makeSheets();
+  const library = {
+    templates: [
+      {
+        id: 'custom-1',
+        model: 'MX-100',
+        productName: 'Matrix Switcher',
+        manufacturer: 'AVCorp',
+        category: 'video-switch' as const,
+        width: 260,
+        height: 120,
+        inputs: [],
+        outputs: [],
+        templateVersion: 1,
+        templateUpdatedAt: '2026-12-22T10:00:00.000Z',
+      },
+    ],
+    installedPacks: [{ packId: 'vendor-pack-extron', version: '1.1.0', installedAt: '2026-12-22T10:00:00.000Z' }],
+    updatedAt: '2026-12-22T10:00:00.000Z',
+  };
+  const payload = {
+    clientId: 'client-a',
+    fromName: 'Alex',
+    role: 'editor',
+    projectId: metadata.id,
+    activeSheetId: 'sheet-1',
+    metadata,
+    sheets,
+    library,
+    hash: hashProjectState(metadata, sheets, library),
+    sentAt: '2026-12-22T10:00:00.000Z',
+  };
+
+  const valid = validateTeamProjectStatePayload(payload);
+  assert.ok(valid);
+  assert.equal(valid?.library?.templates.length, 1);
+  assert.equal(valid?.library?.installedPacks[0].version, '1.1.0');
+
+  const tampered = validateTeamProjectStatePayload({
+    ...payload,
+    library: {
+      ...library,
+      templates: [{ ...library.templates[0], model: 'Injected' }],
+    },
+  });
+  assert.equal(tampered, null);
+
+  const malformed = validateTeamProjectStatePayload({ ...payload, library: { templates: 'bad' } });
+  assert.equal(malformed, null);
+
+  const legacy = validateTeamProjectStatePayload({
+    ...payload,
+    library: undefined,
+    hash: hashProjectState(metadata, sheets),
+  });
+  assert.ok(legacy);
+  assert.equal(legacy?.library, undefined);
+});
+
+test('team sync validates gear template changes in the library snapshot', () => {
+  const metadata = makeMetadata();
+  const sheets = makeSheets();
+  const gearTemplate = {
+    id: 'extron-in1608-switcher',
+    model: 'IN1608 xi MA 70',
+    productName: 'Switcher — Hall A',
+    manufacturer: 'Extron',
+    category: 'video-switch' as const,
+    width: 260,
+    height: 120,
+    inputs: [],
+    outputs: [],
+    templateVersion: 2,
+    templateUpdatedAt: '2026-12-22T12:00:00.000Z',
+    verified: false,
+  };
+  const library = {
+    templates: [],
+    standardTemplates: [gearTemplate],
+    installedPacks: [],
+    updatedAt: '2026-12-22T12:00:00.000Z',
+  };
+  const hash = hashProjectState(metadata, sheets, library);
+  const payload = {
+    clientId: 'client-a',
+    fromName: 'Alex',
+    role: 'editor',
+    projectId: metadata.id,
+    activeSheetId: 'sheet-1',
+    metadata,
+    sheets,
+    library,
+    hash,
+    sentAt: '2026-12-22T12:00:00.000Z',
+  };
+
+  const valid = validateTeamProjectStatePayload(payload);
+  assert.ok(valid);
+  assert.equal(valid?.library?.standardTemplates?.[0].productName, 'Switcher — Hall A');
+
+  // A gear edit with a stale hash is rejected.
+  const tampered = validateTeamProjectStatePayload({
+    ...payload,
+    library: {
+      ...library,
+      standardTemplates: [{ ...gearTemplate, productName: 'Injected Name' }],
+    },
+  });
+  assert.equal(tampered, null);
+
+  // Hash changes when the gear template version changes.
+  assert.notEqual(
+    hashProjectState(metadata, sheets, {
+      ...library,
+      standardTemplates: [{ ...gearTemplate, templateVersion: 3 }],
+    }),
+    hash
+  );
+});

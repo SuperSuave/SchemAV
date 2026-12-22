@@ -1,10 +1,11 @@
-import { CanvasSheet, ProjectMetadata } from '../types/cad';
+import { CanvasSheet, ProjectMetadata, TeamLibrarySnapshot } from '../types/cad';
 import {
   analyzeProjectMerge,
   applyProjectMerge,
   MergeResultSummary,
 } from './projectMerge';
 import { createProjectSnapshotHash } from './projectLibrary';
+import { normalizeTeamLibrarySnapshot } from './deviceLibrary';
 
 export type TeamRole = 'owner' | 'editor' | 'viewer';
 
@@ -43,6 +44,8 @@ export interface TeamProjectStatePayload {
   activeSheetId: string;
   metadata: ProjectMetadata;
   sheets: CanvasSheet[];
+  /** Optional shared device library snapshot (custom templates and installed vendor packs). */
+  library?: TeamLibrarySnapshot;
   hash: string;
   sentAt: string;
 }
@@ -132,10 +135,28 @@ export function cyrb53(input: string, seed = 0): number {
 
 /**
  * Fast deterministic hash of project content used for sync echo and conflict checks.
- * Includes metadata and sheets so team pricing and commissioning edits are synced.
+ * Includes metadata, sheets, and the optional shared device library snapshot.
  */
-export function hashProjectState(metadata: ProjectMetadata, sheets: CanvasSheet[]): string {
-  const json = JSON.stringify({ metadata, sheets });
+export function hashProjectState(
+  metadata: ProjectMetadata,
+  sheets: CanvasSheet[],
+  library?: TeamLibrarySnapshot
+): string {
+  const payload = library
+    ? {
+        metadata,
+        sheets,
+        library: {
+          templates: library.templates,
+          ...(library.standardTemplates !== undefined
+            ? { standardTemplates: library.standardTemplates }
+            : {}),
+          installedPacks: library.installedPacks,
+          updatedAt: library.updatedAt,
+        },
+      }
+    : { metadata, sheets };
+  const json = JSON.stringify(payload);
   return `${cyrb53(json, 11).toString(16)}-${cyrb53(json, 29).toString(16)}-${json.length}`;
 }
 
@@ -260,7 +281,13 @@ export function isValidTeamProjectState(value: unknown): value is TeamProjectSta
 export function validateTeamProjectStatePayload(raw: unknown): TeamProjectStatePayload | null {
   if (!isValidTeamProjectState(raw)) return null;
   const payload = raw as TeamProjectStatePayload;
-  if (payload.hash !== hashProjectState(payload.metadata, payload.sheets)) {
+  let library: TeamLibrarySnapshot | undefined;
+  if (payload.library !== undefined) {
+    const normalized = normalizeTeamLibrarySnapshot(payload.library);
+    if (!normalized) return null;
+    library = normalized;
+  }
+  if (payload.hash !== hashProjectState(payload.metadata, payload.sheets, library)) {
     return null;
   }
   return {
@@ -271,6 +298,7 @@ export function validateTeamProjectStatePayload(raw: unknown): TeamProjectStateP
     activeSheetId: typeof payload.activeSheetId === 'string' ? payload.activeSheetId : '',
     metadata: payload.metadata,
     sheets: payload.sheets,
+    ...(library ? { library } : {}),
     hash: payload.hash,
     sentAt: typeof payload.sentAt === 'string' ? payload.sentAt : new Date().toISOString(),
   };

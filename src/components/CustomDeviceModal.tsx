@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   DeviceTemplate,
   EquipmentCategory,
@@ -20,6 +20,7 @@ import {
   ArrowDown,
   ArrowLeftRight,
   SlidersHorizontal,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   Button,
@@ -33,6 +34,7 @@ import {
 import { getDeviceLayout } from '../utils/cadLayout';
 import { getShortConnectorTag, isEuroblockPort } from '../utils/euroblock';
 import { isNaturallyBidirectionalConnector } from '../utils/portUtils';
+import { findTemplateDuplicates } from '../utils/deviceLibrary';
 import { EuroblockPinoutEditor } from './EuroblockPinoutEditor';
 import { AppModal, AppSelect } from './ui/HeroHelpers';
 
@@ -41,6 +43,8 @@ interface CustomDeviceModalProps {
   onClose: () => void;
   onSaveTemplate: (template: DeviceTemplate) => void;
   editingTemplate: DeviceTemplate | null;
+  standardTemplates?: DeviceTemplate[];
+  customTemplates?: DeviceTemplate[];
 }
 
 const CONNECTOR_OPTIONS = [
@@ -222,6 +226,8 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
   onClose,
   onSaveTemplate,
   editingTemplate,
+  standardTemplates = [],
+  customTemplates = [],
 }) => {
   const [productName, setProductName] = useState('');
   const [modelNumber, setModelNumber] = useState('');
@@ -377,11 +383,45 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
 
   const canSave = Boolean((productName.trim() || modelNumber.trim()) && manufacturer.trim());
 
+  const duplicateMatches = useMemo(() => {
+    const make = manufacturer.trim();
+    const product = productName.trim();
+    const part = modelNumber.trim();
+    if (!make || (!product && !part)) return [];
+    const preview: DeviceTemplate = {
+      id: editingTemplate?.id || 'draft-preview',
+      model: part || product,
+      productName: product || undefined,
+      modelNumber: part || undefined,
+      manufacturer: make,
+      category,
+      width: 260,
+      height: 100,
+      inputs: [],
+      outputs: [],
+    };
+    return findTemplateDuplicates(preview, standardTemplates, customTemplates, {
+      excludeId: editingTemplate?.id,
+    });
+  }, [
+    manufacturer,
+    productName,
+    modelNumber,
+    category,
+    editingTemplate?.id,
+    standardTemplates,
+    customTemplates,
+  ]);
+
   return (
     <AppModal
       isOpen={isOpen}
       onClose={onClose}
-      title={editingTemplate ? 'Edit Equipment Specification' : 'Custom Equipment Builder'}
+      title={
+        editingTemplate
+          ? `Edit Equipment Specification (v${editingTemplate.templateVersion || 1})`
+          : 'Custom Equipment Builder'
+      }
       subtitle="Define hardware specifications, network defaults, and auto-incrementing I/O port matrices"
       icon={<Cpu className="w-4 h-4" />}
       maxWidthClass="max-w-4xl"
@@ -473,6 +513,27 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
               />
             </div>
           </div>
+
+          {duplicateMatches.length > 0 && (
+            <div className="flex items-start gap-2 text-[11px] text-amber-300 px-3 py-2 rounded-lg border border-amber-500/25 bg-amber-500/10">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>
+                Possible duplicate of{' '}
+                <strong className="font-semibold">
+                  {duplicateMatches[0].template.productName ||
+                    duplicateMatches[0].template.model}
+                </strong>{' '}
+                in the{' '}
+                {duplicateMatches[0].source === 'custom' ? 'custom' : 'gear'} library
+                {duplicateMatches[0].reason === 'part-number'
+                  ? ' (same part number)'
+                  : duplicateMatches[0].reason === 'model-name'
+                  ? ' (same model name)'
+                  : ' (same product name)'}
+                . You can still save; use Shared device library to resolve duplicates.
+              </span>
+            </div>
+          )}
 
           <Surface
             variant="secondary"

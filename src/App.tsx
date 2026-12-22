@@ -25,6 +25,9 @@ import {
   PreflightRuleId,
   FieldTestPlan,
   FieldTestTarget,
+  InstalledVendorPack,
+  TeamLibrarySnapshot,
+  VerifiedVendorPack,
 } from './types/cad';
 import {
   computeCommissioningStats,
@@ -54,6 +57,20 @@ import {
   DEFAULT_DEVICE_TEMPLATES,
   CABLE_COLOR_STANDARDS,
 } from './data/defaultComponents';
+import { VERIFIED_VENDOR_PACKS } from './data/vendorPacks';
+import {
+  CUSTOM_TEMPLATES_STORAGE_KEY,
+  INSTALLED_PACKS_STORAGE_KEY,
+  LIBRARY_UPDATED_AT_STORAGE_KEY,
+  STANDARD_TEMPLATES_STORAGE_KEY,
+  findTemplateDuplicates,
+  getTemplateVersion,
+  installVendorPack,
+  mergeLibrarySnapshots,
+  prepareTemplateForSave,
+  restoreTemplateVersion,
+  upsertInstalledPack,
+} from './utils/deviceLibrary';
 import {
   validateAllCables,
   traceSignalPath,
@@ -100,6 +117,7 @@ import { Toolbar, ToolMode } from './components/Toolbar';
 import { SheetBar } from './components/SheetBar';
 import { CanvasZoomControl } from './components/CanvasZoomControl';
 import { LibrarySidebar } from './components/LibrarySidebar';
+import { SharedLibraryModal } from './components/SharedLibraryModal';
 import { Canvas } from './components/Canvas';
 import { SignalValidationPanel } from './components/SignalValidationPanel';
 import { CustomDeviceModal } from './components/CustomDeviceModal';
@@ -168,6 +186,7 @@ import { useTeamWorkspace } from './hooks/useTeamWorkspace';
 import {
   TeamProjectStatePayload,
   canRoleEditProject,
+  canRolePushState,
   mergeTeamProjectState,
 } from './utils/teamWorkspace';
 import {
@@ -259,7 +278,7 @@ export default function App() {
   // Editable standard and custom equipment libraries
   const [standardTemplates, setStandardTemplates] = useState<DeviceTemplate[]>(() => {
     try {
-      const saved = localStorage.getItem('av_editable_standard_templates');
+      const saved = localStorage.getItem(STANDARD_TEMPLATES_STORAGE_KEY);
       return saved ? JSON.parse(saved) : DEFAULT_DEVICE_TEMPLATES;
     } catch {
       return DEFAULT_DEVICE_TEMPLATES;
@@ -268,44 +287,104 @@ export default function App() {
 
   const [customTemplates, setCustomTemplates] = useState<DeviceTemplate[]>(() => {
     try {
-      const saved = localStorage.getItem('av_custom_templates');
+      const saved = localStorage.getItem(CUSTOM_TEMPLATES_STORAGE_KEY);
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
     }
   });
 
+  const [installedPacks, setInstalledPacks] = useState<InstalledVendorPack[]>(() => {
+    try {
+      const saved = localStorage.getItem(INSTALLED_PACKS_STORAGE_KEY);
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [libraryUpdatedAt, setLibraryUpdatedAt] = useState<string>(() => {
+    try {
+      return localStorage.getItem(LIBRARY_UPDATED_AT_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [lastLibrarySyncedAt, setLastLibrarySyncedAt] = useState<string | null>(null);
+
+  // Refs let early handlers call edit guards and stamp the current team author safely.
+  const guardEditRef = useRef<() => boolean>(() => true);
+  const teamAuthorRef = useRef('Team Member');
+  const guardLibraryEdit = useCallback((): boolean => guardEditRef.current(), []);
+
+  const markLibraryChanged = useCallback((now: string = new Date().toISOString()) => {
+    setLibraryUpdatedAt(now);
+    try {
+      localStorage.setItem(LIBRARY_UPDATED_AT_STORAGE_KEY, now);
+    } catch {
+      // Ignore storage quota errors for the timestamp; the library still updates in memory.
+    }
+    return now;
+  }, []);
+
   const [editingTemplate, setEditingTemplate] = useState<DeviceTemplate | null>(null);
 
   const handleEditTemplate = (template: DeviceTemplate) => {
+    if (!guardLibraryEdit()) return;
     setEditingTemplate(template);
     setIsCustomDeviceModalOpen(true);
   };
 
   const handleSaveTemplate = (savedTemplate: DeviceTemplate) => {
+    if (!guardLibraryEdit()) return;
+    const now = new Date().toISOString();
+    const author = teamAuthorRef.current;
     const isCustom =
       customTemplates.some((t) => t.id === savedTemplate.id) ||
       savedTemplate.id.startsWith('custom-') ||
       savedTemplate.id.startsWith('vssx-');
 
     if (isCustom) {
-      setCustomTemplates((prev) => {
-        const exists = prev.some((t) => t.id === savedTemplate.id);
-        const next = exists
-          ? prev.map((t) => (t.id === savedTemplate.id ? savedTemplate : t))
-          : [...prev, savedTemplate];
-        localStorage.setItem('av_custom_templates', JSON.stringify(next));
-        return next;
-      });
+      const existing = customTemplates.find((t) => t.id === savedTemplate.id);
+      const prepared = prepareTemplateForSave(existing, savedTemplate, author, now);
+      const duplicates = existing
+        ? []
+        : findTemplateDuplicates(prepared, standardTemplates, customTemplates);
+      const next = existing
+        ? customTemplates.map((t) => (t.id === prepared.id ? prepared : t))
+        : [...customTemplates, prepared];
+      setCustomTemplates(next);
+      localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(next));
+      markLibraryChanged(now);
+      if (duplicates.length > 0) {
+        const match = duplicates[0];
+        setZoneNotice({
+          message: `Saved "${prepared.productName || prepared.model}" in Custom Library. Duplicate warning: it matches "${match.template.productName || match.template.model}" in the ${
+            match.source === 'custom' ? 'custom' : 'gear'
+          } library. Open Shared device library to resolve duplicates.`,
+        });
+      }
     } else {
-      setStandardTemplates((prev) => {
-        const exists = prev.some((t) => t.id === savedTemplate.id);
-        const next = exists
-          ? prev.map((t) => (t.id === savedTemplate.id ? savedTemplate : t))
-          : [...prev, savedTemplate];
-        localStorage.setItem('av_editable_standard_templates', JSON.stringify(next));
-        return next;
-      });
+      const existing = standardTemplates.find((t) => t.id === savedTemplate.id);
+      const prepared = prepareTemplateForSave(existing, savedTemplate, author, now);
+      const duplicates = existing
+        ? []
+        : findTemplateDuplicates(prepared, standardTemplates, customTemplates);
+      const next = existing
+        ? standardTemplates.map((t) => (t.id === prepared.id ? prepared : t))
+        : [...standardTemplates, prepared];
+      setStandardTemplates(next);
+      localStorage.setItem(STANDARD_TEMPLATES_STORAGE_KEY, JSON.stringify(next));
+      markLibraryChanged(now);
+      if (duplicates.length > 0) {
+        const match = duplicates[0];
+        setZoneNotice({
+          message: `Saved "${prepared.productName || prepared.model}" in the gear library. Duplicate warning: it matches "${match.template.productName || match.template.model}" in the ${
+            match.source === 'custom' ? 'custom' : 'gear'
+          } library. Open Shared device library to resolve duplicates.`,
+        });
+      }
     }
   };
 
@@ -313,8 +392,11 @@ export default function App() {
     importedTemplates: DeviceTemplate[],
     duplicatePolicy: VssxDuplicatePolicy
   ) => {
+    if (!guardLibraryEdit()) return;
     if (importedTemplates.length === 0) return;
 
+    const now = new Date().toISOString();
+    const author = teamAuthorRef.current;
     let addedCount = 0;
     let updatedCount = 0;
     let skippedCount = 0;
@@ -333,7 +415,12 @@ export default function App() {
         if (duplicatePolicy === 'replace') {
           const idx = next.findIndex((t) => t.id === match.template.id);
           if (idx >= 0) {
-            next[idx] = { ...incoming, id: match.template.id };
+            next[idx] = prepareTemplateForSave(
+              next[idx],
+              { ...incoming, id: match.template.id },
+              author,
+              now
+            );
             updatedCount += 1;
             continue;
           }
@@ -345,7 +432,7 @@ export default function App() {
           uniqueId = `${incoming.id}-${Date.now()}-${suffix++}`;
         }
         existingIds.add(uniqueId);
-        next.push({ ...incoming, id: uniqueId });
+        next.push(prepareTemplateForSave(undefined, { ...incoming, id: uniqueId }, author, now));
         addedCount += 1;
       } else {
         let finalId = incoming.id;
@@ -354,13 +441,16 @@ export default function App() {
           finalId = `${incoming.id}-${suffix++}`;
         }
         existingIds.add(finalId);
-        next.push({ ...incoming, id: finalId });
+        next.push(
+          prepareTemplateForSave(undefined, { ...incoming, id: finalId }, author, now)
+        );
         addedCount += 1;
       }
     }
 
-    localStorage.setItem('av_custom_templates', JSON.stringify(next));
+    localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(next));
     setCustomTemplates(next);
+    markLibraryChanged(now);
     setWorkspaceMode('design');
     setIsLibraryOpen(true);
     setCustomTabFocusSignal((c) => c + 1);
@@ -376,10 +466,61 @@ export default function App() {
   };
 
   const handleDeleteCustomTemplate = (templateId: string) => {
-    setCustomTemplates((prev) => {
-      const next = prev.filter((t) => t.id !== templateId);
-      localStorage.setItem('av_custom_templates', JSON.stringify(next));
-      return next;
+    if (!guardLibraryEdit()) return;
+    const removed = customTemplates.find((t) => t.id === templateId);
+    const next = customTemplates.filter((t) => t.id !== templateId);
+    localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(next));
+    setCustomTemplates(next);
+    markLibraryChanged();
+    if (removed) {
+      setZoneNotice({
+        message: `Removed "${removed.productName || removed.model}" from the Custom Library.`,
+      });
+    }
+  };
+
+  const handleInstallVendorPack = (pack: VerifiedVendorPack) => {
+    if (!guardLibraryEdit()) return;
+    const now = new Date().toISOString();
+    const result = installVendorPack(standardTemplates, pack, now);
+    const nextPacks = upsertInstalledPack(installedPacks, result.installed);
+    setStandardTemplates(result.standardTemplates);
+    localStorage.setItem(STANDARD_TEMPLATES_STORAGE_KEY, JSON.stringify(result.standardTemplates));
+    setInstalledPacks(nextPacks);
+    localStorage.setItem(INSTALLED_PACKS_STORAGE_KEY, JSON.stringify(nextPacks));
+    markLibraryChanged(now);
+    setZoneNotice({
+      message: `Applied verified pack "${pack.name}" v${pack.version}: ${result.addedCount} added, ${result.updatedCount} updated, ${result.unchangedCount} unchanged.`,
+    });
+  };
+
+  const handleRestoreTemplateVersion = (
+    templateId: string,
+    source: 'standard' | 'custom',
+    version: number
+  ) => {
+    if (!guardLibraryEdit()) return;
+    const now = new Date().toISOString();
+    const author = teamAuthorRef.current;
+    const list = source === 'custom' ? customTemplates : standardTemplates;
+    const existing = list.find((template) => template.id === templateId);
+    if (!existing) return;
+    const restored = restoreTemplateVersion(existing, version, author, now);
+    if (!restored) {
+      setZoneNotice({ message: `Version ${version} is not available for this template.` });
+      return;
+    }
+    const next = list.map((template) => (template.id === templateId ? restored : template));
+    if (source === 'custom') {
+      setCustomTemplates(next);
+      localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(next));
+    } else {
+      setStandardTemplates(next);
+      localStorage.setItem(STANDARD_TEMPLATES_STORAGE_KEY, JSON.stringify(next));
+    }
+    markLibraryChanged(now);
+    setZoneNotice({
+      message: `Restored "${restored.productName || restored.model}" from version ${version} as v${getTemplateVersion(restored)}.`,
     });
   };
 
@@ -409,8 +550,20 @@ export default function App() {
     return sheet.sheetNumber ? `${sheet.sheetNumber} · ${sheet.name}` : sheet.name;
   }, [sheets, activeSheetId]);
 
+  const librarySnapshot = useMemo<TeamLibrarySnapshot>(
+    () => ({
+      templates: customTemplates,
+      standardTemplates,
+      installedPacks,
+      updatedAt: libraryUpdatedAt,
+    }),
+    [customTemplates, standardTemplates, installedPacks, libraryUpdatedAt]
+  );
+
   const latestProjectRef = useRef({ metadata, sheets, activeSheetId });
   latestProjectRef.current = { metadata, sheets, activeSheetId };
+  const latestLibraryRef = useRef(librarySnapshot);
+  latestLibraryRef.current = librarySnapshot;
   const resetHistoryRef = useRef<((nextSnapshot?: ProjectSnapshot) => void) | null>(null);
 
   const handleTeamRemoteMerge = useCallback((remote: TeamProjectStatePayload): boolean => {
@@ -422,21 +575,73 @@ export default function App() {
       remote.sheets,
       remote.metadata
     );
-    if (!result.changed) return false;
-    // Absorb teammate changes into the history baseline so Undo cannot revert
-    // merged remote work and auto-sync cannot push that reversion back.
-    resetHistoryRef.current?.({
-      metadata: result.metadata,
-      sheets: result.sheets,
-      activeSheetId: latest.activeSheetId,
-    });
-    setMetadataBase(result.metadata);
-    setSheetsBase(result.sheets);
-    setSelectedDeviceIds(new Set());
-    setSelectedCableId(null);
-    setSelectedSymbolId(null);
-    setSelectedLocationGroupId(null);
-    setLastImportUndo(null);
+
+    let libraryChanged = false;
+    if (remote.library) {
+      const latestLibrary = latestLibraryRef.current;
+      const mergedLibrary = mergeLibrarySnapshots(latestLibrary, remote.library);
+      if (mergedLibrary.changed) {
+        libraryChanged = true;
+        const nextCustom = mergedLibrary.library.templates;
+        let nextStandard =
+          mergedLibrary.library.standardTemplates ?? latestLibrary.standardTemplates ?? [];
+
+        // Legacy peers may send an installed-pack record without verified gear templates.
+        // Apply those packs so gear templates carry the same verified metadata.
+        for (const pack of VERIFIED_VENDOR_PACKS) {
+          if (!mergedLibrary.changedPackIds.includes(pack.id)) continue;
+          const record = mergedLibrary.library.installedPacks.find(
+            (entry) => entry.packId === pack.id
+          );
+          if (!record) continue;
+          const packResult = installVendorPack(
+            nextStandard,
+            pack,
+            record.installedAt || new Date().toISOString()
+          );
+          if (packResult.addedCount > 0 || packResult.updatedCount > 0) {
+            nextStandard = packResult.standardTemplates;
+          }
+        }
+
+        setCustomTemplates(nextCustom);
+        localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(nextCustom));
+        setStandardTemplates(nextStandard);
+        localStorage.setItem(STANDARD_TEMPLATES_STORAGE_KEY, JSON.stringify(nextStandard));
+        setInstalledPacks(mergedLibrary.library.installedPacks);
+        localStorage.setItem(
+          INSTALLED_PACKS_STORAGE_KEY,
+          JSON.stringify(mergedLibrary.library.installedPacks)
+        );
+        setLibraryUpdatedAt(mergedLibrary.library.updatedAt);
+        if (mergedLibrary.library.updatedAt) {
+          localStorage.setItem(
+            LIBRARY_UPDATED_AT_STORAGE_KEY,
+            mergedLibrary.library.updatedAt
+          );
+        }
+        setLastLibrarySyncedAt(new Date().toISOString());
+      }
+    }
+
+    if (!result.changed && !libraryChanged) return false;
+
+    if (result.changed) {
+      // Absorb teammate changes into the history baseline so Undo cannot revert
+      // merged remote work and auto-sync cannot push that reversion back.
+      resetHistoryRef.current?.({
+        metadata: result.metadata,
+        sheets: result.sheets,
+        activeSheetId: latest.activeSheetId,
+      });
+      setMetadataBase(result.metadata);
+      setSheetsBase(result.sheets);
+      setSelectedDeviceIds(new Set());
+      setSelectedCableId(null);
+      setSelectedSymbolId(null);
+      setSelectedLocationGroupId(null);
+      setLastImportUndo(null);
+    }
     return true;
   }, []);
 
@@ -446,8 +651,10 @@ export default function App() {
     activeSheetLabel,
     metadata,
     sheets,
+    library: librarySnapshot,
     onRemoteMerge: handleTeamRemoteMerge,
   });
+  teamAuthorRef.current = team.identity.name;
   const isViewerRole = !canRoleEditProject(team.identity.role);
   const canEditRef = useRef(!isViewerRole);
   canEditRef.current = !isViewerRole;
@@ -463,6 +670,7 @@ export default function App() {
     showViewerReadOnlyNotice();
     return false;
   }, [showViewerReadOnlyNotice]);
+  guardEditRef.current = guardEdit;
 
   // All normal edit handlers go through these guarded setters; internal loads and
   // remote merges use the raw setters so Viewers can still open and receive projects.
@@ -560,6 +768,7 @@ export default function App() {
   // Modals Visibility
   const [isValidationDrawerOpen, setIsValidationDrawerOpen] = useState(false);
   const [isCustomDeviceModalOpen, setIsCustomDeviceModalOpen] = useState(false);
+  const [isSharedLibraryOpen, setIsSharedLibraryOpen] = useState(false);
   const [isVssxImportModalOpen, setIsVssxImportModalOpen] = useState(false);
   const [customTabFocusSignal, setCustomTabFocusSignal] = useState(0);
   const [isCableScheduleOpen, setIsCableScheduleOpen] = useState(false);
@@ -759,8 +968,27 @@ export default function App() {
 
   // Persist custom templates
   useEffect(() => {
-    localStorage.setItem('av_custom_templates', JSON.stringify(customTemplates));
+    localStorage.setItem(CUSTOM_TEMPLATES_STORAGE_KEY, JSON.stringify(customTemplates));
   }, [customTemplates]);
+
+  // Persist installed verified vendor packs and library timestamp
+  useEffect(() => {
+    try {
+      localStorage.setItem(INSTALLED_PACKS_STORAGE_KEY, JSON.stringify(installedPacks));
+    } catch {
+      // Ignore storage quota errors.
+    }
+  }, [installedPacks]);
+
+  useEffect(() => {
+    try {
+      if (libraryUpdatedAt) {
+        localStorage.setItem(LIBRARY_UPDATED_AT_STORAGE_KEY, libraryUpdatedAt);
+      }
+    } catch {
+      // Ignore storage quota errors.
+    }
+  }, [libraryUpdatedAt]);
 
   const applyLoadedProjectPayload = useCallback((payload: ProjectStatePayload) => {
     const nextActiveSheetId = payload.activeSheetId || payload.sheets[0]?.id || '';
@@ -3453,11 +3681,16 @@ export default function App() {
               activeSymbolPresetId={currentTool === 'symbol' ? activeSymbolPreset.id : undefined}
               hasSelectedCable={Boolean(selectedCableId)}
               onOpenCustomDeviceModal={() => {
+                if (!guardEdit()) return;
                 setEditingTemplate(null);
                 setIsCustomDeviceModalOpen(true);
               }}
-              onOpenVssxImportModal={() => setIsVssxImportModalOpen(true)}
+              onOpenVssxImportModal={() => {
+                if (!guardEdit()) return;
+                setIsVssxImportModalOpen(true);
+              }}
               onOpenSpecDraftModal={openSpecDraft}
+              onOpenSharedLibrary={() => setIsSharedLibraryOpen(true)}
               onEditTemplate={handleEditTemplate}
               onDeleteCustomTemplate={handleDeleteCustomTemplate}
               customTabFocusSignal={customTabFocusSignal}
@@ -3663,6 +3896,53 @@ export default function App() {
         }}
         onSaveTemplate={handleSaveTemplate}
         editingTemplate={editingTemplate}
+        standardTemplates={standardTemplates}
+        customTemplates={customTemplates}
+      />
+
+      <SharedLibraryModal
+        isOpen={isSharedLibraryOpen}
+        onClose={() => setIsSharedLibraryOpen(false)}
+        standardTemplates={standardTemplates}
+        customTemplates={customTemplates}
+        installedPacks={installedPacks}
+        readOnly={isViewerRole}
+        teamSync={{
+          onlineCount: team.onlineCount,
+          cloudStatus: team.cloudStatus,
+          autoSync: team.syncConfig.autoSync,
+          canPush: canRolePushState(team.identity.role),
+          canPull: Boolean(
+            team.syncConfig.serverUrl.trim() && team.syncConfig.roomId.trim()
+          ),
+          lastSyncedAt: team.lastSyncedAt,
+          lastLibrarySyncedAt,
+          cloudError: team.cloudError,
+          onPushNow: async () => {
+            const pushed = await team.pushNow();
+            if (pushed) setLastLibrarySyncedAt(new Date().toISOString());
+            return pushed;
+          },
+          onPullNow: team.pullNow,
+        }}
+        onInstallPack={handleInstallVendorPack}
+        onEditTemplate={(template) => {
+          setIsSharedLibraryOpen(false);
+          handleEditTemplate(template);
+        }}
+        onDeleteCustomTemplate={handleDeleteCustomTemplate}
+        onRestoreTemplateVersion={handleRestoreTemplateVersion}
+        onOpenCustomDevice={() => {
+          if (!guardEdit()) return;
+          setIsSharedLibraryOpen(false);
+          setEditingTemplate(null);
+          setIsCustomDeviceModalOpen(true);
+        }}
+        onOpenVssxImport={() => {
+          if (!guardEdit()) return;
+          setIsSharedLibraryOpen(false);
+          setIsVssxImportModalOpen(true);
+        }}
       />
 
       <VssxImportModal

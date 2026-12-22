@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CanvasSheet, ProjectMetadata } from '../types/cad';
+import { CanvasSheet, ProjectMetadata, TeamLibrarySnapshot } from '../types/cad';
 import {
   TEAM_PRESENCE_CHANNEL,
   TEAM_SYNC_CHANNEL,
@@ -28,6 +28,8 @@ interface UseTeamWorkspaceOptions {
   activeSheetLabel: string;
   metadata: ProjectMetadata;
   sheets: CanvasSheet[];
+  /** Shared device library snapshot (custom templates and installed vendor packs). */
+  library?: TeamLibrarySnapshot;
   /** Apply a validated remote snapshot. Returns true when local project content changed. */
   onRemoteMerge: (remote: TeamProjectStatePayload) => boolean;
 }
@@ -47,7 +49,8 @@ export interface UseTeamWorkspaceResult {
   syncNotice: string | null;
   clearSyncNotice: () => void;
   pushNow: () => Promise<boolean>;
-  pullNow: () => Promise<void>;
+  /** Pulls relay state. Returns false when the relay request or payload failed. */
+  pullNow: () => Promise<boolean>;
 }
 
 function normalizeServerUrl(value: string): string {
@@ -88,6 +91,7 @@ export function useTeamWorkspace({
   activeSheetLabel,
   metadata,
   sheets,
+  library,
   onRemoteMerge,
 }: UseTeamWorkspaceOptions): UseTeamWorkspaceResult {
   const initialConfig = useMemo(() => loadTeamSyncConfig(), []);
@@ -118,8 +122,8 @@ export function useTeamWorkspace({
   cloudStatusRef.current = cloudStatus;
   const cloudEnabledRef = useRef(cloudEnabled);
   cloudEnabledRef.current = cloudEnabled;
-  const payloadRef = useRef({ metadata, sheets, activeSheetId });
-  payloadRef.current = { metadata, sheets, activeSheetId };
+  const payloadRef = useRef({ metadata, sheets, activeSheetId, library });
+  payloadRef.current = { metadata, sheets, activeSheetId, library };
   const projectNameRef = useRef(projectName);
   projectNameRef.current = projectName;
   const sheetLabelRef = useRef(activeSheetLabel);
@@ -128,7 +132,10 @@ export function useTeamWorkspace({
   onRemoteMergeRef.current = onRemoteMerge;
   const lastPresenceSentRef = useRef(0);
 
-  const currentHash = useMemo(() => hashProjectState(metadata, sheets), [metadata, sheets]);
+  const currentHash = useMemo(
+    () => hashProjectState(metadata, sheets, library),
+    [metadata, sheets, library]
+  );
   const hashRef = useRef(currentHash);
   hashRef.current = currentHash;
   const lastPushedHashRef = useRef(currentHash);
@@ -411,6 +418,7 @@ export function useTeamWorkspace({
       activeSheetId: current.activeSheetId,
       metadata: current.metadata,
       sheets: current.sheets,
+      ...(current.library ? { library: current.library } : {}),
       hash: h,
       sentAt: new Date().toISOString(),
     };
@@ -484,8 +492,8 @@ export function useTeamWorkspace({
     return () => window.clearTimeout(timer);
   }, [currentHash, syncConfig.autoSync, pushState]);
 
-  const pullNow = useCallback(async () => {
-    if (!syncConfig.serverUrl.trim() || !syncConfig.roomId.trim()) return;
+  const pullNow = useCallback(async (): Promise<boolean> => {
+    if (!syncConfig.serverUrl.trim() || !syncConfig.roomId.trim()) return false;
     const base = buildRoomBase(syncConfig.serverUrl, syncConfig.roomId, projectIdRef.current);
     try {
       const response = await fetch(`${base}/state`, {
@@ -495,27 +503,29 @@ export function useTeamWorkspace({
       const data = (await response.json()) as { state?: unknown };
       if (!data?.state) {
         setCloudError(null);
-        return;
+        return true;
       }
       const payload = validateTeamProjectStatePayload(data.state);
       if (!payload) {
         setCloudError('The relay returned an invalid project state.');
-        return;
+        return false;
       }
-      if (payload.clientId === identityRef.current.clientId) return;
+      if (payload.clientId === identityRef.current.clientId) return true;
       if ((payload.projectId || payload.metadata?.id || '') !== projectIdRef.current) {
         setCloudError('The relay state belongs to a different project.');
-        return;
+        return false;
       }
       const outcome = applyRemotePayload(payload);
       if (outcome !== 'merged') {
         setSyncNotice('Already up to date with the team relay.');
       }
       setCloudError(null);
+      return true;
     } catch (error) {
       setCloudError(
         `Could not pull team updates: ${error instanceof Error ? error.message : 'network error'}`
       );
+      return false;
     }
   }, [syncConfig.serverUrl, syncConfig.roomId, syncConfig.syncKey, applyRemotePayload]);
 

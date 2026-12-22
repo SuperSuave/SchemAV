@@ -384,7 +384,7 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
             isSelected={syncConfig.autoSync}
             onChange={(checked) => updateSyncConfig({ autoSync: checked })}
             label="Automatically share project edits with the team"
-            description="Pushes your changes after a short pause and merges incoming teammate edits."
+            description="Pushes project and shared device library changes after a short pause, then merges incoming teammate edits."
           />
           {cloudError && (
             <p role="alert" className="text-[11px] text-amber-300">

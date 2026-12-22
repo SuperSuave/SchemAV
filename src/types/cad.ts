@@ -96,6 +96,54 @@ export interface DeviceTemplate {
   amplifierChannelWatts?: number; // Rated output wattage per amplifier channel (e.g. 600W)
   poeBudgetWatts?: number; // Total PoE/PoE+ power budget for switches and injectors
   notes?: string;
+  /** Revision number of this reusable template. Increments when saved content changes. */
+  templateVersion?: number;
+  templateCreatedAt?: string;
+  templateUpdatedAt?: string;
+  templateUpdatedBy?: string;
+  templateVersionNote?: string;
+  /** Prior versions of this template, newest first. */
+  templateHistory?: DeviceTemplateVersionSnapshot[];
+  /** True when the template is an unmodified copy from a reviewed vendor pack. */
+  verified?: boolean;
+  verifiedAt?: string;
+  verifiedBy?: string;
+  vendorPackId?: string;
+  vendorPackVersion?: string;
+}
+
+export interface DeviceTemplateVersionSnapshot {
+  version: number;
+  savedAt: string;
+  savedBy: string;
+  note?: string;
+  template: Omit<DeviceTemplate, 'templateHistory'>;
+}
+
+export interface VerifiedVendorPack {
+  id: string;
+  name: string;
+  vendor: string;
+  version: string;
+  verifiedAt: string;
+  verifiedBy: string;
+  verificationNote: string;
+  templates: DeviceTemplate[];
+}
+
+export interface InstalledVendorPack {
+  packId: string;
+  version: string;
+  installedAt: string;
+}
+
+export interface TeamLibrarySnapshot {
+  /** Custom library templates. */
+  templates: DeviceTemplate[];
+  /** Gear (standard) library templates, including verified pack metadata and edits. */
+  standardTemplates?: DeviceTemplate[];
+  installedPacks: InstalledVendorPack[];
+  updatedAt: string;
 }
 
 export interface PlacedDevice {
