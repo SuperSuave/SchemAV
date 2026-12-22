@@ -2,10 +2,33 @@ const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('path');
 const { pathToFileURL } = require('node:url');
+const { findSpecCaptureUrl, createPendingSpecCapture } = require('./spec-capture-protocol.cjs');
 
 const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
 
 let mainWindow = null;
+const pendingSpecCapture = createPendingSpecCapture();
+
+function deliverSpecCaptureUrl(url) {
+  if (!findSpecCaptureUrl([url])) return;
+  pendingSpecCapture.set(url);
+  if (!app.isReady()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  if (!mainWindow.webContents.isLoading()) {
+    mainWindow.webContents.send('spec:capture-received', url);
+  }
+}
+
+app.on('open-url', (event, url) => {
+  event.preventDefault();
+  deliverSpecCaptureUrl(url);
+});
 
 function isSafeExternalUrl(rawUrl) {
   try {
@@ -97,6 +120,8 @@ async function loadSpecDraftService() {
 }
 
 function registerSpecDraftIpc() {
+  ipcMain.handle('spec:consume-pending-capture', () => pendingSpecCapture.take());
+
   ipcMain.handle('spec:draft-from-source', async (_event, payload) => {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       return { ok: false, error: 'Invalid spec sheet request.' };
@@ -203,21 +228,32 @@ function createMainWindow() {
   });
 }
 
+const initialSpecCaptureUrl = findSpecCaptureUrl(process.argv);
+if (initialSpecCaptureUrl) pendingSpecCapture.set(initialSpecCaptureUrl);
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
+    const captureUrl = findSpecCaptureUrl(argv);
+    if (captureUrl) deliverSpecCaptureUrl(captureUrl);
     if (mainWindow) {
       if (mainWindow.isMinimized()) {
         mainWindow.restore();
       }
+      mainWindow.show();
       mainWindow.focus();
     }
   });
 
   app.whenReady().then(() => {
+    if (app.isPackaged) {
+      app.setAsDefaultProtocolClient('schemav');
+    } else if (process.defaultApp && process.argv[1]) {
+      app.setAsDefaultProtocolClient('schemav', process.execPath, [path.resolve(process.argv[1])]);
+    }
     configureApplicationMenu();
     registerWindowControlIpc();
     registerSpecDraftIpc();

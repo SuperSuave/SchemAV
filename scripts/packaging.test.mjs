@@ -3,8 +3,10 @@ import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { createRequire } from 'node:module';
 
 const ROOT = process.cwd();
+const require = createRequire(import.meta.url);
 
 function readText(relPath) {
   return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
@@ -49,9 +51,34 @@ test('Electron main and preload scripts pass syntax check and enforce security d
   assert.match(mainSrc, /loadFile\(path\.join\(__dirname,\s*'\.\.',\s*'dist',\s*'index\.html'\)\)/);
   assert.match(mainSrc, /ipcMain\.handle\('spec:draft-from-source'/);
   assert.match(mainSrc, /spec-runtime.*device-draft-service\.mjs/);
+  assert.match(mainSrc, /app\.setAsDefaultProtocolClient\('schemav'\)/);
+  assert.match(mainSrc, /spec:capture-received/);
+  assert.match(mainSrc, /spec:consume-pending-capture/);
+  assert.match(mainSrc, /require\('\.\/spec-capture-protocol\.cjs'\)/);
+  assert.match(mainSrc, /pendingSpecCapture\.take\(\)/);
   const preloadSrc = readText('electron/preload.cjs');
   assert.match(preloadSrc, /draftFromSpec:\s*\(payload\)\s*=>\s*ipcRenderer\.invoke\('spec:draft-from-source'/);
+  assert.match(preloadSrc, /onSpecCapture:/);
+  assert.match(preloadSrc, /consumePendingSpecCapture:/);
   assert.ok(fs.existsSync(path.join(ROOT, 'public', 'tessdata', 'eng.traineddata.gz')));
+});
+
+test('Electron capture protocol parses scheme URLs and queues pending captures', () => {
+  const { findSpecCaptureUrl, createPendingSpecCapture } = require('../electron/spec-capture-protocol.cjs');
+  assert.equal(findSpecCaptureUrl(['electron', '.']), '');
+  assert.equal(findSpecCaptureUrl(null), '');
+  const captureUrl = 'schemav://capture#spec-capture=z.abc_-123';
+  assert.equal(findSpecCaptureUrl(['electron', '.', captureUrl]), captureUrl);
+  assert.equal(findSpecCaptureUrl(['SCHEMAV://capture#spec-capture=z.upper']), 'SCHEMAV://capture#spec-capture=z.upper');
+
+  const pending = createPendingSpecCapture();
+  pending.set('https://not-schemav.example/#spec-capture=z.bad');
+  assert.equal(pending.peek(), '');
+  pending.set(captureUrl);
+  assert.equal(pending.peek(), captureUrl);
+  pending.set('schemav://capture#spec-capture=z.newer');
+  assert.equal(pending.take(), 'schemav://capture#spec-capture=z.newer');
+  assert.equal(pending.take(), '');
 });
 
 test('electron-builder.yml configures Windows NSIS installer and portable build with tracked icon path', () => {
@@ -63,6 +90,8 @@ test('electron-builder.yml configures Windows NSIS installer and portable build 
   assert.match(cfg, /icon:\s*electron\/assets\/icon\.ico/);
   assert.match(cfg, /target:\s*nsis/);
   assert.match(cfg, /target:\s*portable/);
+  assert.match(cfg, /protocols:/);
+  assert.match(cfg, /schemes:\s*\n\s*- schemav/);
   assert.match(cfg, /extraResources:/);
   assert.match(cfg, /spec-runtime\/scripts/);
   assert.match(cfg, /pdfjs-dist\/\*\*/);

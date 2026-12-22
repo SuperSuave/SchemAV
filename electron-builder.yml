@@ -16,6 +16,11 @@ files:
 
 asar: true
 
+protocols:
+  - name: SchemAV Capture
+    schemes:
+      - schemav
+
 extraResources:
   - from: scripts
     to: spec-runtime/scripts

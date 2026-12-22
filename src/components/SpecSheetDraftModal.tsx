@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Camera,
   CheckCircle2,
   ClipboardPaste,
   FileText,
@@ -21,12 +22,16 @@ import {
   summarizePortDraft,
 } from '../utils/deviceTemplateDraft';
 import { extractLocalSpecMedia } from '../utils/localSpecMediaExtract';
+import { SpecCapturePayload } from '../utils/specCapture';
 
 interface SpecSheetDraftModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSaveTemplate: (template: DeviceTemplate) => void;
   onEditDraft: (template: DeviceTemplate) => void;
+  initialCapture?: SpecCapturePayload | null;
+  initialCaptureError?: string;
+  onOpenBrowserCapture?: () => void;
 }
 
 type SourceMode = 'url' | 'text' | 'file';
@@ -104,10 +109,16 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
   onClose,
   onSaveTemplate,
   onEditDraft,
+  initialCapture = null,
+  initialCaptureError = '',
+  onOpenBrowserCapture,
 }) => {
   const [sourceMode, setSourceMode] = useState<SourceMode>('text');
   const [pageUrl, setPageUrl] = useState('');
   const [specText, setSpecText] = useState('');
+  const [captureMeta, setCaptureMeta] = useState<
+    (Pick<SpecCapturePayload, 'url' | 'title' | 'source' | 'capturedAt'> & { charCount: number }) | null
+  >(null);
   const [fileName, setFileName] = useState('');
   const [fileMimeType, setFileMimeType] = useState('');
   const [fileBase64, setFileBase64] = useState('');
@@ -123,19 +134,50 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
   useEffect(() => {
     requestSeqRef.current += 1;
     if (!isOpen) return;
-    setSourceMode('text');
     setPageUrl('');
-    setSpecText('');
     setFileName('');
     setFileMimeType('');
     setFileBase64('');
     setLoadingMode(null);
-    setError('');
-    setWarning('');
     setAiUsed(null);
-    setDraft(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
-  }, [isOpen]);
+
+    if (initialCapture) {
+      setSourceMode('text');
+      setSpecText(initialCapture.text);
+      setCaptureMeta({
+        url: initialCapture.url,
+        title: initialCapture.title,
+        source: initialCapture.source,
+        capturedAt: initialCapture.capturedAt,
+        charCount: initialCapture.text.length,
+      });
+      if (initialCapture.text.trim().length >= 12) {
+        const local = extractDeviceTemplateFromSpecText(initialCapture.text, {
+          url: initialCapture.url || undefined,
+          fileName: initialCapture.title ? `${initialCapture.title} (browser capture)` : undefined,
+        });
+        setDraft(local);
+        setAiUsed(false);
+        setWarning('');
+        setError('');
+      } else {
+        setDraft(null);
+        setWarning('');
+        setError(
+          'The captured page did not contain enough readable product text. Wait for the specs to load, then capture again or paste the text.'
+        );
+      }
+      return;
+    }
+
+    setSourceMode('text');
+    setSpecText('');
+    setCaptureMeta(null);
+    setWarning('');
+    setDraft(null);
+    setError(initialCaptureError || '');
+  }, [isOpen, initialCapture, initialCaptureError]);
 
   const canRun = useMemo(() => {
     if (loading) return false;
@@ -147,13 +189,25 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
   const sourceNote = (): string => {
     if (sourceMode === 'url') return `Drafted from ${pageUrl.trim()}`;
     if (sourceMode === 'file') return `Drafted from ${fileName || 'uploaded spec sheet'}`;
+    if (captureMeta) {
+      const label = captureMeta.title || 'captured page';
+      return captureMeta.url
+        ? `Browser capture from ${label} (${captureMeta.url})`
+        : `Browser capture from ${label}`;
+    }
     return 'Drafted from pasted spec text';
   };
 
   const applyLocalDraft = (text: string, warningText = '') => {
+    const captured = sourceMode === 'text' ? captureMeta : null;
     const local = extractDeviceTemplateFromSpecText(text, {
-      url: sourceMode === 'url' ? pageUrl.trim() : undefined,
-      fileName: sourceMode === 'file' ? fileName : undefined,
+      url: sourceMode === 'url' ? pageUrl.trim() : captured?.url || undefined,
+      fileName:
+        sourceMode === 'file'
+          ? fileName
+          : captured?.title
+          ? `${captured.title} (browser capture)`
+          : undefined,
     });
     setDraft(local);
     setAiUsed(false);
@@ -473,7 +527,42 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
 
           {sourceMode === 'text' && (
             <div className="space-y-1.5">
-              <Label className="text-[11px] text-muted">Paste spec sheet text or product description</Label>
+              {captureMeta && (
+                <div
+                  data-testid="spec-capture-banner"
+                  className="flex items-start gap-2.5 rounded-lg border border-sky-500/25 bg-sky-500/10 px-3 py-2.5 text-[11px] text-sky-100/90"
+                >
+                  <Camera className="w-3.5 h-3.5 text-sky-300 shrink-0 mt-0.5" />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-semibold text-sky-100 truncate">
+                      Captured from your browser{captureMeta.title ? `: ${captureMeta.title}` : ''}
+                    </div>
+                    {captureMeta.url && (
+                      <div className="text-[10px] text-sky-200/70 break-all leading-relaxed">{captureMeta.url}</div>
+                    )}
+                    <div className="text-[10px] text-muted leading-relaxed">
+                      Your browser read this page locally, so blocked server fetch is not an issue. A local draft is ready
+                      below. Review or edit the text, then save it to the Custom Library.
+                    </div>
+                  </div>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label className="text-[11px] text-muted">
+                  {captureMeta ? 'Captured page text (editable)' : 'Paste spec sheet text or product description'}
+                </Label>
+                {onOpenBrowserCapture && (
+                  <button
+                    type="button"
+                    onClick={onOpenBrowserCapture}
+                    className="inline-flex items-center gap-1 text-[10px] font-medium text-sky-300 hover:text-sky-200 cursor-pointer"
+                    aria-label="Open Browser Capture"
+                  >
+                    <Camera className="w-3 h-3" />
+                    <span>{captureMeta ? 'Capture another page' : 'Capture from browser'}</span>
+                  </button>
+                )}
+              </div>
               <TextArea
                 aria-label="Spec sheet text"
                 fullWidth
@@ -485,7 +574,9 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
                 className="p-2.5 text-xs font-mono"
               />
               <p className="text-[10px] text-muted">
-                Local parsing works offline and needs no API key. Gemini AI is optional if you want AI extraction.
+                {captureMeta
+                  ? 'Captured text is local and editable. Parse Locally reads it offline and needs no API key. Gemini AI is optional.'
+                  : 'Local parsing works offline and needs no API key. Gemini AI is optional if you want AI extraction. For sites that block server fetch, use Capture from browser.'}
               </p>
             </div>
           )}
@@ -504,7 +595,20 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
               <p className="text-[10px] text-muted leading-relaxed">
                 The server fetches the public page, removes site menus, and reads product data blocks, tables, and
                 embedded PDF text locally. Gemini AI is optional. Private network addresses are blocked. Scanned PDFs
-                use local OCR for their first pages; Gemini AI is optional for hard scans.
+                use local OCR for their first pages; Gemini AI is optional for hard scans. If a site blocks server fetch,
+                use{' '}
+                {onOpenBrowserCapture ? (
+                  <button
+                    type="button"
+                    onClick={onOpenBrowserCapture}
+                    className="text-sky-300 hover:text-sky-200 underline underline-offset-2 cursor-pointer"
+                  >
+                    Browser Capture
+                  </button>
+                ) : (
+                  'Browser Capture'
+                )}{' '}
+                instead; your browser reads the open page.
               </p>
             </div>
           )}
@@ -785,8 +889,9 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
             <strong className="text-foreground/90">How it works:</strong> local parsing needs no AI and no external
             account. Product pages are cleaned to remove menus, then product data blocks, tables, and description text
             fill the manufacturer, model, category, power data, and ports. PDF text, scanned PDF pages, and image OCR
-            also run locally. Gemini AI is optional for complex layouts or hard-to-read scans. Nothing is added to your
-            schematic until you save it to the Custom Library.
+            also run locally. For sites that block server fetch, Browser Capture reads the open page in your browser and
+            opens a local draft here. Gemini AI is optional for complex layouts or hard-to-read scans. Nothing is added
+            to your schematic until you save it to the Custom Library.
           </div>
         )}
       </div>

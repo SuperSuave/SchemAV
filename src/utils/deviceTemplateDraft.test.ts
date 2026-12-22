@@ -796,3 +796,26 @@ test('extractDeviceTemplateFromSpecText keeps labeled RJ45 rows and requires phy
   assert.equal(physical.inputs.filter((p) => p.connectorType === 'DC-Barrel' && p.signalCategory === 'power').length, 1);
 });
 
+test('extractDeviceTemplateFromSpecText reads Connector | Quantity tables from captured pages', () => {
+  const template = extractDeviceTemplateFromSpecText(
+    [
+      'AVCorp DSP-900 Audio Processor | CDW',
+      'Model: DSP-900',
+      'Professional 1U audio DSP with Dante and USB.',
+      'Connector | Quantity',
+      'HDMI Input | 10',
+      'HDMI Output | 4',
+      'RJ45 Dante | 1',
+      'Power consumption: 60 W',
+    ].join('\n')
+  );
+  assert.equal(template.manufacturer, 'AVCorp');
+  assert.equal(template.model, 'DSP-900');
+  assert.equal(template.category, 'dsp');
+  assert.equal(template.rackUnits, 1);
+  assert.equal(template.powerConsumptionWatts, 60);
+  assert.equal(template.inputs.filter((p) => p.connectorType === 'HDMI').length, 10);
+  assert.equal(template.outputs.filter((p) => p.connectorType === 'HDMI').length, 4);
+  assert.ok(template.inputs.some((p) => p.connectorType === 'RJ45'));
+});
+

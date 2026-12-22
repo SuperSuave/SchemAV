@@ -33,6 +33,7 @@ import {
   Lock,
   QrCode,
   Sparkles,
+  Camera,
 } from 'lucide-react';
 import { Dropdown, Separator } from '@heroui/react';
 import { ProjectMetadata } from '../types/cad';
@@ -81,6 +82,7 @@ interface HeaderProps {
   onImportDevices: () => void;
   onExportDxf: () => void;
   onOpenSpecDraft: () => void;
+  onOpenBrowserCapture: () => void;
 }
 
 const MENU_POPOVER_CLASS =
@@ -133,6 +135,7 @@ export const Header: React.FC<HeaderProps> = ({
   onImportDevices,
   onExportDxf,
   onOpenSpecDraft,
+  onOpenBrowserCapture,
 }) => {
   const handleProjectAction = (key: React.Key) => {
     switch (String(key)) {
@@ -186,6 +189,9 @@ export const Header: React.FC<HeaderProps> = ({
         break;
       case 'spec-draft':
         onOpenSpecDraft();
+        break;
+      case 'browser-capture':
+        onOpenBrowserCapture();
         break;
       case 'team-workspace':
         onOpenTeamWorkspace();
@@ -446,6 +452,21 @@ export const Header: React.FC<HeaderProps> = ({
                       <div className="font-medium truncate">Draft Device from Spec Sheet...</div>
                       <div className="text-[10px] text-muted truncate">
                         Product page, pasted spec, or PDF to Custom Library
+                      </div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="browser-capture"
+                  textValue="Capture from Browser"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Camera className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Capture from Browser...</div>
+                      <div className="text-[10px] text-muted truncate">
+                        Bookmarklet or extension for blocked product pages
                       </div>
                     </div>
                   </div>

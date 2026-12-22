@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SchemAV Browser Capture</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="header">
+        <div class="brand">
+          <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
+            <rect width="32" height="32" rx="7" fill="#0F172A" />
+            <path
+              d="M 21 8 H 11 L 9 10 V 14 L 11 16 H 21 L 23 18 V 22 L 21 24 H 11"
+              fill="none"
+              stroke="#0284C7"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <circle cx="23" cy="8" r="2" fill="#0F172A" stroke="#00E5FF" stroke-width="2" />
+            <circle cx="9" cy="24" r="2" fill="#0F172A" stroke="#00E5FF" stroke-width="2" />
+          </svg>
+          <div>
+            <h1>SchemAV Capture</h1>
+            <p>Send this product page to SchemAV</p>
+          </div>
+        </div>
+      </header>
+
+      <section class="card">
+        <button id="capture-button" type="button" class="primary-button">
+          <span class="spinner" id="spinner" hidden></span>
+          <span id="capture-label">Capture this page</span>
+        </button>
+        <p id="status" class="status" role="status" aria-live="polite">
+          The page is read in your browser. Expand collapsed specs before capture.
+        </p>
+      </section>
+
+      <section class="card settings">
+        <label for="target-input">SchemAV address</label>
+        <input
+          id="target-input"
+          type="url"
+          inputmode="url"
+          autocomplete="url"
+          spellcheck="false"
+          placeholder="http://localhost:3000"
+        />
+        <p class="hint">
+          Use the web app address. For SchemAV Desktop, use the bookmarklet from the app's Browser Capture window.
+        </p>
+      </section>
+
+      <footer class="footer">
+        <a id="open-app-link" href="http://localhost:3000" target="_blank" rel="noreferrer">Open SchemAV</a>
+        <span>Works on sites that block server fetch.</span>
+      </footer>
+    </main>
+    <script src="capture-runtime.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

@@ -8,6 +8,15 @@ contextBridge.exposeInMainWorld('desktopEnv', {
   closeWindow: () => ipcRenderer.send('window:close'),
   isWindowMaximized: () => ipcRenderer.invoke('window:is-maximized'),
   draftFromSpec: (payload) => ipcRenderer.invoke('spec:draft-from-source', payload),
+  onSpecCapture: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, captureUrl) => callback(String(captureUrl || ''));
+    ipcRenderer.on('spec:capture-received', listener);
+    return () => {
+      ipcRenderer.removeListener('spec:capture-received', listener);
+    };
+  },
+  consumePendingSpecCapture: () => ipcRenderer.invoke('spec:consume-pending-capture'),
   onMaximizedChange: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const listener = (_event, isMaximized) => callback(Boolean(isMaximized));

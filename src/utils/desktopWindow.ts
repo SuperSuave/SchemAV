@@ -6,6 +6,8 @@ export interface DesktopWindowBridge {
   closeWindow?: () => void;
   isWindowMaximized?: () => Promise<boolean>;
   draftFromSpec?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  onSpecCapture?: (callback: (captureUrl: string) => void) => () => void;
+  consumePendingSpecCapture?: () => Promise<string>;
   onMaximizedChange?: (callback: (isMaximized: boolean) => void) => () => void;
 }
 

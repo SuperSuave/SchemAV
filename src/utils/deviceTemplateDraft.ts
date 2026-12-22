@@ -699,9 +699,20 @@ function mergeDuplicatePortGroups(ports: RawDraftPort[]): RawDraftPort[] {
   return [...byKey.values()];
 }
 
+/** Reads a quantity-only table cell such as "10", "10 ports", or "(4)". */
+function parseQuantityCell(value: string): number | null {
+  const match = value
+    .trim()
+    .match(/^\(?(\d{1,2})\)?\s*(?:x|×|pcs?\.?|qty|ports?|channels?|jacks?|connectors?|inputs?|outputs?)?$/i);
+  if (!match) return null;
+  const count = Number.parseInt(match[1], 10);
+  return Number.isFinite(count) && count >= 1 && count <= 64 ? count : null;
+}
+
 function parseLabeledSpecRow(label: string, value: string): RawDraftPort[] {
   const cleanLabel = cleanLine(label, 48);
   if (!cleanLabel) return [];
+  const quantity = parseQuantityCell(value);
   if (/^lan(?:\s+[a-z0-9]+)?$/i.test(cleanLabel)) {
     return [
       {
@@ -709,18 +720,18 @@ function parseLabeledSpecRow(label: string, value: string): RawDraftPort[] {
         direction: 'input',
         signalCategory: 'network',
         connectorType: 'RJ45',
-        count: 1,
+        count: quantity ?? 1,
       },
     ];
   }
   if (/^rs-?232(?:\s+port)?$/i.test(cleanLabel)) {
-    return [{ name: 'RS-232', direction: 'input', signalCategory: 'control', connectorType: 'RS-232', count: 1 }];
+    return [{ name: 'RS-232', direction: 'input', signalCategory: 'control', connectorType: 'RS-232', count: quantity ?? 1 }];
   }
   if (/^gpio$/i.test(cleanLabel)) {
-    return [{ name: 'GPIO', direction: 'input', signalCategory: 'control', connectorType: 'Euroblock', count: 1 }];
+    return [{ name: 'GPIO', direction: 'input', signalCategory: 'control', connectorType: 'Euroblock', count: quantity ?? 1 }];
   }
   if (/^input(?:s)?(?:\s+type)?$/i.test(cleanLabel) && /^usb\b/i.test(value.trim())) {
-    return [{ name: 'USB', direction: 'input', signalCategory: 'usb', connectorType: 'USB-B', count: 1 }];
+    return [{ name: 'USB', direction: 'input', signalCategory: 'usb', connectorType: 'USB-B', count: quantity ?? 1 }];
   }
   const lowerLabel = cleanLabel.toLowerCase();
   if (/\b(?:accessory|accessories|optional|sold separately|kit)\b/i.test(lowerLabel)) return [];
@@ -732,7 +743,18 @@ function parseLabeledSpecRow(label: string, value: string): RawDraftPort[] {
   let forcedDirection: 'input' | 'output' | undefined;
   if (labelHasInput && !labelHasOutput) forcedDirection = 'input';
   if (labelHasOutput && !labelHasInput) forcedDirection = 'output';
-  return mergeDuplicatePortGroups(collectPortGroupsFromText(value, { forcedDirection, maxResults: 12 }));
+  const valuePorts = mergeDuplicatePortGroups(
+    collectPortGroupsFromText(value, { forcedDirection, maxResults: 12 })
+  );
+  if (valuePorts.length > 0) return valuePorts;
+  // Connector / Quantity tables put the count in a separate column from the port name.
+  if (quantity !== null) {
+    const labelPorts = mergeDuplicatePortGroups(
+      collectPortGroupsFromText(cleanLabel, { forcedDirection, maxResults: 12 })
+    );
+    if (labelPorts.length === 1) return [{ ...labelPorts[0], count: quantity }];
+  }
+  return [];
 }
 
 function parseSpecTablePorts(scanText: string): RawDraftPort[] {

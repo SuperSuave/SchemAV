@@ -139,6 +139,14 @@ import { TeamWorkspaceModal } from './components/TeamWorkspaceModal';
 import { QrFieldLabelsModal } from './components/QrFieldLabelsModal';
 import { DeviceImportModal, DeviceImportTarget } from './components/DeviceImportModal';
 import { SpecSheetDraftModal } from './components/SpecSheetDraftModal';
+import { BrowserCaptureModal } from './components/BrowserCaptureModal';
+import {
+  SpecCapturePayload,
+  decodeSpecCaptureToken,
+  extractSpecCaptureToken,
+  hasSpecCaptureToken,
+  stripSpecCaptureFromUrl,
+} from './utils/specCapture';
 import { FieldQrTarget, parseFieldQrLink } from './utils/fieldQr';
 import { exportProjectToDxf } from './utils/dxf';
 import { useProjectHistory } from './hooks/useProjectHistory';
@@ -558,6 +566,10 @@ export default function App() {
   const [isQrLabelsOpen, setIsQrLabelsOpen] = useState(false);
   const [isImportDevicesOpen, setIsImportDevicesOpen] = useState(false);
   const [isSpecDraftOpen, setIsSpecDraftOpen] = useState(false);
+  const [isBrowserCaptureOpen, setIsBrowserCaptureOpen] = useState(false);
+  const [specCapture, setSpecCapture] = useState<SpecCapturePayload | null>(null);
+  const [specCaptureError, setSpecCaptureError] = useState('');
+  const lastHandledCaptureUrlRef = useRef('');
   const [fieldScanFocus, setFieldScanFocus] = useState<{
     deviceId?: string;
     cableId?: string;
@@ -1073,6 +1085,91 @@ export default function App() {
       // Ignore history errors in restricted webviews.
     }
   }, [workspaceHydrated, startupFieldTarget, handleOpenFieldQrTarget]);
+
+  const openSpecDraft = useCallback(() => {
+    setSpecCapture(null);
+    setSpecCaptureError('');
+    setIsSpecDraftOpen(true);
+  }, []);
+
+  const closeSpecDraft = useCallback(() => {
+    setIsSpecDraftOpen(false);
+    setSpecCapture(null);
+    setSpecCaptureError('');
+  }, []);
+
+  const openBrowserCapture = useCallback(() => {
+    // Keep an open Spec Draft modal mounted underneath. Closing Browser Capture
+    // returns to the draft, and a new capture replaces it when it arrives.
+    setIsBrowserCaptureOpen(true);
+  }, []);
+
+  const handleSpecCaptureUrl = useCallback(async (rawUrl: string): Promise<boolean> => {
+    const token = extractSpecCaptureToken(rawUrl);
+    if (!token) return false;
+    const dedupeKey = rawUrl;
+    if (lastHandledCaptureUrlRef.current === dedupeKey) return true;
+    lastHandledCaptureUrlRef.current = dedupeKey;
+    const payload = await decodeSpecCaptureToken(token);
+    if (payload) {
+      setSpecCapture(payload);
+      setSpecCaptureError('');
+    } else {
+      setSpecCapture(null);
+      setSpecCaptureError(
+        'The browser capture link is incomplete or damaged. Capture the product page again, or paste the spec text instead.'
+      );
+    }
+    setIsBrowserCaptureOpen(false);
+    setIsSpecDraftOpen(true);
+    return true;
+  }, []);
+
+  // Browser captures arrive in the URL fragment (bookmarklet/extension) or by
+  // the schemav://capture protocol in the desktop app.
+  useEffect(() => {
+    let cancelled = false;
+    const consumeLocationCapture = () => {
+      if (typeof window === 'undefined') return;
+      const href = window.location.href;
+      if (!hasSpecCaptureToken(href)) return;
+      const cleaned = stripSpecCaptureFromUrl(href);
+      if (cleaned && cleaned !== href) {
+        try {
+          window.history.replaceState(null, '', cleaned);
+        } catch {
+          // Ignore history errors in restricted webviews.
+        }
+      }
+      void handleSpecCaptureUrl(href);
+    };
+
+    consumeLocationCapture();
+    window.addEventListener('hashchange', consumeLocationCapture);
+    window.addEventListener('popstate', consumeLocationCapture);
+
+    const bridge = typeof window !== 'undefined' ? window.desktopEnv : undefined;
+    const unsubscribe = bridge?.onSpecCapture?.((url) => {
+      if (cancelled) return;
+      void handleSpecCaptureUrl(url);
+      void bridge?.consumePendingSpecCapture?.().catch(() => {});
+    });
+    if (bridge?.isElectron && typeof bridge.consumePendingSpecCapture === 'function') {
+      void bridge
+        .consumePendingSpecCapture()
+        .then((url) => {
+          if (!cancelled && url) void handleSpecCaptureUrl(url);
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('hashchange', consumeLocationCapture);
+      window.removeEventListener('popstate', consumeLocationCapture);
+      unsubscribe?.();
+    };
+  }, [handleSpecCaptureUrl]);
 
   const handleImportDevices = useCallback(
     (devices: PlacedDevice[], target: DeviceImportTarget) => {
@@ -2606,7 +2703,8 @@ export default function App() {
             onOpenQrLabels={() => setIsQrLabelsOpen(true)}
             onImportDevices={() => setIsImportDevicesOpen(true)}
             onExportDxf={handleExportDxf}
-            onOpenSpecDraft={() => setIsSpecDraftOpen(true)}
+            onOpenSpecDraft={openSpecDraft}
+            onOpenBrowserCapture={openBrowserCapture}
           />
 
           {isViewerRole && (
@@ -2728,7 +2826,7 @@ export default function App() {
                 setIsCustomDeviceModalOpen(true);
               }}
               onOpenVssxImportModal={() => setIsVssxImportModalOpen(true)}
-              onOpenSpecDraftModal={() => setIsSpecDraftOpen(true)}
+              onOpenSpecDraftModal={openSpecDraft}
               onEditTemplate={handleEditTemplate}
               onDeleteCustomTemplate={handleDeleteCustomTemplate}
               customTabFocusSignal={customTabFocusSignal}
@@ -3004,12 +3102,20 @@ export default function App() {
 
       <SpecSheetDraftModal
         isOpen={isSpecDraftOpen}
-        onClose={() => setIsSpecDraftOpen(false)}
+        onClose={closeSpecDraft}
         onSaveTemplate={handleSaveTemplate}
         onEditDraft={(template) => {
-          setIsSpecDraftOpen(false);
+          closeSpecDraft();
           handleEditTemplate(template);
         }}
+        initialCapture={specCapture}
+        initialCaptureError={specCaptureError}
+        onOpenBrowserCapture={openBrowserCapture}
+      />
+
+      <BrowserCaptureModal
+        isOpen={isBrowserCaptureOpen}
+        onClose={() => setIsBrowserCaptureOpen(false)}
       />
 
       <TeamWorkspaceModal
