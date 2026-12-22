@@ -25,6 +25,7 @@ import {
   CABLE_STATUS_META,
   DEVICE_STATUS_META,
 } from '../../utils/commissioning';
+import { formatLength, getMeasurementSystem } from '../../utils/measurementUnits';
 import {
   getCleanPortLabel,
   getConductorStrokeColor,
@@ -753,7 +754,7 @@ export const IsolatedDeviceView: React.FC<IsolatedDeviceViewProps> = ({
                                   <div className="text-[11px] text-muted truncate mt-0.5">
                                     {conn.cable.cableModelName || conn.cable.cableType}
                                     {conn.cable.lengthMeters
-                                      ? ` · ${conn.cable.lengthMeters}m`
+                                      ? ` · ${formatLength(conn.cable.lengthMeters, getMeasurementSystem())}`
                                       : ''}
                                   </div>
                                 </div>

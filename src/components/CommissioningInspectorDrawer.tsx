@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useMemo } from 'react';
 import {
   AlertTriangle,
   Cable as CableIcon,
@@ -44,7 +44,9 @@ import {
   mergeCableCommissioning,
   mergeDeviceCommissioning,
 } from '../utils/commissioning';
-import { FEET_TO_METERS, METERS_TO_FEET } from '../data/cableLibrary';
+import { formatLength, useMeasurementSystem } from '../utils/measurementUnits';
+import { LengthInput } from './LengthInput';
+import { CommissioningEvidenceSection } from './CommissioningEvidenceSection';
 
 interface CommissioningInspectorDrawerProps {
   sheets: CanvasSheet[];
@@ -91,7 +93,8 @@ export const CommissioningInspectorDrawer: React.FC<CommissioningInspectorDrawer
   onFocusDevice,
   onOpenWireLabelStudio,
 }) => {
-  const [lengthUnit, setLengthUnit] = useState<'meters' | 'feet'>('meters');
+  const [measurementSystem, setMeasurementSystem] = useMeasurementSystem();
+  const lengthUnit: 'meters' | 'feet' = measurementSystem === 'imperial' ? 'feet' : 'meters';
 
   const allProjectCables = useMemo(() => getUniqueProjectCables(sheets), [sheets]);
   const allDevices = useMemo(() => sheets.flatMap((s) => s.devices), [sheets]);
@@ -129,13 +132,6 @@ export const CommissioningInspectorDrawer: React.FC<CommissioningInspectorDrawer
     const plannedM = selectedCable.lengthMeters ?? 5.0;
     const actualM = comm?.measuredLengthMeters;
     const variance = computeLengthVariance(plannedM, actualM);
-
-    const displayActualInput =
-      actualM !== undefined
-        ? lengthUnit === 'meters'
-          ? String(actualM)
-          : String(Math.round(actualM * METERS_TO_FEET * 10) / 10)
-        : '';
 
     const updateCableField = (partial: Partial<CableCommissioningRecord>) => {
       onUpdateCableCommissioning(
@@ -239,6 +235,15 @@ export const CommissioningInspectorDrawer: React.FC<CommissioningInspectorDrawer
             </button>
           </div>
 
+          <CommissioningEvidenceSection
+            evidence={comm?.evidence || []}
+            status={status}
+            capturedBy={comm?.testedBy}
+            onChange={(evidence) =>
+              updateCableField({ evidence: evidence.length > 0 ? evidence : undefined })
+            }
+          />
+
           <Separator />
 
           {/* Planned vs Actual Measured Length */}
@@ -256,7 +261,7 @@ export const CommissioningInspectorDrawer: React.FC<CommissioningInspectorDrawer
                 selectedKeys={new Set([lengthUnit])}
                 onSelectionChange={(keys) => {
                   const first = Array.from(keys)[0] as 'meters' | 'feet' | undefined;
-                  if (first) setLengthUnit(first);
+                  if (first) setMeasurementSystem(first === 'feet' ? 'imperial' : 'metric');
                 }}
                 className="bg-background p-0.5 rounded-md border border-border"
               >
@@ -279,39 +284,23 @@ export const CommissioningInspectorDrawer: React.FC<CommissioningInspectorDrawer
               <div className="space-y-1 min-w-0">
                 <span className="text-[11px] text-muted block">Planned Length</span>
                 <div className="h-8 px-2.5 rounded-lg bg-background/70 border border-border flex items-center font-mono text-xs text-muted tabular-nums">
-                  {lengthUnit === 'meters'
-                    ? `${plannedM.toFixed(1)} m`
-                    : `${(Math.round(plannedM * METERS_TO_FEET * 10) / 10).toFixed(1)} ft`}
+                  {formatLength(plannedM, measurementSystem)}
                 </div>
               </div>
               <div className="space-y-1 min-w-0">
                 <Label htmlFor="comm-actual-length" className="text-[11px] text-muted">
                   Actual Measured ({lengthUnit === 'meters' ? 'm' : 'ft'})
                 </Label>
-                <Input
+                <LengthInput
                   id="comm-actual-length"
-                  aria-label="Actual Measured Length"
-                  type="number"
-                  fullWidth
-                  min={0}
+                  ariaLabel="Actual Measured Length"
+                  valueMeters={actualM}
+                  system={measurementSystem}
+                  minMeters={0}
                   step={lengthUnit === 'meters' ? 0.1 : 1}
                   placeholder={lengthUnit === 'meters' ? 'e.g. 12.5' : 'e.g. 42'}
-                  value={displayActualInput}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    if (raw === '') {
-                      updateCableField({ measuredLengthMeters: undefined });
-                      return;
-                    }
-                    const parsed = parseFloat(raw);
-                    if (Number.isFinite(parsed) && parsed >= 0) {
-                      const meters =
-                        lengthUnit === 'meters'
-                          ? Math.round(parsed * 10) / 10
-                          : Math.round(parsed * FEET_TO_METERS * 10) / 10;
-                      updateCableField({ measuredLengthMeters: meters });
-                    }
-                  }}
+                  onCommitMeters={(meters) => updateCableField({ measuredLengthMeters: meters })}
+                  onClear={() => updateCableField({ measuredLengthMeters: undefined })}
                   className="w-full min-w-0 h-8 px-2.5 font-mono text-xs tabular-nums"
                 />
               </div>
@@ -681,6 +670,15 @@ export const CommissioningInspectorDrawer: React.FC<CommissioningInspectorDrawer
             </span>
           </button>
         </div>
+
+        <CommissioningEvidenceSection
+          evidence={comm?.evidence || []}
+          status={status}
+          capturedBy={comm?.verifiedBy}
+          onChange={(evidence) =>
+            updateDeviceField({ evidence: evidence.length > 0 ? evidence : undefined })
+          }
+        />
 
         <Separator />
 

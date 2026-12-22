@@ -631,6 +631,7 @@ export function buildSpeakerBatchPlacement(
       speakerVoltageMode: voltageMode,
       availableTaps: [...availableTaps],
       amplifierChannelWatts: template.amplifierChannelWatts,
+      poeBudgetWatts: template.poeBudgetWatts,
       powerConsumptionWatts: template.powerConsumptionWatts,
       notes: template.notes,
     };

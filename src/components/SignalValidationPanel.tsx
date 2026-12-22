@@ -10,6 +10,7 @@ import {
   Target,
   Zap,
   Sparkles,
+  ShieldCheck,
 } from 'lucide-react';
 import { Alert, Button, Chip, Separator, Surface } from '@heroui/react';
 
@@ -25,6 +26,7 @@ interface SignalValidationPanelProps {
   layoutIssues?: LayoutCheckItem[];
   crossingCount?: number;
   onAutoCleanLayout?: () => void;
+  onManagePreflightRules?: () => void;
 }
 
 export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
@@ -39,11 +41,13 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
   layoutIssues = [],
   crossingCount,
   onAutoCleanLayout,
+  onManagePreflightRules,
 }) => {
   if (!isOpen) return null;
 
   const errors = issues.filter((i) => i.severity === 'error');
   const warnings = issues.filter((i) => i.severity === 'warning');
+  const preflightIssues = issues.filter((i) => i.category === 'preflight');
   const hasAnyIssues = issues.length > 0 || layoutIssues.length > 0;
 
   return (
@@ -97,6 +101,16 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
             >
               {layoutIssues.length} Layout {layoutIssues.length === 1 ? 'Issue' : 'Issues'}
             </Chip>
+            {preflightIssues.length > 0 && (
+              <Chip
+                size="sm"
+                color="warning"
+                variant="soft"
+                className="text-[10px] h-5 px-1.5 font-mono"
+              >
+                {preflightIssues.length} Preflight
+              </Chip>
+            )}
             {typeof crossingCount === 'number' && (
               <span className="font-mono text-[10px]">
                 {crossingCount} {crossingCount === 1 ? 'crossing' : 'crossings'}
@@ -106,6 +120,17 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {onManagePreflightRules && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={onManagePreflightRules}
+              className="h-7 px-2.5 text-[11px] font-medium rounded-md border border-border gap-1 whitespace-nowrap"
+            >
+              <ShieldCheck className="w-3 h-3 text-sky-400" />
+              <span>Preflight Rules</span>
+            </Button>
+          )}
           {onAutoCleanLayout && (
             <Button
               size="sm"
@@ -136,11 +161,11 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
           <div className="h-full flex flex-col items-center justify-center text-center p-6 text-muted">
             <CheckCircle2 className="w-8 h-8 text-emerald-400 mb-2 opacity-80" />
             <h4 className="text-xs font-semibold text-foreground">
-              All Signal Paths &amp; Layout Checks Passed
+              All Signal Paths, Preflight &amp; Layout Checks Passed
             </h4>
             <p className="text-[11px] text-muted max-w-md mt-1">
-              No electrical issues, margin violations, zone overlaps, or unlike-cable overlaps
-              detected on the current schematic sheet.
+              No electrical, addressing, PoE, video, power, margin, zone overlap, or cable
+              overlap issues were detected.
             </p>
           </div>
         ) : (
@@ -204,6 +229,15 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
                     <Alert.Title className="text-xs font-semibold">
                       {issue.title}
                     </Alert.Title>
+                    {issue.category === 'preflight' && (
+                      <Chip
+                        size="sm"
+                        variant="soft"
+                        className="font-mono text-[10px] h-5 px-1.5 text-sky-300"
+                      >
+                        Preflight
+                      </Chip>
+                    )}
                     {(issue.fromPortName || issue.toPortName) && (
                       <Chip size="sm" variant="soft" className="font-mono text-[10px] h-5 px-1.5">
                         {issue.fromPortName} → {issue.toPortName}

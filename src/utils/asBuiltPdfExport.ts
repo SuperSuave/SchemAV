@@ -1,6 +1,11 @@
 import { jsPDF } from 'jspdf';
 import { CanvasSheet, ProjectMetadata } from '../types/cad';
 import {
+  formatLengthValue,
+  getMeasurementSystem,
+  getUnitLabel,
+} from './measurementUnits';
+import {
   CABLE_STATUS_META,
   DEVICE_STATUS_META,
   computeCommissioningStats,
@@ -317,13 +322,15 @@ export function appendAsBuiltReportPages(
 
     const colRatios = [0.10, 0.20, 0.11, 0.08, 0.08, 0.08, 0.11, 0.08, 0.16];
     const colWidths = colRatios.map((r) => r * contentW);
+    const measurementSystem = getMeasurementSystem();
+    const lengthUnit = getUnitLabel(measurementSystem);
     const headers = [
       'CABLE ID',
       'FROM -> TO (PORTS)',
       'STAGE',
       'CONT.',
-      'PLANNED',
-      'ACTUAL',
+      `PLANNED (${lengthUnit})`,
+      `ACTUAL (${lengthUnit})`,
       'VARIANCE',
       'TECH',
       'TEST / FAULT NOTES',
@@ -409,15 +416,21 @@ export function appendAsBuiltReportPages(
         // Planned / Actual / Variance
         doc.setFont('courier', 'normal');
         doc.setTextColor(30, 41, 59);
-        doc.text(`${planned.toFixed(1)}m`, x, ty);
+        doc.text(`${formatLengthValue(planned, measurementSystem)}${lengthUnit}`, x, ty);
         x += colWidths[4];
 
-        doc.text(actual !== undefined ? `${actual.toFixed(1)}m` : '—', x, ty);
+        doc.text(
+          actual !== undefined ? `${formatLengthValue(actual, measurementSystem)}${lengthUnit}` : '—',
+          x,
+          ty
+        );
         x += colWidths[5];
 
         if (variance) {
           doc.setTextColor(variance.isOverrun ? 217 : 5, variance.isOverrun ? 119 : 150, variance.isOverrun ? 6 : 105);
-          doc.text(fitText(variance.formattedMeters, 16), x, ty);
+          const varianceText =
+            measurementSystem === 'imperial' ? variance.formattedFeet : variance.formattedMeters;
+          doc.text(fitText(varianceText, 16), x, ty);
         } else {
           doc.setTextColor(148, 163, 184);
           doc.text('—', x, ty);

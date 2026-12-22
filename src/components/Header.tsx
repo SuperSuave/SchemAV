@@ -24,6 +24,15 @@ import {
   Copy,
   X,
   FolderArchive,
+  Map as MapIcon,
+  ShieldCheck,
+  Bookmark,
+  Package,
+  Loader2,
+  Users,
+  Lock,
+  QrCode,
+  Sparkles,
 } from 'lucide-react';
 import { Dropdown, Separator } from '@heroui/react';
 import { ProjectMetadata } from '../types/cad';
@@ -49,6 +58,15 @@ interface HeaderProps {
   onOpenWireLabelStudio: () => void;
   onOpenTemplatesModal: () => void;
   onOpenCableSchedule: () => void;
+  onOpenLocationMap: () => void;
+  onOpenPreflightRules: () => void;
+  onOpenCheckpoints: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  onBuildHandoverPackage: () => void;
+  isBuildingHandoverPackage?: boolean;
   onOpenSmartTap: () => void;
   has70vOverload?: boolean;
   onOpenBom: () => void;
@@ -56,6 +74,13 @@ interface HeaderProps {
   onOpenCollab: () => void;
   onOpenTerminationLibrary: () => void;
   onOpenVssxImport: () => void;
+  onlineCount?: number;
+  isViewerRole?: boolean;
+  onOpenTeamWorkspace: () => void;
+  onOpenQrLabels: () => void;
+  onImportDevices: () => void;
+  onExportDxf: () => void;
+  onOpenSpecDraft: () => void;
 }
 
 const MENU_POPOVER_CLASS =
@@ -85,6 +110,15 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenWireLabelStudio,
   onOpenTemplatesModal,
   onOpenCableSchedule,
+  onOpenLocationMap,
+  onOpenPreflightRules,
+  onOpenCheckpoints,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  onBuildHandoverPackage,
+  isBuildingHandoverPackage = false,
   onOpenSmartTap,
   has70vOverload = false,
   onOpenBom,
@@ -92,6 +126,13 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenCollab,
   onOpenTerminationLibrary,
   onOpenVssxImport,
+  onlineCount = 0,
+  isViewerRole = false,
+  onOpenTeamWorkspace,
+  onOpenQrLabels,
+  onImportDevices,
+  onExportDxf,
+  onOpenSpecDraft,
 }) => {
   const handleProjectAction = (key: React.Key) => {
     switch (String(key)) {
@@ -109,6 +150,12 @@ export const Header: React.FC<HeaderProps> = ({
         break;
       case 'project-info':
         onOpenProjectMetadata();
+        break;
+      case 'checkpoints':
+        onOpenCheckpoints();
+        break;
+      case 'handover-package':
+        onBuildHandoverPackage();
         break;
       case 'templates':
         onOpenTemplatesModal();
@@ -131,6 +178,18 @@ export const Header: React.FC<HeaderProps> = ({
       case 'import-vssx':
         onOpenVssxImport();
         break;
+      case 'import-devices':
+        onImportDevices();
+        break;
+      case 'export-dxf':
+        onExportDxf();
+        break;
+      case 'spec-draft':
+        onOpenSpecDraft();
+        break;
+      case 'team-workspace':
+        onOpenTeamWorkspace();
+        break;
     }
   };
 
@@ -138,6 +197,12 @@ export const Header: React.FC<HeaderProps> = ({
     switch (String(key)) {
       case 'cables':
         onOpenCableSchedule();
+        break;
+      case 'location-map':
+        onOpenLocationMap();
+        break;
+      case 'preflight-rules':
+        onOpenPreflightRules();
         break;
       case 'smart-tap':
         onOpenSmartTap();
@@ -153,6 +218,9 @@ export const Header: React.FC<HeaderProps> = ({
         break;
       case 'terminations':
         onOpenTerminationLibrary();
+        break;
+      case 'field-qr':
+        onOpenQrLabels();
         break;
     }
   };
@@ -270,6 +338,19 @@ export const Header: React.FC<HeaderProps> = ({
                 <Separator className="my-1" />
 
                 <Dropdown.Item
+                  id="checkpoints"
+                  textValue="Named Checkpoints"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Bookmark className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Named Checkpoints...</div>
+                      <div className="text-[10px] text-muted truncate">Save or restore a project snapshot</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
                   id="project-info"
                   textValue="Project Info and Revisions"
                   className={MENU_ITEM_CLASS}
@@ -322,6 +403,54 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                 </Dropdown.Item>
                 <Dropdown.Item
+                  id="team-workspace"
+                  textValue="Team Workspace"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Users className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Team Workspace...</div>
+                      <div className="text-[10px] text-muted truncate">
+                        Local database, presence, roles &amp; relay sync
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-mono text-muted shrink-0">
+                    {isViewerRole ? 'Viewer' : onlineCount > 0 ? `${onlineCount} online` : 'Local'}
+                  </span>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="import-devices"
+                  textValue="Import Devices from CSV, XLSX, or DXF"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Import Devices (CSV / XLSX / DXF)...</div>
+                      <div className="text-[10px] text-muted truncate">
+                        Equipment list or CAD drawing labels
+                      </div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="spec-draft"
+                  textValue="Draft Device from Spec Sheet"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Sparkles className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Draft Device from Spec Sheet...</div>
+                      <div className="text-[10px] text-muted truncate">
+                        Product page, pasted spec, or PDF to Custom Library
+                      </div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
                   id="collab"
                   textValue="Collaboration and JSON Share"
                   className={MENU_ITEM_CLASS}
@@ -338,6 +467,27 @@ export const Header: React.FC<HeaderProps> = ({
                 <Separator className="my-1" />
 
                 <Dropdown.Item
+                  id="handover-package"
+                  textValue="One-Click Handover Package ZIP"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {isBuildingHandoverPackage ? (
+                      <Loader2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 animate-spin" />
+                    ) : (
+                      <Package className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">
+                        {isBuildingHandoverPackage ? 'Building Handover ZIP...' : 'One-Click Handover Package (ZIP)'}
+                      </div>
+                      <div className="text-[10px] text-muted truncate">
+                        Drawings, schedules, labels, reports, project &amp; manifest
+                      </div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
                   id="export-pdf"
                   textValue="Export Schematic PDF"
                   className={MENU_ITEM_CLASS}
@@ -347,6 +497,21 @@ export const Header: React.FC<HeaderProps> = ({
                     <div className="min-w-0">
                       <div className="font-medium truncate">Export Schematic PDF</div>
                       <div className="text-[10px] text-muted truncate">Title block, sheets, &amp; vector wires</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="export-dxf"
+                  textValue="Export DXF Drawing"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FileDown className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Export DXF Drawing</div>
+                      <div className="text-[10px] text-muted truncate">
+                        Layered CAD exchange for AutoCAD &amp; Visio
+                      </div>
                     </div>
                   </div>
                 </Dropdown.Item>
@@ -418,6 +583,34 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                 </Dropdown.Item>
                 <Dropdown.Item
+                  id="location-map"
+                  textValue="Location Map and Route Lengths"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <MapIcon className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Location Map &amp; Lengths</div>
+                      <div className="text-[10px] text-muted truncate">Physical routes &amp; cable estimates</div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="preflight-rules"
+                  textValue="Preflight Checks and Rule Exceptions"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <ShieldCheck className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Preflight Rules</div>
+                      <div className="text-[10px] text-muted truncate">
+                        Addressing, PoE, video &amp; power checks
+                      </div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
                   id="smart-tap"
                   textValue="70V/100V Smart Tap Calculator"
                   className={MENU_ITEM_CLASS}
@@ -477,6 +670,21 @@ export const Header: React.FC<HeaderProps> = ({
                   </div>
                 </Dropdown.Item>
                 <Dropdown.Item
+                  id="field-qr"
+                  textValue="Field QR Labels and Scan-to-Open"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <QrCode className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Field QR Labels &amp; Scan-to-Open...</div>
+                      <div className="text-[10px] text-muted truncate">
+                        Print scannable labels or scan to jump to an item
+                      </div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
                   id="terminations"
                   textValue="Termination Details Library"
                   className={MENU_ITEM_CLASS}
@@ -496,7 +704,35 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Center: Project Title, Quiet Revision & Save State */}
-      <div className="flex items-center justify-center min-w-0 flex-1 md:flex-initial md:justify-self-center">
+      <div className="flex items-center justify-center gap-1 min-w-0 flex-1 md:flex-initial md:justify-self-center">
+        <div className="app-no-drag hidden sm:flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={!canUndo}
+            aria-label="Undo"
+            title="Undo (Ctrl+Z)"
+            className="inline-flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-foreground hover:bg-default/60 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-focus"
+          >
+            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M9 14 4 9l5-5" />
+              <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            onClick={onRedo}
+            disabled={!canRedo}
+            aria-label="Redo"
+            title="Redo (Ctrl+Shift+Z)"
+            className="inline-flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-foreground hover:bg-default/60 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-focus"
+          >
+            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m15 14 5-5-5-5" />
+              <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
+            </svg>
+          </button>
+        </div>
         <button
           type="button"
           onClick={onOpenProjectMetadata}
@@ -539,6 +775,33 @@ export const Header: React.FC<HeaderProps> = ({
         aria-label="Window Controls"
         className="app-no-drag flex items-stretch h-full shrink-0 md:justify-self-end"
       >
+        <button
+          type="button"
+          onClick={onOpenTeamWorkspace}
+          aria-label="Open Team Workspace"
+          title="Team Workspace: presence, roles, local storage and relay sync"
+          className={`hidden sm:inline-flex items-center gap-1.5 h-7 my-auto mr-1.5 px-2 rounded-md border text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-focus ${
+            isViewerRole
+              ? 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+              : 'border-border bg-background/70 text-foreground/90 hover:bg-default/60'
+          }`}
+        >
+          {isViewerRole ? (
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <Users className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          )}
+          <span className="hidden lg:inline">{isViewerRole ? 'Viewer' : 'Team'}</span>
+          {isViewerRole ? (
+            <span className="lg:hidden">View</span>
+          ) : onlineCount > 0 ? (
+            <span className="inline-flex items-center gap-1 text-[10px] font-mono text-emerald-300">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
+              {onlineCount}
+            </span>
+          ) : null}
+        </button>
+
         {isElectron && (
           <button
             type="button"

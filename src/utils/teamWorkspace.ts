@@ -1,0 +1,415 @@
+import { CanvasSheet, ProjectMetadata } from '../types/cad';
+import {
+  analyzeProjectMerge,
+  applyProjectMerge,
+  MergeResultSummary,
+} from './projectMerge';
+import { createProjectSnapshotHash } from './projectLibrary';
+
+export type TeamRole = 'owner' | 'editor' | 'viewer';
+
+export interface TeamIdentity {
+  clientId: string;
+  name: string;
+  role: TeamRole;
+  color: string;
+}
+
+export interface TeamSyncConfig {
+  serverUrl: string;
+  roomId: string;
+  autoSync: boolean;
+  syncKey?: string;
+}
+
+export interface TeamPeer {
+  clientId: string;
+  name: string;
+  role: TeamRole;
+  color: string;
+  projectId: string;
+  projectName?: string;
+  sheetLabel?: string;
+  lastSeen: number;
+  source: 'local' | 'cloud';
+  isSelf?: boolean;
+}
+
+export interface TeamProjectStatePayload {
+  clientId: string;
+  fromName: string;
+  role: TeamRole;
+  projectId: string;
+  activeSheetId: string;
+  metadata: ProjectMetadata;
+  sheets: CanvasSheet[];
+  hash: string;
+  sentAt: string;
+}
+
+export interface TeamPresencePayload {
+  clientId: string;
+  name: string;
+  role: TeamRole;
+  color: string;
+  projectId: string;
+  projectName?: string;
+  sheetLabel?: string;
+  lastSeen: number;
+}
+
+export interface RemoteMergeResult {
+  sheets: CanvasSheet[];
+  metadata: ProjectMetadata;
+  changed: boolean;
+  summaryText: string;
+  summary?: MergeResultSummary;
+}
+
+export const TEAM_IDENTITY_STORAGE_KEY = 'schemav_team_identity_v1';
+export const TEAM_SYNC_CONFIG_STORAGE_KEY = 'schemav_team_sync_config_v1';
+export const TEAM_PRESENCE_CHANNEL = 'schemav_team_presence_v1';
+export const TEAM_SYNC_CHANNEL = 'schemav_team_sync_v1';
+export const TEAM_COLORS = ['#38bdf8', '#34d399', '#f59e0b', '#a78bfa', '#fb7185', '#22d3ee'];
+
+export const TEAM_ROLES: Record<
+  TeamRole,
+  { label: string; shortLabel: string; description: string; canEdit: boolean; canPush: boolean }
+> = {
+  owner: {
+    label: 'Owner',
+    shortLabel: 'Owner',
+    description: 'Full edit access, can push changes to the team, and manages the workspace.',
+    canEdit: true,
+    canPush: true,
+  },
+  editor: {
+    label: 'Editor',
+    shortLabel: 'Editor',
+    description: 'Can edit the schematic and push changes to the team.',
+    canEdit: true,
+    canPush: true,
+  },
+  viewer: {
+    label: 'Viewer',
+    shortLabel: 'Viewer',
+    description: 'Read-only access. Can view live presence and receive teammate updates.',
+    canEdit: false,
+    canPush: false,
+  },
+};
+
+export function normalizeTeamRole(value: unknown): TeamRole {
+  return value === 'owner' || value === 'editor' || value === 'viewer' ? value : 'editor';
+}
+
+export function canRoleEditProject(role: TeamRole): boolean {
+  return TEAM_ROLES[role]?.canEdit ?? false;
+}
+
+export function canRolePushState(role: TeamRole): boolean {
+  return TEAM_ROLES[role]?.canPush ?? false;
+}
+
+export function getTeamRoleLabel(role: TeamRole): string {
+  return TEAM_ROLES[role]?.label || 'Editor';
+}
+
+export function cyrb53(input: string, seed = 0): number {
+  let h1 = 0xdeadbeef ^ seed;
+  let h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
+  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
+  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+/**
+ * Fast deterministic hash of project content used for sync echo and conflict checks.
+ * Includes metadata and sheets so team pricing and commissioning edits are synced.
+ */
+export function hashProjectState(metadata: ProjectMetadata, sheets: CanvasSheet[]): string {
+  const json = JSON.stringify({ metadata, sheets });
+  return `${cyrb53(json, 11).toString(16)}-${cyrb53(json, 29).toString(16)}-${json.length}`;
+}
+
+export function loadTeamIdentity(): TeamIdentity {
+  const fallback: TeamIdentity = {
+    clientId: `client-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    name: 'Team Member',
+    role: 'editor',
+    color: TEAM_COLORS[Math.floor(Math.random() * TEAM_COLORS.length)],
+  };
+  if (typeof window === 'undefined' || !window.localStorage) return fallback;
+  try {
+    const raw = window.localStorage.getItem(TEAM_IDENTITY_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<TeamIdentity>;
+    if (!parsed || typeof parsed.clientId !== 'string' || !parsed.clientId) return fallback;
+    return {
+      clientId: parsed.clientId,
+      name:
+        typeof parsed.name === 'string' && parsed.name.trim()
+          ? parsed.name.trim().slice(0, 40)
+          : fallback.name,
+      role: normalizeTeamRole(parsed.role),
+      color:
+        typeof parsed.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.color)
+          ? parsed.color
+          : fallback.color,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveTeamIdentity(identity: TeamIdentity): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(TEAM_IDENTITY_STORAGE_KEY, JSON.stringify(identity));
+  } catch {
+    // Ignore storage quota errors for lightweight identity data.
+  }
+}
+
+export function getDefaultTeamSyncServerUrl(): string {
+  try {
+    const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    return (env?.VITE_SCHEMAV_SYNC_URL || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function loadTeamSyncConfig(): TeamSyncConfig {
+  const defaults: TeamSyncConfig = {
+    serverUrl: getDefaultTeamSyncServerUrl(),
+    roomId: 'main',
+    autoSync: true,
+  };
+  if (typeof window === 'undefined' || !window.localStorage) return defaults;
+  try {
+    const raw = window.localStorage.getItem(TEAM_SYNC_CONFIG_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<TeamSyncConfig>;
+    return {
+      serverUrl:
+        typeof parsed.serverUrl === 'string' && parsed.serverUrl.trim()
+          ? parsed.serverUrl.trim().replace(/\/+$/, '')
+          : defaults.serverUrl,
+      roomId:
+        typeof parsed.roomId === 'string' && parsed.roomId.trim()
+          ? parsed.roomId.trim().slice(0, 60)
+          : defaults.roomId,
+      autoSync: parsed.autoSync !== false,
+      ...(typeof parsed.syncKey === 'string' && parsed.syncKey.trim()
+        ? { syncKey: parsed.syncKey.trim() }
+        : {}),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveTeamSyncConfig(config: TeamSyncConfig): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.setItem(TEAM_SYNC_CONFIG_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore quota errors for lightweight sync settings.
+  }
+}
+
+/** True only when a remote snapshot belongs to the project currently open locally. */
+export function isRemoteTeamPayloadForProject(
+  payload: Pick<TeamProjectStatePayload, 'projectId' | 'metadata'>,
+  localProjectId: string
+): boolean {
+  const remoteId = (payload.projectId || payload.metadata?.id || '').trim();
+  const localId = localProjectId.trim();
+  return Boolean(localId) && remoteId === localId;
+}
+
+/** Scopes a user-visible room name to one project so different projects never share relay state. */
+export function buildScopedTeamRoomId(roomId: string, projectId: string): string {
+  const base = roomId.trim() || 'main';
+  const pid = projectId.trim();
+  return pid ? `${base}::${pid}` : base;
+}
+
+export function isValidTeamProjectState(value: unknown): value is TeamProjectStatePayload {
+  if (!value || typeof value !== 'object') return false;
+  const payload = value as Partial<TeamProjectStatePayload>;
+  return (
+    typeof payload.clientId === 'string' &&
+    Boolean(payload.metadata) &&
+    typeof payload.metadata === 'object' &&
+    typeof payload.metadata?.name === 'string' &&
+    Array.isArray(payload.sheets) &&
+    payload.sheets.length > 0 &&
+    typeof payload.hash === 'string'
+  );
+}
+
+export function validateTeamProjectStatePayload(raw: unknown): TeamProjectStatePayload | null {
+  if (!isValidTeamProjectState(raw)) return null;
+  const payload = raw as TeamProjectStatePayload;
+  if (payload.hash !== hashProjectState(payload.metadata, payload.sheets)) {
+    return null;
+  }
+  return {
+    clientId: payload.clientId,
+    fromName: typeof payload.fromName === 'string' && payload.fromName.trim() ? payload.fromName : 'Teammate',
+    role: normalizeTeamRole(payload.role),
+    projectId: typeof payload.projectId === 'string' ? payload.projectId : payload.metadata.id || '',
+    activeSheetId: typeof payload.activeSheetId === 'string' ? payload.activeSheetId : '',
+    metadata: payload.metadata,
+    sheets: payload.sheets,
+    hash: payload.hash,
+    sentAt: typeof payload.sentAt === 'string' ? payload.sentAt : new Date().toISOString(),
+  };
+}
+
+function formatTeamMergeSummary(summary: MergeResultSummary): string {
+  const parts: string[] = [];
+  if (summary.sheetsAdded > 0) parts.push(`${summary.sheetsAdded} new sheet${summary.sheetsAdded === 1 ? '' : 's'}`);
+  if (summary.sheetsMerged > 0) parts.push(`${summary.sheetsMerged} sheet${summary.sheetsMerged === 1 ? '' : 's'} updated`);
+  if (summary.devicesAdded > 0) parts.push(`${summary.devicesAdded} device${summary.devicesAdded === 1 ? '' : 's'} added`);
+  if (summary.devicesUpdated > 0) parts.push(`${summary.devicesUpdated} device${summary.devicesUpdated === 1 ? '' : 's'} updated`);
+  if (summary.cablesAdded > 0) parts.push(`${summary.cablesAdded} cable${summary.cablesAdded === 1 ? '' : 's'} added`);
+  if (summary.cablesUpdated > 0) parts.push(`${summary.cablesUpdated} cable${summary.cablesUpdated === 1 ? '' : 's'} updated`);
+  if (summary.annotationsAdded + summary.annotationsUpdated > 0) {
+    parts.push(`${summary.annotationsAdded + summary.annotationsUpdated} review note${summary.annotationsAdded + summary.annotationsUpdated === 1 ? '' : 's'}`);
+  }
+  if (summary.revisionsAdded > 0) parts.push(`${summary.revisionsAdded} revision${summary.revisionsAdded === 1 ? '' : 's'}`);
+  if (summary.titleBlockUpdated) parts.push('title block updated');
+  if (summary.signOffUpdated) parts.push('sign-off updated');
+  return parts.length > 0 ? parts.join(', ') : 'Project data merged';
+}
+
+/**
+ * Merges a teammate's project snapshot into the local project with the same
+ * smart JSON merge used for offline file sharing. Local project identity is kept.
+ */
+export function mergeTeamProjectState(
+  currentSheets: CanvasSheet[],
+  currentMetadata: ProjectMetadata,
+  remoteSheets: CanvasSheet[],
+  remoteMetadata: ProjectMetadata
+): RemoteMergeResult {
+  const beforeHash = createProjectSnapshotHash(currentMetadata, currentSheets);
+  const analysis = analyzeProjectMerge(
+    currentSheets,
+    currentMetadata,
+    remoteSheets,
+    remoteMetadata
+  );
+  // Team sync policy differs from manual JSON import: adopt a teammate's title-block
+  // edit when their metadata change is newer (legacy snapshots without timestamps
+  // adopt the incoming title block when it differs).
+  const currentMetaAt = currentMetadata.metadataUpdatedAt || '';
+  const remoteMetaAt = remoteMetadata.metadataUpdatedAt || '';
+  const adoptRemoteTitleBlock = remoteMetaAt ? remoteMetaAt > currentMetaAt : !currentMetaAt;
+  const merged = applyProjectMerge(
+    currentSheets,
+    currentMetadata,
+    remoteSheets,
+    remoteMetadata,
+    {
+      sheetActions: analysis.defaultSheetActions,
+      mergeRevisions: analysis.defaultMergeRevisions,
+      updateTitleBlock:
+        adoptRemoteTitleBlock && analysis.metadataDiff.titleBlockFieldsChanged.length > 0,
+      adoptSignOff: analysis.defaultAdoptSignOff,
+    }
+  );
+  merged.metadata.id = currentMetadata.id;
+  if (merged.summary.titleBlockUpdated && remoteMetaAt) {
+    merged.metadata.metadataUpdatedAt = remoteMetaAt;
+  }
+
+  // Project-level estimating data has its own timestamp; take the newer copy.
+  const currentBomAt = currentMetadata.bomEstimating?.updatedAt || '';
+  const remoteBomAt = remoteMetadata.bomEstimating?.updatedAt || '';
+  let bomAdopted = false;
+  if (remoteMetadata.bomEstimating && remoteBomAt > currentBomAt) {
+    merged.metadata.bomEstimating = JSON.parse(JSON.stringify(remoteMetadata.bomEstimating));
+    bomAdopted = true;
+  }
+
+  // Adopt the incoming location map when the local project has none, when the remote
+  // map has a newer edit timestamp, or for legacy maps without timestamps that differ.
+  let layoutAdopted = false;
+  const currentLayout = currentMetadata.physicalLayout;
+  const remoteLayout = remoteMetadata.physicalLayout;
+  if (remoteLayout) {
+    const currentLayoutAt = currentLayout?.updatedAt || '';
+    const remoteLayoutAt = remoteLayout.updatedAt || '';
+    const shouldAdoptLayout =
+      !currentLayout ||
+      (remoteLayoutAt
+        ? remoteLayoutAt > currentLayoutAt
+        : !currentLayoutAt && JSON.stringify(remoteLayout) !== JSON.stringify(currentLayout));
+    if (shouldAdoptLayout && JSON.stringify(remoteLayout) !== JSON.stringify(currentLayout)) {
+      merged.metadata.physicalLayout = JSON.parse(JSON.stringify(remoteLayout));
+      layoutAdopted = true;
+    }
+  }
+
+  // applyProjectMerge normalizes sheets even when every sheet is skipped. Treat a
+  // normalization-only result as unchanged so sync does not echo states back and forth.
+  const summary = merged.summary;
+  const meaningfulMerge =
+    summary.sheetsAdded +
+      summary.sheetsMerged +
+      summary.sheetsReplaced +
+      summary.devicesAdded +
+      summary.devicesUpdated +
+      summary.cablesAdded +
+      summary.cablesUpdated +
+      summary.symbolsAdded +
+      summary.annotationsAdded +
+      summary.annotationsUpdated +
+      summary.revisionsAdded >
+      0 ||
+    summary.titleBlockUpdated ||
+    summary.signOffUpdated;
+
+  const afterHash = createProjectSnapshotHash(merged.metadata, merged.sheets);
+  if (!meaningfulMerge && !bomAdopted && !layoutAdopted) {
+    return {
+      sheets: currentSheets,
+      metadata: currentMetadata,
+      changed: false,
+      summaryText: '',
+      summary,
+    };
+  }
+  if (!bomAdopted && !layoutAdopted && beforeHash === afterHash) {
+    return {
+      sheets: currentSheets,
+      metadata: currentMetadata,
+      changed: false,
+      summaryText: '',
+      summary,
+    };
+  }
+
+  const parts: string[] = [];
+  if (meaningfulMerge) parts.push(formatTeamMergeSummary(summary));
+  if (bomAdopted) parts.push('BOM estimate updated');
+  if (layoutAdopted) parts.push('Location map added');
+  return {
+    sheets: merged.sheets,
+    metadata: merged.metadata,
+    changed: true,
+    summaryText: parts.join(', '),
+    summary,
+  };
+}

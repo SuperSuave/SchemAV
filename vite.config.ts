@@ -1,12 +1,24 @@
+import 'dotenv/config';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
+import { createDeviceDraftMiddleware } from './scripts/device-draft-service.mjs';
+
+const deviceDraftApiPlugin = () => ({
+  name: 'schemav-device-draft-api',
+  configureServer(server: { middlewares: { use: (fn: unknown) => void } }) {
+    server.middlewares.use(createDeviceDraftMiddleware());
+  },
+  configurePreviewServer(server: { middlewares: { use: (fn: unknown) => void } }) {
+    server.middlewares.use(createDeviceDraftMiddleware());
+  },
+});
 
 export default defineConfig(() => {
   return {
     base: './',
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), deviceDraftApiPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

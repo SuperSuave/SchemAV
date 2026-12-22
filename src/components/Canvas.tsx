@@ -153,12 +153,17 @@ import {
   ToggleButtonGroup,
 } from '@heroui/react';
 import { AppModal, AppSelect } from './ui/HeroHelpers';
+import { LengthInput } from './LengthInput';
 import { ESCAPE_PRIORITY, useEscapeDismiss } from '../hooks/useEscapeDismiss';
+import {
+  formatOtherSystem,
+  fromMeters,
+  toMeters,
+  useMeasurementSystem,
+} from '../utils/measurementUnits';
 import {
   CableModel,
   getAllCableModels,
-  METERS_TO_FEET,
-  FEET_TO_METERS,
   metersToFeet,
   feetToMeters,
 } from '../data/cableLibrary';
@@ -695,8 +700,10 @@ export const Canvas: React.FC<CanvasProps> = ({
     isOutput: boolean;
   } | null>(null);
 
-  // Cable inspector length unit & library modal state
-  const [cableLengthUnit, setCableLengthUnit] = useState<'meters' | 'feet'>('meters');
+  // Cable inspector length unit (shared app-wide; starts in imperial feet) & library modal state
+  const [measurementSystem, setMeasurementSystem] = useMeasurementSystem();
+  const cableLengthUnit: 'meters' | 'feet' =
+    measurementSystem === 'imperial' ? 'feet' : 'meters';
   const [isCableLibraryOpen, setIsCableLibraryOpen] = useState(false);
 
   // Cancel active wiring or in-progress marquee/zone draw on Escape
@@ -1820,6 +1827,7 @@ export const Canvas: React.FC<CanvasProps> = ({
       cableType: `${resolved.connectorType} Cable`,
       lineStyle: routingStyle,
       lengthMeters: 5.0,
+      lengthUnit: cableLengthUnit,
     };
 
     onUpdateCables([...cables, newCable]);
@@ -4875,7 +4883,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                   selectedKeys={new Set([cableLengthUnit])}
                   onSelectionChange={(keys) => {
                     const unit = Array.from(keys)[0] as 'meters' | 'feet' | undefined;
-                    if (unit) setCableLengthUnit(unit);
+                    if (unit) setMeasurementSystem(unit === 'feet' ? 'imperial' : 'metric');
                   }}
                 >
                   <ToggleButton id="meters" className="h-6 px-2 text-[10px] font-mono">m</ToggleButton>
@@ -4886,23 +4894,27 @@ export const Canvas: React.FC<CanvasProps> = ({
               {/* Direct Numeric Input with Fine-Tune Steppers */}
               {(() => {
                 const currentMeters = selectedCable.lengthMeters ?? 5.0;
-                const currentFeet = Math.round(currentMeters * METERS_TO_FEET * 10) / 10;
-                const displayValue = cableLengthUnit === 'meters' ? currentMeters : currentFeet;
+                const displayValue = fromMeters(currentMeters, measurementSystem);
 
-                const handleSetLength = (newVal: number) => {
-                  const safeVal = Math.max(0.5, newVal);
-                  const updatedMeters =
-                    cableLengthUnit === 'meters'
-                      ? Math.round(safeVal * 10) / 10
-                      : Math.round(safeVal * FEET_TO_METERS * 10) / 10;
-
+                const updateLengthMeters = (meters: number) => {
+                  const safeMeters = Math.max(0.5, meters);
                   onUpdateCables(
                     cables.map((c) =>
                       c.id === selectedCable.id
-                        ? { ...c, lengthMeters: updatedMeters, lengthUnit: cableLengthUnit }
+                        ? {
+                            ...c,
+                            lengthMeters: safeMeters,
+                            lengthUnit: cableLengthUnit,
+                            lengthSource: 'manual' as const,
+                            lengthEstimate: undefined,
+                          }
                         : c
                     )
                   );
+                };
+
+                const handleSetDisplayLength = (newDisplayValue: number) => {
+                  updateLengthMeters(toMeters(Math.max(0, newDisplayValue), measurementSystem));
                 };
 
                 return (
@@ -4914,7 +4926,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                         variant="secondary"
                         onPress={() => {
                           const step = cableLengthUnit === 'meters' ? 1 : 5;
-                          handleSetLength(displayValue - step);
+                          handleSetDisplayLength(displayValue - step);
                         }}
                         aria-label={cableLengthUnit === 'meters' ? 'Decrease by 1 meter' : 'Decrease by 5 feet'}
                         className="h-7 w-7 min-w-7 font-mono font-bold text-xs shrink-0"
@@ -4923,18 +4935,14 @@ export const Canvas: React.FC<CanvasProps> = ({
                       </Button>
 
                       <div className="relative flex-1">
-                        <Input
-                          type="number"
-                          aria-label="Cable length"
-                          step={cableLengthUnit === 'meters' ? '0.5' : '1'}
-                          min="0.5"
-                          value={String(displayValue)}
-                          onChange={(e) => {
-                            const val = parseFloat(e.target.value);
-                            if (!isNaN(val) && val > 0) {
-                              handleSetLength(val);
-                            }
-                          }}
+                        <LengthInput
+                          key={`${selectedCable.id}|${measurementSystem}`}
+                          ariaLabel="Cable length"
+                          valueMeters={currentMeters}
+                          system={measurementSystem}
+                          minMeters={0.5}
+                          step={cableLengthUnit === 'meters' ? 0.5 : 1}
+                          onCommitMeters={updateLengthMeters}
                           className="w-full h-7 font-mono text-xs font-semibold pl-2.5 pr-8"
                         />
                         <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono text-muted uppercase pointer-events-none">
@@ -4948,7 +4956,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                         variant="secondary"
                         onPress={() => {
                           const step = cableLengthUnit === 'meters' ? 1 : 5;
-                          handleSetLength(displayValue + step);
+                          handleSetDisplayLength(displayValue + step);
                         }}
                         aria-label={cableLengthUnit === 'meters' ? 'Increase by 1 meter' : 'Increase by 5 feet'}
                         className="h-7 w-7 min-w-7 font-mono font-bold text-xs shrink-0"
@@ -4961,9 +4969,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                     <div className="flex items-center justify-between text-[10px] font-mono text-muted mt-1 px-0.5">
                       <span>Equiv:</span>
                       <span className="text-sky-400">
-                        {cableLengthUnit === 'meters'
-                          ? `≈ ${currentFeet} ft`
-                          : `≈ ${currentMeters} m`}
+                        ≈ {formatOtherSystem(currentMeters, measurementSystem)}
                       </span>
                     </div>
 
@@ -4984,7 +4990,12 @@ export const Canvas: React.FC<CanvasProps> = ({
                               onUpdateCables(
                                 cables.map((c) =>
                                   c.id === selectedCable.id
-                                    ? { ...c, lengthMeters: measuredMeters }
+                                    ? {
+                                        ...c,
+                                        lengthMeters: measuredMeters,
+                                        lengthSource: 'manual' as const,
+                                        lengthEstimate: undefined,
+                                      }
                                     : c
                                 )
                               );
@@ -5002,8 +5013,8 @@ export const Canvas: React.FC<CanvasProps> = ({
                               <Button
                                 key={val}
                                 size="sm"
-                                variant={currentMeters === val ? 'primary' : 'secondary'}
-                                onPress={() => handleSetLength(val)}
+                                variant={displayValue === val ? 'primary' : 'secondary'}
+                                onPress={() => handleSetDisplayLength(val)}
                                 className="h-6 min-w-0 px-0 text-[9.5px] font-mono"
                               >
                                 {val}m
@@ -5013,8 +5024,8 @@ export const Canvas: React.FC<CanvasProps> = ({
                               <Button
                                 key={val}
                                 size="sm"
-                                variant={currentFeet === val ? 'primary' : 'secondary'}
-                                onPress={() => handleSetLength(val)}
+                                variant={displayValue === val ? 'primary' : 'secondary'}
+                                onPress={() => handleSetDisplayLength(val)}
                                 className="h-6 min-w-0 px-0 text-[9.5px] font-mono"
                               >
                                 {val}ft

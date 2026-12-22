@@ -8,6 +8,10 @@ import {
   ProjectMetadata,
   RevisionEntry,
 } from '../types/cad';
+import {
+  mergeCableCommissioningRecords,
+  mergeDeviceCommissioningRecords,
+} from './commissioning';
 
 export interface ProjectBundle {
   version?: string;
@@ -501,9 +505,12 @@ function remapCableSheetRefs(
 
 function mergeDeviceRecord(current: PlacedDevice, incoming: PlacedDevice): PlacedDevice {
   const next = deepClone(incoming);
-  // Preserve existing field commissioning record if incoming lacks one
+  // Preserve existing field commissioning record if incoming lacks one;
+  // otherwise keep the newer record and union offline evidence attachments.
   if (!next.commissioning && current.commissioning) {
     next.commissioning = deepClone(current.commissioning);
+  } else if (next.commissioning && current.commissioning) {
+    next.commissioning = mergeDeviceCommissioningRecords(current.commissioning, next.commissioning);
   }
   return next;
 }
@@ -512,6 +519,8 @@ function mergeCableRecord(current: CableConnection, incoming: CableConnection): 
   const next = deepClone(incoming);
   if (!next.commissioning && current.commissioning) {
     next.commissioning = deepClone(current.commissioning);
+  } else if (next.commissioning && current.commissioning) {
+    next.commissioning = mergeCableCommissioningRecords(current.commissioning, next.commissioning);
   }
   return next;
 }
@@ -791,6 +800,24 @@ export function applyProjectMerge(
   if (plan.adoptSignOff && incomingMetadata.signOff) {
     nextMetadata.signOff = deepClone(incomingMetadata.signOff);
     summary.signOffUpdated = true;
+  }
+
+  // Keep the local Location Map when present; adopt the incoming one only when
+  // the local project has no map yet.
+  if (!nextMetadata.physicalLayout && incomingMetadata.physicalLayout) {
+    nextMetadata.physicalLayout = deepClone(incomingMetadata.physicalLayout);
+  }
+
+  // Keep local preflight rule exceptions; adopt incoming exceptions only when
+  // the local project has no preflight settings yet.
+  if (!nextMetadata.preflight && incomingMetadata.preflight) {
+    nextMetadata.preflight = deepClone(incomingMetadata.preflight);
+  }
+
+  // Keep local BOM estimating data when present; adopt the incoming estimate
+  // only when the local project has none yet.
+  if (!nextMetadata.bomEstimating && incomingMetadata.bomEstimating) {
+    nextMetadata.bomEstimating = deepClone(incomingMetadata.bomEstimating);
   }
 
   return {

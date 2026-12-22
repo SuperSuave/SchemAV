@@ -424,7 +424,8 @@ export const DEFAULT_DEVICE_TEMPLATES: DeviceTemplate[] = [
     ipAddress: '192.168.10.1',
     location: 'AV Rack 01 / U10',
     powerConsumptionWatts: 380,
-    notes: '24-Port Gigabit Managed PoE+ Switch with Dante, NDI, and AV-over-IP optimized profiles.',
+    poeBudgetWatts: 370,
+    notes: '24-Port Gigabit Managed PoE+ Switch (370W PoE budget) with Dante, NDI, and AV-over-IP optimized profiles.',
     inputs: [
       { id: 'in-uplink-fiber', name: 'SFP+ UPLINK', direction: 'input', signalCategory: 'network', connectorType: 'Fiber' },
       { id: 'in-port-1', name: 'PORT 1 (PoE+)', direction: 'input', signalCategory: 'network', connectorType: 'RJ45', voltageOrLevel: 'poe' },
@@ -743,6 +744,7 @@ export const DEFAULT_DEVICE_TEMPLATES: DeviceTemplate[] = [
     height: 160,
     location: 'AV Rack 01 / U10',
     powerConsumptionWatts: 150,
+    poeBudgetWatts: 125,
     notes: '8-Port Gigabit PoE+ (125W budget) with 2 Standard Ports and 2 SFP Ports. Optimized for Dante, Q-SYS, and HDBaseT AV setups.',
     inputs: [
       { id: 'in-sfp-1', name: 'SFP+ PORT 11', direction: 'input', signalCategory: 'network', connectorType: 'Fiber' },

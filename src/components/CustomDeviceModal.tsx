@@ -164,6 +164,59 @@ function getNextAutoIncrementPort(
   };
 }
 
+const VIDEO_FORMAT_CONNECTORS: ConnectorType[] = [
+  'HDMI',
+  'SDI',
+  'DisplayPort',
+  'HDBaseT',
+  'Fiber',
+];
+
+interface PortPreflightFieldsProps {
+  port: PortDefinition;
+  onPatch: (patch: Partial<PortDefinition>) => void;
+}
+
+/** Per-port fields that feed the preflight video and PoE checks. */
+const PortPreflightFields: React.FC<PortPreflightFieldsProps> = ({ port, onPatch }) => {
+  const showPoe = port.connectorType === 'RJ45' && port.signalCategory !== 'power';
+  const showFormat =
+    port.signalCategory === 'video' || VIDEO_FORMAT_CONNECTORS.includes(port.connectorType);
+  if (!showPoe && !showFormat) return null;
+  const isPoe = port.voltageOrLevel === 'poe';
+
+  return (
+    <div className="flex items-center gap-2">
+      {showPoe && (
+        <button
+          type="button"
+          aria-label={`Toggle PoE on ${port.name}`}
+          aria-pressed={isPoe}
+          title="Mark this port as PoE-capable for the PoE budget check"
+          onClick={() => onPatch({ voltageOrLevel: isPoe ? undefined : 'poe' })}
+          className={`h-6 px-2 rounded border font-mono text-[9px] font-semibold shrink-0 transition-colors cursor-pointer ${
+            isPoe
+              ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+              : 'bg-background border-border text-muted hover:text-amber-300 hover:border-amber-400/60'
+          }`}
+        >
+          {isPoe ? 'PoE ✓' : 'PoE'}
+        </button>
+      )}
+      {showFormat && (
+        <Input
+          type="text"
+          aria-label={`${port.name} video format`}
+          value={port.maxBandwidthOrFormat || ''}
+          onChange={(e) => onPatch({ maxBandwidthOrFormat: e.target.value || undefined })}
+          placeholder="Max format, e.g. 4K60 4:4:4 / 1080p60"
+          className="flex-1 h-6 px-2 text-[10px] font-mono"
+        />
+      )}
+    </div>
+  );
+};
+
 export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
   isOpen,
   onClose,
@@ -179,6 +232,7 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
   const [rackDepthInches, setRackDepthInches] = useState<number>(6);
   const [rackScrewCount, setRackScrewCount] = useState<number | undefined>(undefined);
   const [powerWatts, setPowerWatts] = useState<number>(45);
+  const [poeBudgetInput, setPoeBudgetInput] = useState('');
   const [hostname, setHostname] = useState('');
   const [ipAddress, setIpAddress] = useState('');
   const [location, setLocation] = useState('');
@@ -202,6 +256,9 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
         setRackDepthInches(editingTemplate.rackDepthInches || 6);
         setRackScrewCount(editingTemplate.rackScrewCount);
         setPowerWatts(editingTemplate.powerConsumptionWatts || 0);
+        setPoeBudgetInput(
+          editingTemplate.poeBudgetWatts ? String(editingTemplate.poeBudgetWatts) : ''
+        );
         setHostname(editingTemplate.hostname || '');
         setIpAddress(editingTemplate.ipAddress || '');
         setLocation(editingTemplate.location || '');
@@ -218,6 +275,7 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
         setRackDepthInches(6);
         setRackScrewCount(undefined);
         setPowerWatts(45);
+        setPoeBudgetInput('');
         setHostname('');
         setIpAddress('');
         setLocation('');
@@ -284,6 +342,7 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
 
     const displayModel = modelNumber.trim() || productName.trim();
     const layout = getDeviceLayout({ inputs, outputs, width: 260 });
+    const parsedPoeBudget = Number(poeBudgetInput);
 
     const newTemplate: DeviceTemplate = {
       id: editingTemplate ? editingTemplate.id : `custom-${Date.now()}`,
@@ -296,6 +355,10 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
       width: 260,
       height: layout.totalHeight,
       powerConsumptionWatts: powerWatts,
+      poeBudgetWatts:
+        category === 'network' && Number.isFinite(parsedPoeBudget) && parsedPoeBudget > 0
+          ? parsedPoeBudget
+          : undefined,
       hostname: hostname.trim() || undefined,
       ipAddress: ipAddress.trim() || undefined,
       location: location.trim() || undefined,
@@ -489,6 +552,28 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
             </div>
           </div>
 
+          {category === 'network' && (
+            <div className="space-y-1">
+              <Label className="text-[10px] uppercase tracking-wider text-muted flex items-center gap-1">
+                <Zap className="w-3 h-3 text-amber-400" />
+                <span>PoE Budget (W)</span>
+              </Label>
+              <Input
+                type="number"
+                min={0}
+                fullWidth
+                aria-label="PoE Budget Watts"
+                placeholder="e.g. 370 (leave blank if not a PoE source)"
+                value={poeBudgetInput}
+                onChange={(e) => setPoeBudgetInput(e.target.value)}
+                className="h-8 px-2.5 text-xs font-mono"
+              />
+              <p className="text-[10px] text-muted">
+                Total PoE power available to powered devices. Used by the PoE budget preflight check.
+              </p>
+            </div>
+          )}
+
           {rackUnits > 0 && (
             <div className="grid grid-cols-3 gap-2.5">
               <div className="space-y-1">
@@ -621,6 +706,14 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
                     key={port.id}
                     className="p-1.5 bg-surface rounded-lg border border-border text-[11px] space-y-2"
                   >
+                    <PortPreflightFields
+                      port={port}
+                      onPatch={(patch) => {
+                        const updated = [...inputs];
+                        updated[idx] = { ...updated[idx], ...patch };
+                        setInputs(updated);
+                      }}
+                    />
                     <div className="flex items-center gap-1.5">
                       <Input
                         type="text"
@@ -846,6 +939,14 @@ export const CustomDeviceModal: React.FC<CustomDeviceModalProps> = ({
                     key={port.id}
                     className="p-1.5 bg-surface rounded-lg border border-border text-[11px] space-y-2"
                   >
+                    <PortPreflightFields
+                      port={port}
+                      onPatch={(patch) => {
+                        const updated = [...outputs];
+                        updated[idx] = { ...updated[idx], ...patch };
+                        setOutputs(updated);
+                      }}
+                    />
                     <div className="flex items-center gap-1.5">
                       <Input
                         type="text"

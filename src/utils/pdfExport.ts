@@ -1,5 +1,11 @@
 import { jsPDF } from 'jspdf';
 import {
+  formatLength,
+  formatOtherSystem,
+  getMeasurementSystem,
+  getUnitLabel,
+} from './measurementUnits';
+import {
   CanvasSheet,
   ProjectMetadata,
   CableConnection,
@@ -1538,7 +1544,7 @@ export function createProjectPdfDocument(
       'ORIGIN (DEVICE : PORT)',
       'DESTINATION (DEVICE : PORT)',
       'SPECIFICATION / CABLE TYPE',
-      'LENGTH',
+      `LENGTH (${getUnitLabel(getMeasurementSystem())})`,
       'STATUS',
     ];
     const cellPad = Math.max(1.8, tableRowH * 0.32);
@@ -1627,10 +1633,11 @@ export function createProjectPdfDocument(
         doc.text(fitChars(specOrModel, colWidths[4], metrics.tableFontSize), curX, textY);
         curX += colWidths[4];
 
-        // LENGTH
+        // LENGTH (uses the saved app-wide unit preference)
         const lenM = c.lengthMeters || 5.0;
-        const lenFt = Math.round(lenM * 3.28084);
-        doc.text(fitChars(`${lenM.toFixed(1)}m (${lenFt}ft)`, colWidths[5], metrics.tableFontSize), curX, textY);
+        const unitSystem = getMeasurementSystem();
+        const lengthLabel = `${formatLength(lenM, unitSystem)} (${formatOtherSystem(lenM, unitSystem, 0)})`;
+        doc.text(fitChars(lengthLabel, colWidths[5], metrics.tableFontSize), curX, textY);
         curX += colWidths[5];
 
         // REAL VALIDATION STATUS

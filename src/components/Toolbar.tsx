@@ -27,6 +27,12 @@ import {
   MapPin,
   Layers,
   Sparkles,
+  Undo2,
+  Redo2,
+  Bookmark,
+  Package,
+  Loader2,
+  Users,
 } from 'lucide-react';
 import {
   Button,
@@ -71,6 +77,17 @@ interface ToolbarProps {
   onAutoCleanLayout?: () => void;
   layoutIssueCount?: number;
   onOpenFieldView?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  onOpenCheckpoints?: () => void;
+  checkpointCount?: number;
+  onBuildHandoverPackage?: () => void;
+  isBuildingHandoverPackage?: boolean;
+  onlineCount?: number;
+  isViewerRole?: boolean;
+  onOpenTeamWorkspace?: () => void;
 }
 
 export const Toolbar: React.FC<ToolbarProps> = ({
@@ -101,6 +118,17 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onAutoCleanLayout,
   layoutIssueCount = 0,
   onOpenFieldView,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
+  onOpenCheckpoints,
+  checkpointCount = 0,
+  onBuildHandoverPackage,
+  isBuildingHandoverPackage = false,
+  onlineCount = 0,
+  isViewerRole = false,
+  onOpenTeamWorkspace,
 }) => {
   const [confirmClear, setConfirmClear] = useState(false);
   const isCommissionMode = workspaceMode === 'commission';
@@ -347,6 +375,17 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 
       {/* Row 1 Right (Desktop Col 3): Commission Lock Hint, Flow/Delete (desktop), Field View Switcher, & View Popover */}
       <div className="order-2 lg:order-3 flex items-center gap-1.5 lg:justify-self-end shrink-0">
+        {isViewerRole && (
+          <div
+            data-testid="toolbar-viewer-readonly"
+            className="hidden md:inline-flex items-center gap-1 text-[11px] text-amber-300 whitespace-nowrap mr-1"
+            title="Viewer mode is read-only. Editing, undo, and pushing changes are locked."
+          >
+            <Lock className="w-3 h-3 shrink-0" />
+            <span>Viewer · Read-only</span>
+          </div>
+        )}
+
         {isCommissionMode && (
           <div
             data-testid="commission-locked-banner"
@@ -361,6 +400,84 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         <div className="hidden lg:flex items-center gap-1.5 shrink-0">
           {flowAndDeleteControls}
         </div>
+
+        {onUndo && onRedo && (
+          <div className="flex items-center gap-0.5 shrink-0">
+            <Button
+              size="sm"
+              variant="ghost"
+              isDisabled={!canUndo}
+              onPress={onUndo}
+              aria-label="Undo Last Edit"
+              className="h-7 w-7 min-w-7 px-0 text-muted hover:text-foreground rounded-md"
+            >
+              <Undo2 className="w-3.5 h-3.5 shrink-0" />
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              isDisabled={!canRedo}
+              onPress={onRedo}
+              aria-label="Redo Last Undone Edit"
+              className="h-7 w-7 min-w-7 px-0 text-muted hover:text-foreground rounded-md"
+            >
+              <Redo2 className="w-3.5 h-3.5 shrink-0" />
+            </Button>
+          </div>
+        )}
+
+        {onBuildHandoverPackage && (
+          <Button
+            size="sm"
+            variant="secondary"
+            isDisabled={isBuildingHandoverPackage}
+            onPress={onBuildHandoverPackage}
+            aria-label="Download One-Click Handover Package ZIP"
+            className="h-7 px-2 text-[11px] font-medium rounded-md border border-emerald-500/35 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 gap-1.5 whitespace-nowrap shrink-0"
+          >
+            {isBuildingHandoverPackage ? (
+              <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+            ) : (
+              <Package className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="hidden xl:inline">
+              {isBuildingHandoverPackage ? 'Building ZIP...' : 'Handover ZIP'}
+            </span>
+          </Button>
+        )}
+
+        {onOpenCheckpoints && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={onOpenCheckpoints}
+            aria-label="Named Checkpoints"
+            className="h-7 px-2 text-[11px] font-medium rounded-md border border-border bg-background hover:bg-surface-tertiary text-foreground/90 gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Bookmark className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span className="hidden xl:inline">Checkpoints</span>
+            {checkpointCount > 0 && (
+              <span className="text-[10px] font-mono text-muted tabular-nums">{checkpointCount}</span>
+            )}
+          </Button>
+        )}
+
+        {onOpenTeamWorkspace && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onPress={onOpenTeamWorkspace}
+            aria-label="Open Team Workspace"
+            className="h-7 px-2 text-[11px] font-medium rounded-md border border-border bg-background hover:bg-surface-tertiary text-foreground/90 gap-1 sm:gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Users
+              className={`w-3.5 h-3.5 shrink-0 ${isViewerRole ? 'text-amber-300' : 'text-violet-400'}`}
+            />
+            <span className="hidden xl:inline">
+              {isViewerRole ? 'Viewer' : onlineCount > 0 ? `Team (${onlineCount})` : 'Team'}
+            </span>
+          </Button>
+        )}
 
         {onOpenFieldView && (
           <Button

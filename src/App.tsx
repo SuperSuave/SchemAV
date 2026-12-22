@@ -18,9 +18,13 @@ import {
   WorkspaceMode,
   CableCommissioningRecord,
   DeviceCommissioningRecord,
+  MeasurementSystem,
+  PhysicalLayout,
+  PreflightRuleId,
 } from './types/cad';
 import {
   getCableCommissioningStatus,
+  getUniqueProjectCables,
   loadPersistedProject,
   mergeCableCommissioning,
   savePersistedProject,
@@ -49,6 +53,13 @@ import {
   validateAllCables,
   traceSignalPath,
 } from './utils/validation';
+import {
+  PREFLIGHT_RULES,
+  clearPreflightRuleDisabled,
+  getDisabledPreflightRuleIds,
+  runPreflightChecks,
+  setPreflightRuleDisabled,
+} from './utils/preflight';
 import {
   calculateDeviceHeight,
   autoSpaceSheetDevices,
@@ -121,7 +132,35 @@ import {
   TerminationLibraryModal,
 } from './components/TerminationLibraryModal';
 import { MobileFieldView } from './components/mobile/MobileFieldView';
+import { LocationMapModal } from './components/LocationMapModal';
+import { PreflightRulesModal } from './components/PreflightRulesModal';
+import { CheckpointsModal } from './components/CheckpointsModal';
+import { TeamWorkspaceModal } from './components/TeamWorkspaceModal';
+import { QrFieldLabelsModal } from './components/QrFieldLabelsModal';
+import { DeviceImportModal, DeviceImportTarget } from './components/DeviceImportModal';
+import { SpecSheetDraftModal } from './components/SpecSheetDraftModal';
+import { FieldQrTarget, parseFieldQrLink } from './utils/fieldQr';
+import { exportProjectToDxf } from './utils/dxf';
+import { useProjectHistory } from './hooks/useProjectHistory';
+import { useTeamWorkspace } from './hooks/useTeamWorkspace';
+import {
+  TeamProjectStatePayload,
+  canRoleEditProject,
+  mergeTeamProjectState,
+} from './utils/teamWorkspace';
+import {
+  dbApplyProjectChanges,
+  dbSaveActiveProject,
+  hydrateWorkspaceFromDb,
+} from './utils/workspaceDb';
+import { ProjectSnapshot } from './utils/projectHistory';
+import { buildHandoverPackage, triggerBlobDownload } from './utils/handoverPackage';
+import {
+  CableLengthUpdate,
+  applyCableLengthUpdates,
+} from './utils/physicalLayout';
 import { findConstantVoltageZones, optimizeZoneTaps } from './utils/constantVoltage';
+import { getCableLengthUnit, getMeasurementSystem } from './utils/measurementUnits';
 import { useViewportMode } from './utils/mobileField';
 import { buildWiredPortMap, isEuroblockPort, shouldExpandEuroblock } from './utils/euroblock';
 import {
@@ -143,8 +182,8 @@ export default function App() {
     };
   }, []);
 
-  const [metadata, setMetadata] = useState<ProjectMetadata>(initialProjectState.metadata);
-  const [sheets, setSheets] = useState<CanvasSheet[]>(initialProjectState.sheets);
+  const [metadata, setMetadataBase] = useState<ProjectMetadata>(initialProjectState.metadata);
+  const [sheets, setSheetsBase] = useState<CanvasSheet[]>(initialProjectState.sheets);
   const [activeSheetId, setActiveSheetId] = useState<string>(initialProjectState.activeSheetId);
 
   // Shared PDF / Workspace Sheet Page Size (keeps Canvas, Auto-Layout, Checks & PDF Export in 1:1 parity)
@@ -326,6 +365,100 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [zoneNotice]);
 
+  // --- TEAM WORKSPACE (local-first presence, roles, optional cloud relay) ---
+  const activeSheetLabel = useMemo(() => {
+    const sheet = sheets.find((s) => s.id === activeSheetId) || sheets[0];
+    if (!sheet) return 'No sheet';
+    return sheet.sheetNumber ? `${sheet.sheetNumber} · ${sheet.name}` : sheet.name;
+  }, [sheets, activeSheetId]);
+
+  const latestProjectRef = useRef({ metadata, sheets, activeSheetId });
+  latestProjectRef.current = { metadata, sheets, activeSheetId };
+  const resetHistoryRef = useRef<((nextSnapshot?: ProjectSnapshot) => void) | null>(null);
+
+  const handleTeamRemoteMerge = useCallback((remote: TeamProjectStatePayload): boolean => {
+    const latest = latestProjectRef.current;
+    if (remote.projectId && remote.projectId !== latest.metadata.id) return false;
+    const result = mergeTeamProjectState(
+      latest.sheets,
+      latest.metadata,
+      remote.sheets,
+      remote.metadata
+    );
+    if (!result.changed) return false;
+    // Absorb teammate changes into the history baseline so Undo cannot revert
+    // merged remote work and auto-sync cannot push that reversion back.
+    resetHistoryRef.current?.({
+      metadata: result.metadata,
+      sheets: result.sheets,
+      activeSheetId: latest.activeSheetId,
+    });
+    setMetadataBase(result.metadata);
+    setSheetsBase(result.sheets);
+    setSelectedDeviceIds(new Set());
+    setSelectedCableId(null);
+    setSelectedSymbolId(null);
+    setSelectedLocationGroupId(null);
+    setLastImportUndo(null);
+    return true;
+  }, []);
+
+  const team = useTeamWorkspace({
+    projectName: metadata.name,
+    activeSheetId,
+    activeSheetLabel,
+    metadata,
+    sheets,
+    onRemoteMerge: handleTeamRemoteMerge,
+  });
+  const isViewerRole = !canRoleEditProject(team.identity.role);
+  const canEditRef = useRef(!isViewerRole);
+  canEditRef.current = !isViewerRole;
+
+  const showViewerReadOnlyNotice = useCallback(() => {
+    setZoneNotice({
+      message: 'Viewer mode is read-only. Open Team Workspace to switch to Editor or Owner.',
+    });
+  }, []);
+
+  const guardEdit = useCallback((): boolean => {
+    if (canEditRef.current) return true;
+    showViewerReadOnlyNotice();
+    return false;
+  }, [showViewerReadOnlyNotice]);
+
+  // All normal edit handlers go through these guarded setters; internal loads and
+  // remote merges use the raw setters so Viewers can still open and receive projects.
+  const setMetadata = useCallback<React.Dispatch<React.SetStateAction<ProjectMetadata>>>(
+    (action) => {
+      if (!canEditRef.current) {
+        showViewerReadOnlyNotice();
+        return;
+      }
+      setMetadataBase((prev) => {
+        const next = typeof action === 'function' ? action(prev) : action;
+        if (next === prev) return prev;
+        // Stamp title-block edits so team sync can pick the newer metadata.
+        const titleChanged = (
+          ['name', 'client', 'location', 'engineer', 'company', 'revision', 'notes'] as const
+        ).some((field) => (prev[field] ?? '') !== (next[field] ?? ''));
+        return titleChanged ? { ...next, metadataUpdatedAt: new Date().toISOString() } : next;
+      });
+    },
+    [showViewerReadOnlyNotice]
+  );
+
+  const setSheets = useCallback<React.Dispatch<React.SetStateAction<CanvasSheet[]>>>(
+    (action) => {
+      if (!canEditRef.current) {
+        showViewerReadOnlyNotice();
+        return;
+      }
+      setSheetsBase(action);
+    },
+    [showViewerReadOnlyNotice]
+  );
+
   // Canvas Viewport Transforms (framed for the default Extron IN1608 xi MA 70 schematic)
   const [zoom, setZoom] = useState(0.65);
   const [pan, setPan] = useState({ x: 12, y: 12 });
@@ -344,6 +477,48 @@ export default function App() {
   const setSelectedDeviceId = useCallback((id: string | null) => {
     setSelectedDeviceIds(id ? new Set([id]) : new Set());
   }, []);
+
+  // Undo/redo history and named project checkpoints
+  const applyHistorySnapshot = useCallback((snapshot: ProjectSnapshot) => {
+    setMetadata(snapshot.metadata);
+    setSheets(snapshot.sheets);
+    const validSheetId = snapshot.sheets.some((s) => s.id === snapshot.activeSheetId)
+      ? snapshot.activeSheetId
+      : snapshot.sheets[0]?.id || '';
+    if (validSheetId) setActiveSheetId(validSheetId);
+    setSelectedDeviceIds(new Set());
+    setSelectedCableId(null);
+    setSelectedSymbolId(null);
+    setSelectedLocationGroupId(null);
+  }, []);
+
+  const {
+    canUndo,
+    canRedo,
+    undo: handleUndo,
+    redo: handleRedo,
+    resetHistory,
+    checkpoints,
+    saveCheckpoint,
+    restoreCheckpoint,
+    deleteCheckpoint,
+  } = useProjectHistory({
+    metadata,
+    sheets,
+    activeSheetId,
+    applySnapshot: applyHistorySnapshot,
+  });
+  resetHistoryRef.current = resetHistory;
+
+  const requestUndo = useCallback(() => {
+    if (!guardEdit()) return;
+    handleUndo();
+  }, [guardEdit, handleUndo]);
+
+  const requestRedo = useCallback(() => {
+    if (!guardEdit()) return;
+    handleRedo();
+  }, [guardEdit, handleRedo]);
 
   // Modals Visibility
   const [isValidationDrawerOpen, setIsValidationDrawerOpen] = useState(false);
@@ -376,16 +551,45 @@ export default function App() {
   const [wireLabelFocusCableId, setWireLabelFocusCableId] = useState<string | null>(null);
   const [isAsBuiltReportOpen, setIsAsBuiltReportOpen] = useState(false);
   const [isTerminationLibraryOpen, setIsTerminationLibraryOpen] = useState(false);
+  const [isLocationMapOpen, setIsLocationMapOpen] = useState(false);
+  const [isPreflightRulesOpen, setIsPreflightRulesOpen] = useState(false);
+  const [isCheckpointsOpen, setIsCheckpointsOpen] = useState(false);
+  const [isTeamWorkspaceOpen, setIsTeamWorkspaceOpen] = useState(false);
+  const [isQrLabelsOpen, setIsQrLabelsOpen] = useState(false);
+  const [isImportDevicesOpen, setIsImportDevicesOpen] = useState(false);
+  const [isSpecDraftOpen, setIsSpecDraftOpen] = useState(false);
+  const [fieldScanFocus, setFieldScanFocus] = useState<{
+    deviceId?: string;
+    cableId?: string;
+    nonce: number;
+  } | null>(null);
+  const [startupFieldTarget] = useState<FieldQrTarget | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      return parseFieldQrLink(window.location.href);
+    } catch {
+      return null;
+    }
+  });
+  const startupFieldHandledRef = useRef(false);
+  const [isBuildingHandoverPackage, setIsBuildingHandoverPackage] = useState(false);
   const [terminationInitialDetailId, setTerminationInitialDetailId] = useState<string | undefined>(
     undefined
   );
   const [terminationContextCable, setTerminationContextCable] =
     useState<TerminationContextCable | null>(null);
 
-  // Saved Projects Library (localStorage-backed multi-project workspace)
+  // Saved Projects Library (IndexedDB primary with localStorage backup/migration)
   const [savedProjects, setSavedProjects] = useState<SavedProjectRecord[]>(() =>
     loadSavedProjects()
   );
+  const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
+  const [workspaceStorage, setWorkspaceStorage] = useState<{
+    available: boolean;
+    error: string | null;
+    migrated: boolean;
+  }>({ available: true, error: null, migrated: false });
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [justSaved, setJustSaved] = useState(false);
   const savedFeedbackTimerRef = useRef<number | null>(null);
 
@@ -458,10 +662,56 @@ export default function App() {
 
   const hasUnsavedChanges = savedRecordHash === null || savedRecordHash !== currentSnapshotHash;
 
-  // Auto-persist active project sheets + metadata (including commissioning records) to localStorage
+  // Auto-persist active project to IndexedDB first when hydrated, with localStorage kept in sync
   useEffect(() => {
+    if (!workspaceHydrated) return;
     savePersistedProject(metadata, sheets, activeSheetId);
-  }, [metadata, sheets, activeSheetId]);
+    setLastSavedAt(new Date().toISOString());
+    if (workspaceStorage.available) {
+      dbSaveActiveProject({ metadata, sheets, activeSheetId }).catch((error) => {
+        setWorkspaceStorage((prev) => ({
+          ...prev,
+          error: `IndexedDB write failed; localStorage backup kept (${
+            error instanceof Error ? error.message : 'unknown error'
+          }).`,
+        }));
+      });
+    }
+  }, [metadata, sheets, activeSheetId, workspaceHydrated, workspaceStorage.available]);
+
+  // Persist saved project library to IndexedDB when hydrated. Only local changes
+  // are written so another tab's saved projects are not overwritten.
+  const lastPersistedProjectsRef = useRef<SavedProjectRecord[] | null>(null);
+  useEffect(() => {
+    if (!workspaceHydrated || !workspaceStorage.available) return;
+    const previous = lastPersistedProjectsRef.current;
+    lastPersistedProjectsRef.current = savedProjects;
+    let cancelled = false;
+    let upserts: SavedProjectRecord[];
+    let deleteIds: string[] = [];
+    if (previous === null) {
+      upserts = savedProjects;
+    } else {
+      const previousById = new Map(previous.map((record) => [record.id, record]));
+      const nextIds = new Set(savedProjects.map((record) => record.id));
+      upserts = savedProjects.filter((record) => previousById.get(record.id) !== record);
+      deleteIds = previous
+        .filter((record) => !nextIds.has(record.id))
+        .map((record) => record.id);
+    }
+    dbApplyProjectChanges({ upserts, deleteIds }).catch((error) => {
+      if (cancelled) return;
+      setWorkspaceStorage((prev) => ({
+        ...prev,
+        error: `IndexedDB library write failed; localStorage backup kept (${
+          error instanceof Error ? error.message : 'unknown error'
+        }).`,
+      }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [savedProjects, workspaceHydrated, workspaceStorage.available]);
 
   // Persist custom templates
   useEffect(() => {
@@ -469,12 +719,19 @@ export default function App() {
   }, [customTemplates]);
 
   const applyLoadedProjectPayload = useCallback((payload: ProjectStatePayload) => {
-    setMetadata(payload.metadata);
-    setSheets(payload.sheets);
-    setActiveSheetId(payload.activeSheetId || payload.sheets[0]?.id || '');
+    const nextActiveSheetId = payload.activeSheetId || payload.sheets[0]?.id || '';
+    resetHistory({
+      metadata: payload.metadata,
+      sheets: payload.sheets,
+      activeSheetId: nextActiveSheetId,
+    });
+    setMetadataBase(payload.metadata);
+    setSheetsBase(payload.sheets);
+    setActiveSheetId(nextActiveSheetId);
     setSelectedDeviceIds(new Set());
     setSelectedCableId(null);
     setSelectedSymbolId(null);
+    setSelectedLocationGroupId(null);
     setLastImportUndo(null);
     const firstSheet =
       payload.sheets.find((s) => s.id === payload.activeSheetId) || payload.sheets[0];
@@ -485,9 +742,57 @@ export default function App() {
       setZoom(0.65);
       setPan({ x: 48, y: 36 });
     }
-  }, []);
+  }, [resetHistory]);
+
+  // Hydrate the local-first workspace from IndexedDB and migrate legacy localStorage data
+  useEffect(() => {
+    let cancelled = false;
+    hydrateWorkspaceFromDb()
+      .then((result) => {
+        if (cancelled) return;
+        setWorkspaceStorage({
+          available: result.available,
+          error: result.error || null,
+          migrated: result.migrated,
+        });
+        if (result.projects.length > 0) {
+          setSavedProjects(result.projects);
+        }
+        if (result.activeProject) {
+          applyLoadedProjectPayload({
+            metadata: result.activeProject.metadata,
+            sheets: result.activeProject.sheets,
+            activeSheetId: result.activeProject.activeSheetId,
+          });
+        }
+        if (result.migrated) {
+          setZoneNotice({
+            message: 'Existing projects migrated into the local browser database (IndexedDB).',
+          });
+        }
+        setWorkspaceHydrated(true);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setWorkspaceStorage({
+          available: false,
+          error: error instanceof Error ? error.message : 'IndexedDB unavailable',
+          migrated: false,
+        });
+        setWorkspaceHydrated(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyLoadedProjectPayload]);
+
+  useEffect(() => {
+    if (!team.syncNotice) return;
+    setZoneNotice({ message: team.syncNotice });
+  }, [team.syncNotice]);
 
   const handleSaveCurrentProject = useCallback(() => {
+    if (!guardEdit()) return;
     let savedId = metadata.id;
     setSavedProjects((prev) => {
       const result = upsertSavedProject(prev, {
@@ -504,10 +809,11 @@ export default function App() {
       setMetadata((prev) => ({ ...prev, id: savedId }));
     }
     flashSavedIndicator();
-  }, [metadata, sheets, activeSheetId, flashSavedIndicator]);
+  }, [metadata, sheets, activeSheetId, flashSavedIndicator, guardEdit]);
 
   const handleSaveProjectAsCopy = useCallback(
     (newName: string, newRevision: string) => {
+      if (!guardEdit()) return;
       let nextRecord: SavedProjectRecord | null = null;
       setSavedProjects((prev) => {
         const result = saveProjectAsCopy(prev, {
@@ -527,11 +833,12 @@ export default function App() {
       }
       flashSavedIndicator();
     },
-    [metadata, sheets, activeSheetId, flashSavedIndicator]
+    [metadata, sheets, activeSheetId, flashSavedIndicator, guardEdit]
   );
 
   const handleCreateNewProject = useCallback(
     (payload: ProjectStatePayload, options: { saveCurrentFirst: boolean }) => {
+      if (!guardEdit()) return;
       setSavedProjects((prev) => {
         let nextList = prev;
         if (options.saveCurrentFirst) {
@@ -553,12 +860,12 @@ export default function App() {
       });
       applyLoadedProjectPayload(payload);
     },
-    [metadata, sheets, activeSheetId, applyLoadedProjectPayload]
+    [metadata, sheets, activeSheetId, applyLoadedProjectPayload, guardEdit]
   );
 
   const handleOpenSavedProject = useCallback(
     (record: SavedProjectRecord, options: { saveCurrentFirst: boolean }) => {
-      if (options.saveCurrentFirst) {
+      if (options.saveCurrentFirst && canEditRef.current) {
         setSavedProjects((prev) => {
           const next = upsertSavedProject(prev, {
             id: metadata.id,
@@ -587,7 +894,7 @@ export default function App() {
     ) => {
       setSavedProjects((prev) => {
         let nextList = prev;
-        if (options.saveCurrentFirst) {
+        if (options.saveCurrentFirst && canEditRef.current) {
           nextList = upsertSavedProject(nextList, {
             id: metadata.id,
             metadata,
@@ -612,20 +919,22 @@ export default function App() {
   );
 
   const handleDuplicateSavedProject = useCallback((projectId: string) => {
+    if (!guardEdit()) return;
     setSavedProjects((prev) => {
       const { projects } = duplicateSavedProject(prev, projectId);
       persistSavedProjects(projects);
       return projects;
     });
-  }, []);
+  }, [guardEdit]);
 
   const handleDeleteSavedProject = useCallback((projectId: string) => {
+    if (!guardEdit()) return;
     setSavedProjects((prev) => {
       const next = deleteSavedProject(prev, projectId);
       persistSavedProjects(next);
       return next;
     });
-  }, []);
+  }, [guardEdit]);
 
   const handleChangeWorkspaceMode = useCallback((mode: WorkspaceMode) => {
     setWorkspaceMode(mode);
@@ -659,6 +968,242 @@ export default function App() {
     []
   );
 
+  const handleUpdatePhysicalLayout = useCallback((physicalLayout: PhysicalLayout) => {
+    setMetadata((prev) => ({
+      ...prev,
+      physicalLayout: { ...physicalLayout, updatedAt: new Date().toISOString() },
+    }));
+  }, []);
+
+  const handleApplyEstimatedCableLengths = useCallback(
+    (updates: CableLengthUpdate[], system: MeasurementSystem) => {
+      setSheets((prev) => applyCableLengthUpdates(prev, updates, system));
+    },
+    []
+  );
+
+  const handleOpenFieldQrTarget = useCallback(
+    (target: FieldQrTarget) => {
+      let targetSheets = sheets;
+      const isCurrentProject = target.projectId === metadata.id;
+      if (!isCurrentProject) {
+        const record = savedProjects.find((project) => project.id === target.projectId);
+        if (!record) {
+          setZoneNotice({
+            message:
+              'That QR label belongs to a project that is not in this library. Open the project first, then scan again.',
+          });
+          return;
+        }
+        const cloned: ProjectStatePayload = JSON.parse(JSON.stringify({
+          metadata: record.metadata,
+          sheets: record.sheets,
+          activeSheetId: record.activeSheetId,
+        }));
+        applyLoadedProjectPayload(cloned);
+        targetSheets = cloned.sheets;
+      }
+
+      const uniqueCables = getUniqueProjectCables(targetSheets);
+      const cableEntry = target.cableId
+        ? uniqueCables.find((entry) => entry.cable.id === target.cableId)
+        : undefined;
+      const deviceSheet = target.deviceId
+        ? targetSheets.find((sheet) => sheet.devices.some((device) => device.id === target.deviceId))
+        : undefined;
+      const deviceExists = Boolean(deviceSheet);
+
+      let targetSheetId =
+        cableEntry?.primarySheetId || deviceSheet?.id || target.sheetId;
+      if (!targetSheets.some((sheet) => sheet.id === targetSheetId)) {
+        targetSheetId = targetSheets[0]?.id || '';
+      }
+      if (!targetSheetId) {
+        setZoneNotice({ message: 'Could not find the sheet referenced by this QR label.' });
+        return;
+      }
+      if (!cableEntry && !deviceExists) {
+        setZoneNotice({
+          message: `QR label "${target.tag || 'item'}" was not found in this project. It may have been deleted or renamed.`,
+        });
+        return;
+      }
+
+      setActiveSheetId(targetSheetId);
+      setWorkspaceMode('commission');
+      setIsCommissionSidebarOpen(true);
+      setCurrentTool('select');
+      setSelectedSymbolId(null);
+      setSelectedLocationGroupId(null);
+      if (cableEntry) {
+        setSelectedCableId(cableEntry.cable.id);
+        setSelectedDeviceIds(new Set());
+        setCommissioningEntityTab('cables');
+      } else if (deviceExists && target.deviceId) {
+        setSelectedCableId(null);
+        setSelectedDeviceIds(new Set([target.deviceId]));
+        setCommissioningEntityTab('devices');
+      } else {
+        setSelectedCableId(null);
+        setSelectedDeviceIds(new Set());
+      }
+      setFieldScanFocus({
+        deviceId: target.deviceId,
+        cableId: target.cableId,
+        nonce: Date.now(),
+      });
+      setZoneNotice({
+        message: `Opened ${target.tag || 'field target'} from QR label.`,
+      });
+    },
+    [metadata.id, sheets, savedProjects, applyLoadedProjectPayload]
+  );
+
+  useEffect(() => {
+    if (!workspaceHydrated || !startupFieldTarget || startupFieldHandledRef.current) return;
+    startupFieldHandledRef.current = true;
+    handleOpenFieldQrTarget(startupFieldTarget);
+    try {
+      window.history.replaceState(
+        {},
+        '',
+        `${window.location.pathname}${window.location.hash}`
+      );
+    } catch {
+      // Ignore history errors in restricted webviews.
+    }
+  }, [workspaceHydrated, startupFieldTarget, handleOpenFieldQrTarget]);
+
+  const handleImportDevices = useCallback(
+    (devices: PlacedDevice[], target: DeviceImportTarget) => {
+      if (!guardEdit()) return;
+      if (devices.length === 0) return;
+      if (target.mode === 'active-sheet') {
+        setSheets((prev) =>
+          prev.map((sheet) =>
+            sheet.id === activeSheetId
+              ? { ...sheet, devices: [...sheet.devices, ...devices] }
+              : sheet
+          )
+        );
+        setSelectedDeviceIds(new Set());
+        setSelectedCableId(null);
+        setWorkspaceMode('design');
+        setCurrentTool('select');
+        setZoneNotice({
+          message: `Imported ${devices.length} device${devices.length === 1 ? '' : 's'} onto the active sheet.`,
+        });
+        return;
+      }
+      const newSheet: CanvasSheet = {
+        id: `sheet-import-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: target.sheetName || 'Imported Devices',
+        sheetNumber: target.sheetNumber || 'AV-IMPORT',
+        description: 'Imported device list',
+        devices,
+        cables: [],
+        annotations: [],
+        symbols: [],
+      };
+      setSheets((prev) => [...prev, newSheet]);
+      setActiveSheetId(newSheet.id);
+      setSelectedDeviceIds(new Set());
+      setSelectedCableId(null);
+      setSelectedSymbolId(null);
+      setSelectedLocationGroupId(null);
+      setWorkspaceMode('design');
+      setCurrentTool('select');
+      setZoneNotice({
+        message: `Imported ${devices.length} device${devices.length === 1 ? '' : 's'} onto new sheet "${newSheet.sheetNumber} ${newSheet.name}".`,
+      });
+    },
+    [activeSheetId, guardEdit]
+  );
+
+  const handleExportDxf = useCallback(() => {
+    try {
+      const dxf = exportProjectToDxf(sheets, metadata);
+      const safeName = (metadata.name || 'Project').replace(/[^a-z0-9-_]+/gi, '_').slice(0, 40);
+      const rev = (metadata.revision || 'Rev').replace(/[^a-z0-9-_]+/gi, '_');
+      triggerBlobDownload(
+        new Blob([dxf], { type: 'application/dxf;charset=utf-8' }),
+        `SchemAV_${safeName}_${rev}.dxf`
+      );
+      setZoneNotice({
+        message: 'DXF drawing exported with SHEET, DEVICES, CABLES, ZONES, TEXT, SYMBOLS, and REVIEW layers.',
+      });
+    } catch (error) {
+      console.error('DXF export failed', error);
+      setZoneNotice({
+        message: `Could not export DXF: ${error instanceof Error ? error.message : 'unexpected error'}`,
+      });
+    }
+  }, [sheets, metadata]);
+
+  const handleRestoreCheckpoint = useCallback(
+    (checkpointId: string) => {
+      if (!guardEdit()) return;
+      const target = checkpoints.find((c) => c.id === checkpointId);
+      if (!restoreCheckpoint(checkpointId)) return;
+      setIsCheckpointsOpen(false);
+      setZoneNotice({
+        message: `Restored checkpoint "${target?.name || 'checkpoint'}". Press Ctrl+Z to undo.`,
+      });
+    },
+    [checkpoints, restoreCheckpoint, guardEdit]
+  );
+
+  const handleBuildHandoverPackage = useCallback(async () => {
+    if (isBuildingHandoverPackage) return;
+    setIsBuildingHandoverPackage(true);
+    setZoneNotice({ message: 'Building handover ZIP package...' });
+    try {
+      const result = await buildHandoverPackage(
+        {
+          sheets,
+          metadata,
+          activeSheetId,
+          pageConfig: pdfPageConfig,
+          euroblockMode,
+        },
+        {
+          onProgress: (message) => setZoneNotice({ message }),
+        }
+      );
+      triggerBlobDownload(result.blob, result.filename);
+      setZoneNotice({
+        message: `Handover package ready: ${result.filename} (${result.files.length} files).`,
+      });
+    } catch (error) {
+      console.error('Handover package failed', error);
+      setZoneNotice({
+        message: `Could not build handover package: ${
+          error instanceof Error ? error.message : 'unexpected error'
+        }`,
+      });
+    } finally {
+      setIsBuildingHandoverPackage(false);
+    }
+  }, [isBuildingHandoverPackage, sheets, metadata, activeSheetId, pdfPageConfig, euroblockMode]);
+
+  const handleDisablePreflightRule = useCallback(
+    (ruleId: PreflightRuleId, reason: string) => {
+      if (!reason.trim()) return;
+      setMetadata((prev) => ({
+        ...prev,
+        preflight: setPreflightRuleDisabled(prev.preflight, ruleId, reason),
+      }));
+    },
+    []
+  );
+
+  const handleEnablePreflightRule = useCallback((ruleId: PreflightRuleId) => {
+    setMetadata((prev) => ({
+      ...prev,
+      preflight: clearPreflightRuleDisabled(prev.preflight, ruleId),
+    }));
+  }, []);
+
   // Current Active Sheet
   const currentSheet = useMemo(() => {
     return sheets.find((s) => s.id === activeSheetId) || sheets[0];
@@ -670,12 +1215,43 @@ export default function App() {
     return std ? std.mapping : CABLE_COLOR_STANDARDS[0].mapping;
   }, [selectedColorStandardId]);
 
-  // Real-time Signal Validation (checks all project devices for electrical checks, scoped to current sheet for spacing)
-  const validationIssues = useMemo(() => {
-    if (!currentSheet) return [];
+  // Project-wide preflight checks (addressing, PoE, video limits, rack power)
+  const preflightIssues = useMemo(() => {
     const allDevices = sheets.flatMap((s) => s.devices);
-    return validateAllCables(allDevices, currentSheet.cables, currentSheet.devices, euroblockMode);
-  }, [currentSheet, sheets, euroblockMode]);
+    const uniqueCables = getUniqueProjectCables(sheets).map((entry) => entry.cable);
+    const allTemplates = [...DEFAULT_DEVICE_TEMPLATES, ...standardTemplates, ...customTemplates];
+    return runPreflightChecks({
+      devices: allDevices,
+      cables: uniqueCables,
+      templates: allTemplates,
+    }).issues;
+  }, [sheets, standardTemplates, customTemplates]);
+
+  const disabledPreflightRuleIds = useMemo(
+    () => getDisabledPreflightRuleIds(metadata.preflight),
+    [metadata.preflight]
+  );
+
+  const activePreflightIssues = useMemo(
+    () =>
+      preflightIssues.filter(
+        (issue) => !issue.ruleId || !disabledPreflightRuleIds.has(issue.ruleId)
+      ),
+    [preflightIssues, disabledPreflightRuleIds]
+  );
+
+  // Real-time Signal Validation (electrical checks scoped to current sheet + active preflight checks)
+  const validationIssues = useMemo(() => {
+    if (!currentSheet) return activePreflightIssues;
+    const allDevices = sheets.flatMap((s) => s.devices);
+    const electrical = validateAllCables(
+      allDevices,
+      currentSheet.cables,
+      currentSheet.devices,
+      euroblockMode
+    );
+    return [...electrical, ...activePreflightIssues];
+  }, [currentSheet, sheets, euroblockMode, activePreflightIssues]);
 
   // Real-time CAD layout checks (margins, zone overlaps, cable collisions, unlike overlaps, crossings)
   const layoutReport = useMemo(() => {
@@ -1219,6 +1795,7 @@ export default function App() {
         cableType,
         lineStyle: 'orthogonal',
         lengthMeters: 15.0,
+        lengthUnit: getCableLengthUnit(getMeasurementSystem()),
       };
 
       setSheets((prev) =>
@@ -1500,6 +2077,7 @@ export default function App() {
         speakerVoltageMode: template.speakerVoltageMode || '70v',
         availableTaps: template.availableTaps ? [...template.availableTaps] : undefined,
         amplifierChannelWatts: template.amplifierChannelWatts,
+        poeBudgetWatts: template.poeBudgetWatts,
         powerConsumptionWatts: template.powerConsumptionWatts,
         notes: template.notes,
       };
@@ -1810,6 +2388,22 @@ export default function App() {
         return;
       }
 
+      if (hasModifier && keyLower === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          requestRedo();
+        } else {
+          requestUndo();
+        }
+        return;
+      }
+
+      if (hasModifier && keyLower === 'y') {
+        e.preventDefault();
+        requestRedo();
+        return;
+      }
+
       if (hasModifier && keyLower === 'a') {
         if (workspaceMode === 'commission') return;
         e.preventDefault();
@@ -1850,6 +2444,8 @@ export default function App() {
     handleToggleSidebar,
     handleFitToView,
     handleSaveCurrentProject,
+    requestUndo,
+    requestRedo,
   ]);
 
   const hasCanvasSelection =
@@ -1946,6 +2542,9 @@ export default function App() {
           onOpenProject={() => setIsOpenProjectModalOpen(true)}
           onSaveProject={handleSaveCurrentProject}
           justSaved={justSaved}
+          onOpenQrLabels={() => setIsQrLabelsOpen(true)}
+          onOpenImportDevices={() => setIsImportDevicesOpen(true)}
+          scanFocus={fieldScanFocus}
         />
       ) : (
         <>
@@ -1985,6 +2584,15 @@ export default function App() {
             onOpenWireLabelStudio={() => handleOpenWireLabelStudio()}
             onOpenTemplatesModal={() => setIsTemplatesModalOpen(true)}
             onOpenCableSchedule={() => setIsCableScheduleOpen(true)}
+            onOpenLocationMap={() => setIsLocationMapOpen(true)}
+            onOpenPreflightRules={() => setIsPreflightRulesOpen(true)}
+            onOpenCheckpoints={() => setIsCheckpointsOpen(true)}
+            canUndo={canUndo && !isViewerRole}
+            canRedo={canRedo && !isViewerRole}
+            onUndo={requestUndo}
+            onRedo={requestRedo}
+            onBuildHandoverPackage={() => void handleBuildHandoverPackage()}
+            isBuildingHandoverPackage={isBuildingHandoverPackage}
             onOpenSmartTap={() => setIsSmartTapOpen(true)}
             has70vOverload={has70vOverload}
             onOpenBom={() => setIsBomOpen(true)}
@@ -1992,7 +2600,31 @@ export default function App() {
             onOpenCollab={() => setIsCollabOpen(true)}
             onOpenTerminationLibrary={() => handleOpenTerminationLibrary()}
             onOpenVssxImport={() => setIsVssxImportModalOpen(true)}
+            onlineCount={team.onlineCount}
+            isViewerRole={isViewerRole}
+            onOpenTeamWorkspace={() => setIsTeamWorkspaceOpen(true)}
+            onOpenQrLabels={() => setIsQrLabelsOpen(true)}
+            onImportDevices={() => setIsImportDevicesOpen(true)}
+            onExportDxf={handleExportDxf}
+            onOpenSpecDraft={() => setIsSpecDraftOpen(true)}
           />
+
+          {isViewerRole && (
+            <div
+              data-testid="viewer-readonly-banner"
+              role="status"
+              className="shrink-0 px-3 py-1 bg-amber-500/10 border-b border-amber-500/25 text-[11px] text-amber-200 flex items-center justify-center gap-2"
+            >
+              <span>Viewer mode is read-only. Editing, undo, and pushing changes are locked.</span>
+              <button
+                type="button"
+                onClick={() => setIsTeamWorkspaceOpen(true)}
+                className="underline underline-offset-2 hover:text-amber-100 cursor-pointer"
+              >
+                Change role
+              </button>
+            </div>
+          )}
 
           {/* Slim Scrollbar-Free CAD Toolbar */}
           <Toolbar
@@ -2037,6 +2669,17 @@ export default function App() {
             onAutoCleanLayout={handleAutoCleanLayout}
             layoutIssueCount={layoutReport.issueCount}
             onOpenFieldView={openFieldView}
+            canUndo={canUndo && !isViewerRole}
+            canRedo={canRedo && !isViewerRole}
+            onUndo={requestUndo}
+            onRedo={requestRedo}
+            onOpenCheckpoints={() => setIsCheckpointsOpen(true)}
+            checkpointCount={checkpoints.length}
+            onBuildHandoverPackage={() => void handleBuildHandoverPackage()}
+            isBuildingHandoverPackage={isBuildingHandoverPackage}
+            onlineCount={team.onlineCount}
+            isViewerRole={isViewerRole}
+            onOpenTeamWorkspace={() => setIsTeamWorkspaceOpen(true)}
           />
 
       {/* Main Workspace: Collapsible Left Sidebar + CAD Canvas (+ Docked Right Commissioning Drawer) */}
@@ -2085,6 +2728,7 @@ export default function App() {
                 setIsCustomDeviceModalOpen(true);
               }}
               onOpenVssxImportModal={() => setIsVssxImportModalOpen(true)}
+              onOpenSpecDraftModal={() => setIsSpecDraftOpen(true)}
               onEditTemplate={handleEditTemplate}
               onDeleteCustomTemplate={handleDeleteCustomTemplate}
               customTabFocusSignal={customTabFocusSignal}
@@ -2214,6 +2858,7 @@ export default function App() {
             layoutIssues={layoutReport.issues}
             crossingCount={layoutReport.crossingCount}
             onAutoCleanLayout={workspaceMode === 'commission' ? undefined : handleAutoCleanLayout}
+            onManagePreflightRules={() => setIsPreflightRulesOpen(true)}
           />
         </div>
 
@@ -2298,6 +2943,88 @@ export default function App() {
         onOpenWireLabelStudio={() => handleOpenWireLabelStudio()}
       />
 
+      <LocationMapModal
+        isOpen={isLocationMapOpen}
+        onClose={() => setIsLocationMapOpen(false)}
+        sheets={sheets}
+        metadata={metadata}
+        euroblockMode={euroblockMode}
+        onUpdatePhysicalLayout={handleUpdatePhysicalLayout}
+        onApplyLengthUpdates={handleApplyEstimatedCableLengths}
+      />
+
+      <PreflightRulesModal
+        isOpen={isPreflightRulesOpen}
+        onClose={() => setIsPreflightRulesOpen(false)}
+        issues={preflightIssues}
+        disabledRules={metadata.preflight?.disabledRules}
+        onDisableRule={handleDisablePreflightRule}
+        onEnableRule={handleEnablePreflightRule}
+      />
+
+      <CheckpointsModal
+        isOpen={isCheckpointsOpen}
+        onClose={() => setIsCheckpointsOpen(false)}
+        checkpoints={checkpoints}
+        currentSheetCount={sheets.length}
+        currentDeviceCount={sheets.reduce((sum, s) => sum + s.devices.length, 0)}
+        currentCableCount={new Set(sheets.flatMap((s) => s.cables.map((c) => c.id))).size}
+        onSaveCheckpoint={(name, note) => {
+          if (!guardEdit()) {
+            return {
+              ok: false,
+              error: 'Viewer mode is read-only. Switch to Editor or Owner to save checkpoints.',
+            };
+          }
+          return saveCheckpoint(name, note);
+        }}
+        onRestoreCheckpoint={handleRestoreCheckpoint}
+        onDeleteCheckpoint={(checkpointId) => {
+          if (!guardEdit()) return;
+          deleteCheckpoint(checkpointId);
+        }}
+      />
+
+      <QrFieldLabelsModal
+        isOpen={isQrLabelsOpen}
+        onClose={() => setIsQrLabelsOpen(false)}
+        sheets={sheets}
+        metadata={metadata}
+        onNavigate={handleOpenFieldQrTarget}
+      />
+
+      <DeviceImportModal
+        isOpen={isImportDevicesOpen}
+        onClose={() => setIsImportDevicesOpen(false)}
+        sheets={sheets}
+        activeSheetId={activeSheetId}
+        safeBounds={sheetGeometry.safeBounds}
+        onImportDevices={handleImportDevices}
+      />
+
+      <SpecSheetDraftModal
+        isOpen={isSpecDraftOpen}
+        onClose={() => setIsSpecDraftOpen(false)}
+        onSaveTemplate={handleSaveTemplate}
+        onEditDraft={(template) => {
+          setIsSpecDraftOpen(false);
+          handleEditTemplate(template);
+        }}
+      />
+
+      <TeamWorkspaceModal
+        isOpen={isTeamWorkspaceOpen}
+        onClose={() => setIsTeamWorkspaceOpen(false)}
+        team={team}
+        storageAvailable={workspaceStorage.available}
+        storageError={workspaceStorage.error}
+        savedProjectsCount={savedProjects.length}
+        currentSheetCount={sheets.length}
+        currentDeviceCount={sheets.reduce((sum, s) => sum + s.devices.length, 0)}
+        currentCableCount={new Set(sheets.flatMap((s) => s.cables.map((c) => c.id))).size}
+        lastSavedAt={lastSavedAt}
+      />
+
       <SmartTapCalculatorModal
         isOpen={isSmartTapOpen}
         onClose={() => setIsSmartTapOpen(false)}
@@ -2311,6 +3038,8 @@ export default function App() {
         isOpen={isBomOpen}
         onClose={() => setIsBomOpen(false)}
         sheets={sheets}
+        metadata={metadata}
+        onUpdateMetadata={setMetadata}
       />
 
       <RackElevationModal
@@ -2326,6 +3055,7 @@ export default function App() {
         isOpen={isTemplatesModalOpen}
         onClose={() => setIsTemplatesModalOpen(false)}
         onSelectTemplate={(template) => {
+          if (!guardEdit()) return;
           const cloned = cloneTemplateAsNewProject(template);
           applyLoadedProjectPayload(cloned);
         }}

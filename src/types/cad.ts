@@ -94,6 +94,7 @@ export interface DeviceTemplate {
   speakerVoltageMode?: '70v' | '100v'; // Constant-voltage system mode
   availableTaps?: number[]; // Available multi-tap selector options (e.g. [1.87, 3.75, 7.5, 15, 30])
   amplifierChannelWatts?: number; // Rated output wattage per amplifier channel (e.g. 600W)
+  poeBudgetWatts?: number; // Total PoE/PoE+ power budget for switches and injectors
   notes?: string;
 }
 
@@ -129,6 +130,7 @@ export interface PlacedDevice {
   speakerVoltageMode?: '70v' | '100v'; // Constant-voltage system mode
   availableTaps?: number[]; // Available multi-tap selector options (e.g. [1.87, 3.75, 7.5, 15, 30])
   amplifierChannelWatts?: number; // Rated output wattage per amplifier channel (e.g. 600W)
+  poeBudgetWatts?: number; // Total PoE/PoE+ power budget for switches and injectors
   powerConsumptionWatts?: number;
   notes?: string;
   commissioning?: DeviceCommissioningRecord;
@@ -164,6 +166,72 @@ export interface RackAccessory {
   rackScrewCount?: number;
 }
 
+export type MeasurementSystem = 'imperial' | 'metric';
+
+export type LengthSource = 'manual' | 'estimated';
+
+export type LocationRouteType =
+  | 'cable-tray'
+  | 'conduit'
+  | 'floor-box'
+  | 'wall-chase'
+  | 'free-air'
+  | 'other';
+
+export interface CableLengthEstimate {
+  status: 'estimated' | 'unrouted' | 'unresolved';
+  sameLocation: boolean;
+  routeLocationKeys: string[];
+  routeLinkIds: string[];
+  routeHorizontalMeters: number;
+  routeVerticalMeters: number;
+  baseMeters: number;
+  endpointLoopTotalMeters: number;
+  subtotalMeters: number;
+  slackPercent: number;
+  slackMeters: number;
+  rawMeters: number;
+  roundingIncrementMeters: number;
+  plannedMeters: number | null;
+}
+
+export interface PhysicalLocationNode {
+  /** Stable location key derived from the zone name or device location label. */
+  key: string;
+  /** Diagram position on the Location Map (not a real-world scale). */
+  x: number;
+  y: number;
+}
+
+export interface LocationRouteLink {
+  id: string;
+  fromLocationKey: string;
+  toLocationKey: string;
+  horizontalMeters: number;
+  verticalMeters: number;
+  routeType?: LocationRouteType;
+  notes?: string;
+}
+
+export interface LengthEstimateSettings {
+  /** Default cable length for two endpoints inside the same location. */
+  sameLocationMeters: number;
+  /** Extra cable length added at each endpoint (service loop). */
+  endpointLoopMeters: number;
+  /** Extra allowance as a percentage of the route plus loops. */
+  slackPercent: number;
+  /** Round the final planned length up to this step. Use 0 to disable. */
+  roundingIncrementMeters: number;
+}
+
+export interface PhysicalLayout {
+  nodes: PhysicalLocationNode[];
+  links: LocationRouteLink[];
+  settings: LengthEstimateSettings;
+  /** Last edit timestamp used to pick the newer Location Map during team sync. */
+  updatedAt?: string;
+}
+
 export interface CableConnection {
   id: string;
   cableIdTag: string; // e.g. "C-VID-01"
@@ -186,6 +254,10 @@ export interface CableConnection {
   lengthUnit?: 'meters' | 'feet';
   lineStyle: 'orthogonal' | 'curved' | 'direct' | 'wireless';
   lengthMeters?: number;
+  /** Where the planned length came from. Missing values are treated as manual/stored. */
+  lengthSource?: LengthSource;
+  /** Breakdown from the most recently applied Location Map estimate. */
+  lengthEstimate?: CableLengthEstimate;
   notes?: string;
   isCustomColor?: boolean;
   waypoints?: { x: number; y: number }[]; // Manual user-defined bend nodes
@@ -206,6 +278,28 @@ export interface ValidationIssue {
   toDeviceId: string;
   toPortName: string;
   zoneId?: string; // Optional 70V/100V zone reference for 1-click optimization
+  /** Set for project preflight checks so the rule can be managed or disabled. */
+  ruleId?: PreflightRuleId;
+  category?: 'preflight';
+}
+
+export type PreflightRuleId =
+  | 'duplicate-ip'
+  | 'duplicate-hostname'
+  | 'duplicate-mac'
+  | 'switch-ports'
+  | 'poe-budget'
+  | 'video-bandwidth'
+  | 'video-distance'
+  | 'rack-power';
+
+export interface PreflightRuleException {
+  reason: string;
+  disabledAt?: string;
+}
+
+export interface PreflightSettings {
+  disabledRules?: Partial<Record<PreflightRuleId, PreflightRuleException>>;
 }
 
 export interface AnnotationPin {
@@ -331,6 +425,100 @@ export interface RevisionEntry {
   approvedBy: string; // e.g. "CTS-D", "JS"
 }
 
+export type BomExtraCategory = 'connector' | 'mount' | 'patch-cord' | 'license' | 'other';
+
+export interface BomPriceEntry {
+  /** Unit cost in the project estimating currency. For cables this is the cost per 1,000 ft (305 m) box. */
+  unitCost: number;
+  supplier?: string;
+  partNumber?: string;
+}
+
+export interface BomExtraItem {
+  id: string;
+  category: BomExtraCategory;
+  name: string;
+  description?: string;
+  supplier?: string;
+  partNumber?: string;
+  unit: string;
+  quantity: number;
+  unitCost: number;
+}
+
+export interface BomEquipmentEstimateLine {
+  key: string;
+  model: string;
+  rawModel: string;
+  manufacturer: string;
+  category: string;
+  qty: number;
+  unitCost: number;
+  totalCost: number;
+}
+
+export interface BomCableEstimateLine {
+  key: string;
+  modelName: string;
+  manufacturer: string;
+  signalCategory: string;
+  count: number;
+  totalMeters: number;
+  totalFeet: number;
+  spools: number;
+  unitCost: number;
+  totalCost: number;
+}
+
+export interface BomExtraEstimateLine {
+  id: string;
+  category: BomExtraCategory;
+  name: string;
+  quantity: number;
+  unit: string;
+  unitCost: number;
+  totalCost: number;
+}
+
+export interface BomRevisionSnapshot {
+  id: string;
+  label: string;
+  createdAt: string;
+  projectRevision: string;
+  currency: string;
+  equipment: BomEquipmentEstimateLine[];
+  cables: BomCableEstimateLine[];
+  extras: BomExtraEstimateLine[];
+  labor: { hours: number; rate: number; cost: number };
+  totals: {
+    equipment: number;
+    cables: number;
+    extras: number;
+    material: number;
+    labor: number;
+    total: number;
+  };
+}
+
+export interface BomEstimatingSettings {
+  currency: string;
+  /** Hourly installation labor rate in the estimating currency. */
+  laborRate: number;
+  /** Installation labor hours per cable run. */
+  cableLaborHoursPerRun: number;
+  /** Supplier prices keyed by equipment group key (`manufacturer___model`). */
+  equipmentPrices?: Record<string, BomPriceEntry>;
+  /** Installation labor hours per unit keyed by equipment group key. */
+  equipmentLaborHours?: Record<string, number>;
+  /** Supplier prices keyed by cable model/type. Unit cost is per 1,000 ft (305 m) box. */
+  cablePrices?: Record<string, BomPriceEntry>;
+  /** Connectors, mounts, patch cords, licenses, and other buy-out items. */
+  extraItems?: BomExtraItem[];
+  /** Saved estimate snapshots used to compare revisions. */
+  revisionSnapshots?: BomRevisionSnapshot[];
+  updatedAt?: string;
+}
+
 export interface ProjectMetadata {
   id: string;
   name: string;
@@ -348,6 +536,14 @@ export interface ProjectMetadata {
     signedAt?: string;
   };
   commissioningSignOff?: ProjectCommissioningSignOff;
+  /** Project-wide Location Map positions, cable routes, and length rules. */
+  physicalLayout?: PhysicalLayout;
+  /** Project-wide preflight rule exceptions with written reasons. */
+  preflight?: PreflightSettings;
+  /** BOM pricing, labor, buy-out items, and saved revision snapshots. */
+  bomEstimating?: BomEstimatingSettings;
+  /** Last title-block metadata edit timestamp used for team sync conflict resolution. */
+  metadataUpdatedAt?: string;
 }
 
 export type WorkspaceMode = 'design' | 'commission';
@@ -362,6 +558,19 @@ export type CableCommissioningStatus =
 
 export type ContinuityTestResult = 'not-tested' | 'pass' | 'fail';
 
+export type CommissioningEvidenceKind = 'photo' | 'screenshot' | 'signature';
+
+export interface CommissioningEvidence {
+  id: string;
+  kind: CommissioningEvidenceKind;
+  /** Compressed image or signature PNG as a data URL, stored offline with the project. */
+  dataUrl: string;
+  caption?: string;
+  capturedAt: string;
+  capturedBy?: string;
+  fileName?: string;
+}
+
 export interface CableCommissioningRecord {
   status: CableCommissioningStatus;
   measuredLengthMeters?: number;
@@ -370,6 +579,8 @@ export interface CableCommissioningRecord {
   faultNote?: string;
   testedBy?: string;
   updatedAt?: string;
+  /** Field evidence photos, screenshots, and signatures attached to this cable. */
+  evidence?: CommissioningEvidence[];
 }
 
 export type DeviceCommissioningStatus =
@@ -390,6 +601,8 @@ export interface DeviceCommissioningRecord {
   verifiedBy?: string;
   updatedAt?: string;
   notes?: string;
+  /** Field evidence photos, screenshots, and signatures attached to this device. */
+  evidence?: CommissioningEvidence[];
 }
 
 export interface ProjectCommissioningSignOff {

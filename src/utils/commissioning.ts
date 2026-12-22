@@ -9,6 +9,7 @@ import {
   ProjectMetadata,
 } from '../types/cad';
 import { METERS_TO_FEET } from '../data/cableLibrary';
+import { mergeEvidenceLists } from './evidence';
 
 export const PROJECT_STORAGE_KEY = 'schemav_active_project_v1';
 
@@ -560,4 +561,48 @@ export function mergeDeviceCommissioning(
     ...updates,
     updatedAt: updates.updatedAt ?? formatTimestampNow(),
   };
+}
+
+function commissioningTime(value?: string): number {
+  if (!value) return 0;
+  const normalized = value.includes('T') ? value : value.replace(' ', 'T');
+  const parsed = Date.parse(normalized);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/**
+ * Merges two commissioning records from different sources (e.g. team sync):
+ * the newer record wins for scalar fields, while evidence attachments from
+ * both sides are preserved by id.
+ */
+export function mergeCableCommissioningRecords(
+  current: CableCommissioningRecord | undefined,
+  incoming: CableCommissioningRecord | undefined
+): CableCommissioningRecord {
+  const incomingIsNewer = commissioningTime(incoming?.updatedAt) >= commissioningTime(current?.updatedAt);
+  const base = incomingIsNewer ? incoming : current;
+  const mergedEvidence = mergeEvidenceLists(current?.evidence, incoming?.evidence);
+  const next: CableCommissioningRecord = {
+    ...(base || { status: 'unpulled' as CableCommissioningStatus }),
+  };
+  if (!base) next.status = 'unpulled';
+  delete next.evidence;
+  if (mergedEvidence?.length) next.evidence = mergedEvidence;
+  return next;
+}
+
+export function mergeDeviceCommissioningRecords(
+  current: DeviceCommissioningRecord | undefined,
+  incoming: DeviceCommissioningRecord | undefined
+): DeviceCommissioningRecord {
+  const incomingIsNewer = commissioningTime(incoming?.updatedAt) >= commissioningTime(current?.updatedAt);
+  const base = incomingIsNewer ? incoming : current;
+  const mergedEvidence = mergeEvidenceLists(current?.evidence, incoming?.evidence);
+  const next: DeviceCommissioningRecord = {
+    ...(base || { status: 'pending' as DeviceCommissioningStatus }),
+  };
+  if (!base) next.status = 'pending';
+  delete next.evidence;
+  if (mergedEvidence?.length) next.evidence = mergedEvidence;
+  return next;
 }

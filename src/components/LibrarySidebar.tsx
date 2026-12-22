@@ -20,6 +20,7 @@ import {
   PanelLeftClose,
   FolderArchive,
   Trash2,
+  Sparkles,
 } from 'lucide-react';
 import {
   Button,
@@ -45,6 +46,7 @@ interface LibrarySidebarProps {
   hasSelectedCable?: boolean;
   onOpenCustomDeviceModal: () => void;
   onOpenVssxImportModal?: () => void;
+  onOpenSpecDraftModal?: () => void;
   onEditTemplate?: (template: DeviceTemplate) => void;
   onDeleteCustomTemplate?: (templateId: string) => void;
   customTabFocusSignal?: number;
@@ -88,6 +90,7 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
   hasSelectedCable = false,
   onOpenCustomDeviceModal,
   onOpenVssxImportModal,
+  onOpenSpecDraftModal,
   onEditTemplate,
   onDeleteCustomTemplate,
   customTabFocusSignal,
@@ -176,6 +179,18 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
             {activeTab === 'symbols' ? 'CAD Symbols Library' : 'Equipment Library'}
           </span>
           <div className="flex items-center gap-1 shrink-0">
+            {onOpenSpecDraftModal && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onPress={onOpenSpecDraftModal}
+                aria-label="Draft Device from Spec Sheet"
+                className="h-7 px-2 text-[11px] font-medium rounded-md gap-1 whitespace-nowrap"
+              >
+                <Sparkles className="w-3 h-3 text-violet-400" />
+                <span>Spec</span>
+              </Button>
+            )}
             {onOpenVssxImportModal && (
               <Button
                 size="sm"

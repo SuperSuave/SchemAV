@@ -1,0 +1,263 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { CanvasSheet, PlacedDevice, ProjectMetadata } from '../types/cad';
+import {
+  TEAM_ROLES,
+  buildScopedTeamRoomId,
+  canRoleEditProject,
+  canRolePushState,
+  hashProjectState,
+  isRemoteTeamPayloadForProject,
+  mergeTeamProjectState,
+  normalizeTeamRole,
+  validateTeamProjectStatePayload,
+} from './teamWorkspace';
+
+function makeDevice(id: string, name: string, x = 100, y = 100): PlacedDevice {
+  return {
+    id,
+    templateId: 'tpl-1',
+    customName: name,
+    model: 'Model-X',
+    manufacturer: 'AVCorp',
+    category: 'dsp',
+    x,
+    y,
+    width: 180,
+    height: 120,
+    inputs: [],
+    outputs: [],
+  };
+}
+
+function makeMetadata(overrides: Partial<ProjectMetadata> = {}): ProjectMetadata {
+  return {
+    id: 'proj-1',
+    name: 'Team AV Project',
+    client: 'Acme',
+    location: 'HQ',
+    engineer: 'Engineer',
+    company: 'AVCo',
+    revision: 'Rev A',
+    date: '2026-12-01',
+    notes: '',
+    revisions: [],
+    ...overrides,
+  };
+}
+
+function makeSheets(): CanvasSheet[] {
+  return [
+    {
+      id: 'sheet-1',
+      name: 'System',
+      sheetNumber: 'AV-101',
+      description: 'Main',
+      devices: [makeDevice('dev-1', 'DSP')],
+      cables: [],
+      annotations: [],
+      symbols: [],
+    },
+  ];
+}
+
+test('team role helpers enforce Viewer read-only and push restrictions', () => {
+  assert.equal(canRoleEditProject('owner'), true);
+  assert.equal(canRoleEditProject('editor'), true);
+  assert.equal(canRoleEditProject('viewer'), false);
+  assert.equal(canRolePushState('viewer'), false);
+  assert.equal(canRolePushState('editor'), true);
+  assert.equal(TEAM_ROLES.viewer.canEdit, false);
+  assert.equal(normalizeTeamRole('viewer'), 'viewer');
+  assert.equal(normalizeTeamRole('superadmin'), 'editor');
+  assert.equal(normalizeTeamRole(undefined), 'editor');
+});
+
+test('hashProjectState is deterministic and changes with content', () => {
+  const metadata = makeMetadata();
+  const sheets = makeSheets();
+  const hashA = hashProjectState(metadata, sheets);
+  const hashB = hashProjectState(makeMetadata(), makeSheets());
+  assert.equal(hashA, hashB);
+
+  const renamed = makeMetadata({ name: 'Renamed Project' });
+  assert.notEqual(hashProjectState(renamed, sheets), hashA);
+
+  const movedSheets = makeSheets();
+  movedSheets[0].devices[0].x = 500;
+  assert.notEqual(hashProjectState(metadata, movedSheets), hashA);
+});
+
+test('validateTeamProjectStatePayload accepts valid snapshots and rejects tampered hashes', () => {
+  const metadata = makeMetadata();
+  const sheets = makeSheets();
+  const payload = {
+    clientId: 'client-a',
+    fromName: 'Alex',
+    role: 'editor',
+    projectId: 'proj-1',
+    activeSheetId: 'sheet-1',
+    metadata,
+    sheets,
+    hash: hashProjectState(metadata, sheets),
+    sentAt: '2026-12-22T10:00:00.000Z',
+  };
+
+  const valid = validateTeamProjectStatePayload(payload);
+  assert.ok(valid);
+  assert.equal(valid?.fromName, 'Alex');
+  assert.equal(valid?.role, 'editor');
+
+  const tampered = validateTeamProjectStatePayload({
+    ...payload,
+    sheets: [
+      {
+        ...sheets[0],
+        devices: [makeDevice('dev-hacked', 'Injected', 999, 999)],
+      },
+    ],
+  });
+  assert.equal(tampered, null);
+
+  assert.equal(validateTeamProjectStatePayload({ nonsense: true }), null);
+});
+
+test('mergeTeamProjectState merges teammate device additions and keeps local project id', () => {
+  const currentMeta = makeMetadata();
+  const currentSheets = makeSheets();
+
+  const remoteMeta = makeMetadata({ name: 'Local Clone Should Not Replace Id' });
+  const remoteSheets = makeSheets();
+  remoteSheets[0].devices.push(makeDevice('dev-2', 'Amp', 400, 100));
+
+  const result = mergeTeamProjectState(currentSheets, currentMeta, remoteSheets, remoteMeta);
+  assert.equal(result.changed, true);
+  assert.equal(result.metadata.id, 'proj-1');
+  assert.equal(result.sheets[0].devices.length, 2);
+  assert.ok(result.sheets[0].devices.some((d) => d.id === 'dev-2'));
+  assert.match(result.summaryText, /device/i);
+  assert.equal(result.summary?.devicesAdded, 1);
+});
+
+test('mergeTeamProjectState reports no change for identical snapshots', () => {
+  const currentMeta = makeMetadata();
+  const currentSheets = makeSheets();
+  const result = mergeTeamProjectState(currentSheets, currentMeta, makeSheets(), makeMetadata());
+  assert.equal(result.changed, false);
+  assert.equal(result.sheets, currentSheets);
+  assert.equal(result.metadata, currentMeta);
+  assert.equal(result.summaryText, '');
+});
+
+test('mergeTeamProjectState adopts newer BOM estimating data by timestamp', () => {
+  const currentMeta = makeMetadata({
+    bomEstimating: {
+      currency: 'USD',
+      laborRate: 95,
+      cableLaborHoursPerRun: 0.25,
+      equipmentPrices: { 'Extron___DTP': { unitCost: 1000 } },
+      extraItems: [],
+      revisionSnapshots: [],
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    },
+  });
+  const remoteMeta = makeMetadata({
+    bomEstimating: {
+      currency: 'EUR',
+      laborRate: 110,
+      cableLaborHoursPerRun: 0.25,
+      equipmentPrices: { 'Extron___DTP': { unitCost: 1200 } },
+      extraItems: [],
+      revisionSnapshots: [],
+      updatedAt: '2026-12-10T00:00:00.000Z',
+    },
+  });
+
+  const result = mergeTeamProjectState(makeSheets(), currentMeta, makeSheets(), remoteMeta);
+  assert.equal(result.changed, true);
+  assert.equal(result.metadata.bomEstimating?.currency, 'EUR');
+  assert.equal(result.metadata.bomEstimating?.laborRate, 110);
+  assert.equal(result.metadata.bomEstimating?.equipmentPrices?.['Extron___DTP']?.unitCost, 1200);
+
+  const staleResult = mergeTeamProjectState(makeSheets(), remoteMeta, makeSheets(), currentMeta);
+  assert.equal(staleResult.changed, false);
+  assert.equal(staleResult.metadata.bomEstimating?.currency, 'EUR');
+});
+
+test('mergeTeamProjectState syncs newer title-block metadata and keeps stale local metadata', () => {
+  const currentMeta = makeMetadata({
+    name: 'Original Title',
+    client: 'Old Client',
+    metadataUpdatedAt: '2026-12-01T00:00:00.000Z',
+  });
+  const remoteMeta = makeMetadata({
+    name: 'Renamed by Teammate',
+    client: 'New Client',
+    metadataUpdatedAt: '2026-12-10T00:00:00.000Z',
+  });
+  const newer = mergeTeamProjectState(makeSheets(), currentMeta, makeSheets(), remoteMeta);
+  assert.equal(newer.changed, true);
+  assert.equal(newer.metadata.name, 'Renamed by Teammate');
+  assert.equal(newer.metadata.client, 'New Client');
+  assert.equal(newer.metadata.metadataUpdatedAt, '2026-12-10T00:00:00.000Z');
+  assert.match(newer.summaryText, /title block/i);
+
+  const stale = mergeTeamProjectState(makeSheets(), remoteMeta, makeSheets(), currentMeta);
+  assert.equal(stale.changed, false);
+  assert.equal(stale.metadata.name, 'Renamed by Teammate');
+
+  // Legacy snapshots without timestamps still adopt incoming title-block fields.
+  const legacyCurrent = makeMetadata({ name: 'Legacy Local' });
+  const legacyRemote = makeMetadata({ name: 'Legacy Remote' });
+  const legacy = mergeTeamProjectState(makeSheets(), legacyCurrent, makeSheets(), legacyRemote);
+  assert.equal(legacy.changed, true);
+  assert.equal(legacy.metadata.name, 'Legacy Remote');
+});
+
+test('mergeTeamProjectState adopts a newer Location Map and ignores a stale one', () => {
+  const makeLayout = (key: string, updatedAt?: string): NonNullable<ProjectMetadata['physicalLayout']> => ({
+    nodes: [{ key, x: 0, y: 0 }],
+    links: [],
+    settings: {
+      sameLocationMeters: 3,
+      endpointLoopMeters: 1,
+      slackPercent: 10,
+      roundingIncrementMeters: 0.5,
+    },
+    ...(updatedAt ? { updatedAt } : {}),
+  });
+  const currentMeta = makeMetadata({
+    physicalLayout: makeLayout('old-room', '2026-12-01T00:00:00.000Z'),
+  });
+  const remoteMeta = makeMetadata({
+    physicalLayout: makeLayout('new-room', '2026-12-10T00:00:00.000Z'),
+  });
+  const newer = mergeTeamProjectState(makeSheets(), currentMeta, makeSheets(), remoteMeta);
+  assert.equal(newer.changed, true);
+  assert.equal(newer.metadata.physicalLayout?.nodes[0]?.key, 'new-room');
+  assert.equal(newer.metadata.physicalLayout?.updatedAt, '2026-12-10T00:00:00.000Z');
+  assert.match(newer.summaryText, /location map/i);
+
+  const stale = mergeTeamProjectState(makeSheets(), remoteMeta, makeSheets(), currentMeta);
+  assert.equal(stale.changed, false);
+  assert.equal(stale.metadata.physicalLayout?.nodes[0]?.key, 'new-room');
+});
+
+test('team payload project matching and scoped room ids isolate projects', () => {
+  const payload = validateTeamProjectStatePayload({
+    clientId: 'client-b',
+    fromName: 'Blair',
+    role: 'editor',
+    projectId: 'proj-2',
+    activeSheetId: 'sheet-1',
+    metadata: makeMetadata({ id: 'proj-2' }),
+    sheets: makeSheets(),
+    hash: hashProjectState(makeMetadata({ id: 'proj-2' }), makeSheets()),
+  });
+  assert.ok(payload);
+  assert.equal(isRemoteTeamPayloadForProject(payload, 'proj-2'), true);
+  assert.equal(isRemoteTeamPayloadForProject(payload, 'proj-1'), false);
+  assert.equal(isRemoteTeamPayloadForProject(payload, ''), false);
+  assert.notEqual(buildScopedTeamRoomId('main', 'proj-1'), buildScopedTeamRoomId('main', 'proj-2'));
+  assert.equal(buildScopedTeamRoomId('', 'proj-1'), 'main::proj-1');
+});

@@ -11,16 +11,14 @@ import {
 import {
   Button,
   Chip,
-  Input,
   SearchField,
   ToggleButton,
   ToggleButtonGroup,
 } from '@heroui/react';
-import {
-  METERS_TO_FEET,
-  FEET_TO_METERS,
-} from '../data/cableLibrary';
+import { METERS_TO_FEET } from '../data/cableLibrary';
+import { LengthInput } from './LengthInput';
 import { CableModelLibraryModal } from './CableModelLibraryModal';
+import { useMeasurementSystem } from '../utils/measurementUnits';
 import { AppModal, AppSelect } from './ui/HeroHelpers';
 
 interface CableScheduleModalProps {
@@ -56,7 +54,8 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
   const [filterScope, setFilterScope] = useState<'current' | 'all'>('all');
   const [search, setSearch] = useState('');
   const [signalFilter, setSignalFilter] = useState<string>('all');
-  const [unit, setUnit] = useState<'meters' | 'feet'>('meters');
+  const [measurementSystem, setMeasurementSystem] = useMeasurementSystem();
+  const unit: 'meters' | 'feet' = measurementSystem === 'imperial' ? 'feet' : 'meters';
   const [modelPickerTargetCableId, setModelPickerTargetCableId] = useState<string | null>(null);
 
   const targetSheets =
@@ -323,7 +322,9 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
                 selectedKeys={new Set([unit])}
                 onSelectionChange={(keys) => {
                   const first = Array.from(keys)[0];
-                  if (first) setUnit(first as 'meters' | 'feet');
+                  if (first === 'meters' || first === 'feet') {
+                    setMeasurementSystem(first === 'feet' ? 'imperial' : 'metric');
+                  }
                 }}
                 className="bg-background p-0.5 rounded-lg border border-border"
               >
@@ -485,21 +486,21 @@ export const CableScheduleModal: React.FC<CableScheduleModalProps> = ({
                       <td className="py-2 px-3 text-right font-mono tabular-nums">
                         {onUpdateCable ? (
                           <div className="inline-flex items-center justify-end gap-1">
-                            <Input
-                              type="number"
-                              min={0.5}
+                            <LengthInput
+                              key={row.cable.id}
+                              ariaLabel={`Length for ${row.cable.cableIdTag}`}
+                              valueMeters={row.cable.lengthMeters ?? 5.0}
+                              system={measurementSystem}
+                              minMeters={0.5}
                               step={unit === 'meters' ? 0.5 : 1}
-                              value={displayLength}
-                              onChange={(e) => {
-                                const val = parseFloat(e.target.value);
-                                if (!isNaN(val) && val > 0) {
-                                  const newMeters =
-                                    unit === 'meters'
-                                      ? Math.round(val * 10) / 10
-                                      : Math.round(val * FEET_TO_METERS * 10) / 10;
-                                  onUpdateCable(row.cable.id, { lengthMeters: newMeters });
-                                }
-                              }}
+                              fixedDecimals
+                              onCommitMeters={(meters) =>
+                                onUpdateCable(row.cable.id, {
+                                  lengthMeters: meters,
+                                  lengthSource: 'manual',
+                                  lengthEstimate: undefined,
+                                })
+                              }
                               className="w-16 h-7 text-right font-mono text-xs px-1.5"
                             />
                             <span className="text-[10px] text-muted uppercase w-4">

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -16,6 +16,7 @@ import {
   LayoutTemplate,
   MapPin,
   Monitor,
+  QrCode,
   Save,
   Search,
   Server,
@@ -79,6 +80,9 @@ interface MobileFieldViewProps {
   onOpenProject: () => void;
   onSaveProject: () => void;
   justSaved: boolean;
+  onOpenQrLabels?: () => void;
+  onOpenImportDevices?: () => void;
+  scanFocus?: { deviceId?: string; cableId?: string; nonce: number } | null;
 }
 
 export const MobileFieldView: React.FC<MobileFieldViewProps> = ({
@@ -105,6 +109,9 @@ export const MobileFieldView: React.FC<MobileFieldViewProps> = ({
   onOpenProject,
   onSaveProject,
   justSaved,
+  onOpenQrLabels,
+  onOpenImportDevices,
+  scanFocus,
 }) => {
   const [activeTab, setActiveTab] = useState<MobileBottomTab>('devices');
   const [scopeAllSheets, setScopeAllSheets] = useState(false);
@@ -226,6 +233,38 @@ export const MobileFieldView: React.FC<MobileFieldViewProps> = ({
     setIsolatedDeviceId(deviceId);
     setNavHistory([deviceId]);
   };
+
+  // Jump to a scanned QR label target (cable or device) and open its field sheet.
+  useEffect(() => {
+    if (!scanFocus) return;
+    if (scanFocus.cableId) {
+      const entry = projectIndex.cableById.get(scanFocus.cableId);
+      if (entry) {
+        if (!scopeAllSheets && entry.primarySheetId !== activeSheetId) {
+          onSelectSheet(entry.primarySheetId);
+        }
+        setScopeAllSheets(false);
+        setActiveTab('cables');
+        setCommissioningDeviceId(null);
+        setIsolatedDeviceId(null);
+        setCommissioningCableId(entry.cable.id);
+      }
+      return;
+    }
+    if (scanFocus.deviceId) {
+      const rec = projectIndex.allDevicesById.get(scanFocus.deviceId);
+      if (rec) {
+        setScopeAllSheets(false);
+        setActiveTab('devices');
+        onSelectSheet(rec.sheetId);
+        handleOpenDevice(rec.device.id);
+        setCommissioningCableId(null);
+        setCommissioningDeviceId(rec.device.id);
+      }
+    }
+    // Only react to a new scan target signal.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanFocus?.nonce]);
 
   const handleHopToDevice = (deviceId: string) => {
     const rec = projectIndex.allDevicesById.get(deviceId);
@@ -929,6 +968,26 @@ export const MobileFieldView: React.FC<MobileFieldViewProps> = ({
                   icon: ClipboardCheck,
                   onClick: onOpenAsBuiltReport,
                 },
+                ...(onOpenQrLabels
+                  ? [
+                      {
+                        label: 'QR Labels & Scan-to-Open',
+                        sub: 'Print field QR labels or scan to open an item',
+                        icon: QrCode,
+                        onClick: onOpenQrLabels,
+                      },
+                    ]
+                  : []),
+                ...(onOpenImportDevices
+                  ? [
+                      {
+                        label: 'Import Devices & DXF',
+                        sub: 'CSV/XLSX equipment list or DXF drawing',
+                        icon: FilePlus2,
+                        onClick: onOpenImportDevices,
+                      },
+                    ]
+                  : []),
                 {
                   label: 'Switch Project Template',
                   sub: 'Load AV system schematic presets',

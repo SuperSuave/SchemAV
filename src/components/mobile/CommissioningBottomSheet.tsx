@@ -10,10 +10,12 @@ import {
   CableCommissioningRecord,
   CableCommissioningStatus,
   CableConnection,
+  CommissioningEvidence,
   ContinuityTestResult,
   DeviceCommissioningRecord,
   DeviceCommissioningStatus,
 } from '../../types/cad';
+import { CommissioningEvidenceSection } from '../CommissioningEvidenceSection';
 import {
   CABLE_STATUS_META,
   CABLE_STATUS_ORDER,
@@ -26,8 +28,8 @@ import {
   FieldDeviceRecord,
   SIGNAL_CATEGORY_LABELS,
 } from '../../utils/mobileField';
-import { FEET_TO_METERS, METERS_TO_FEET } from '../../data/cableLibrary';
 import { ESCAPE_PRIORITY, useEscapeDismiss } from '../../hooks/useEscapeDismiss';
+import { fromMeters, toMeters, useMeasurementSystem } from '../../utils/measurementUnits';
 
 interface CommissioningBottomSheetProps {
   cable: CableConnection | null;
@@ -51,6 +53,8 @@ export const CommissioningBottomSheet: React.FC<CommissioningBottomSheetProps> =
   onOpenWireLabelStudio,
 }) => {
   const isOpen = Boolean(cable || deviceRecord);
+  const [measurementSystem] = useMeasurementSystem();
+  const usesFeet = measurementSystem === 'imperial';
 
   // Cable form state
   const [cableStatus, setCableStatus] = useState<CableCommissioningStatus>('unpulled');
@@ -59,6 +63,7 @@ export const CommissioningBottomSheet: React.FC<CommissioningBottomSheetProps> =
   const [cableTestedBy, setCableTestedBy] = useState('');
   const [signalNote, setSignalNote] = useState('');
   const [faultNote, setFaultNote] = useState('');
+  const [cableEvidence, setCableEvidence] = useState<CommissioningEvidence[]>([]);
 
   // Device form state
   const [deviceStatus, setDeviceStatus] = useState<DeviceCommissioningStatus>('pending');
@@ -69,6 +74,7 @@ export const CommissioningBottomSheet: React.FC<CommissioningBottomSheetProps> =
   const [installedLocation, setInstalledLocation] = useState('');
   const [deviceVerifiedBy, setDeviceVerifiedBy] = useState('');
   const [deviceNotes, setDeviceNotes] = useState('');
+  const [deviceEvidence, setDeviceEvidence] = useState<CommissioningEvidence[]>([]);
 
   const [savedFeedback, setSavedFeedback] = useState(false);
 
@@ -78,16 +84,14 @@ export const CommissioningBottomSheet: React.FC<CommissioningBottomSheetProps> =
       const c = cable.commissioning;
       setCableStatus(getCableCommissioningStatus(cable));
       setContinuity(c?.continuityResult ?? 'not-tested');
-      const useFeet = cable.lengthUnit === 'feet';
       if (typeof c?.measuredLengthMeters === 'number') {
-        const displayVal = useFeet
-          ? Math.round(c.measuredLengthMeters * METERS_TO_FEET * 10) / 10
-          : Math.round(c.measuredLengthMeters * 10) / 10;
+        const displayVal = fromMeters(c.measuredLengthMeters, measurementSystem);
         setMeasuredLenInput(String(displayVal));
       } else {
         setMeasuredLenInput('');
       }
       setCableTestedBy(c?.testedBy ?? '');
+      setCableEvidence(c?.evidence ?? []);
       setSignalNote(c?.signalTestNote ?? '');
       setFaultNote(c?.faultNote ?? '');
     } else if (deviceRecord) {
@@ -100,9 +104,10 @@ export const CommissioningBottomSheet: React.FC<CommissioningBottomSheetProps> =
       setVerifiedIp(dc?.verifiedIp ?? dev.ipAddress ?? '');
       setInstalledLocation(dc?.installedLocation ?? dev.location ?? '');
       setDeviceVerifiedBy(dc?.verifiedBy ?? '');
+      setDeviceEvidence(dc?.evidence ?? []);
       setDeviceNotes(dc?.notes ?? '');
     }
-  }, [cable, deviceRecord]);
+  }, [cable, deviceRecord, measurementSystem, usesFeet]);
 
   useEscapeDismiss(isOpen, onClose, ESCAPE_PRIORITY.MODAL);
 
@@ -119,9 +124,7 @@ export const CommissioningBottomSheet: React.FC<CommissioningBottomSheetProps> =
     const nextContinuity = overrides?.continuityResult ?? continuity;
     const parsedNum = parseFloat(measuredLenInput);
     const measuredLengthMeters = Number.isFinite(parsedNum) && parsedNum > 0
-      ? cable.lengthUnit === 'feet'
-        ? Math.round(parsedNum * FEET_TO_METERS * 100) / 100
-        : Math.round(parsedNum * 100) / 100
+      ? toMeters(parsedNum, measurementSystem)
       : undefined;
 
     onUpdateCableCommissioning(cable.id, {
@@ -131,6 +134,7 @@ export const CommissioningBottomSheet: React.FC<CommissioningBottomSheetProps> =
       testedBy: cableTestedBy.trim() || undefined,
       signalTestNote: signalNote.trim() || undefined,
       faultNote: faultNote.trim() || undefined,
+      evidence: cableEvidence,
       updatedAt: new Date().toISOString(),
     });
     setSavedFeedback(true);
@@ -149,6 +153,7 @@ export const CommissioningBottomSheet: React.FC<CommissioningBottomSheetProps> =
       installedLocation: installedLocation.trim() || undefined,
       verifiedBy: deviceVerifiedBy.trim() || undefined,
       notes: deviceNotes.trim() || undefined,
+      evidence: deviceEvidence,
       updatedAt: new Date().toISOString(),
     });
     setSavedFeedback(true);
@@ -340,7 +345,7 @@ export const CommissioningBottomSheet: React.FC<CommissioningBottomSheetProps> =
               <div className="grid grid-cols-2 gap-3">
                 <label className="space-y-1 block">
                   <span className="text-xs text-muted">
-                    Measured Length ({cable.lengthUnit === 'feet' ? 'ft' : 'm'})
+                    Measured Length ({usesFeet ? 'ft' : 'm'})
                   </span>
                   <input
                     type="number"
@@ -349,7 +354,7 @@ export const CommissioningBottomSheet: React.FC<CommissioningBottomSheetProps> =
                     min="0"
                     value={measuredLenInput}
                     onChange={(e) => setMeasuredLenInput(e.target.value)}
-                    placeholder={cable.lengthUnit === 'feet' ? 'e.g. 45' : 'e.g. 14'}
+                    placeholder={usesFeet ? 'e.g. 45' : 'e.g. 14'}
                     className="w-full h-11 px-3 rounded-xl bg-field-background border border-field-border text-sm font-mono tabular-nums text-foreground placeholder:text-field-placeholder focus:outline-none focus:border-focus"
                   />
                 </label>
@@ -387,6 +392,14 @@ export const CommissioningBottomSheet: React.FC<CommissioningBottomSheetProps> =
                   className="w-full px-3 py-2.5 rounded-xl bg-field-background border border-field-border text-sm text-foreground placeholder:text-field-placeholder focus:outline-none focus:border-focus resize-none"
                 />
               </label>
+
+              <CommissioningEvidenceSection
+                evidence={cableEvidence}
+                status={cableStatus}
+                capturedBy={cableTestedBy}
+                onChange={setCableEvidence}
+                compact
+              />
 
               {onOpenWireLabelStudio && (
                 <button
@@ -514,6 +527,14 @@ export const CommissioningBottomSheet: React.FC<CommissioningBottomSheetProps> =
                   className="w-full px-3 py-2.5 rounded-xl bg-field-background border border-field-border text-sm text-foreground placeholder:text-field-placeholder focus:outline-none focus:border-focus resize-none"
                 />
               </label>
+
+              <CommissioningEvidenceSection
+                evidence={deviceEvidence}
+                status={deviceStatus}
+                capturedBy={deviceVerifiedBy}
+                onChange={setDeviceEvidence}
+                compact
+              />
             </>
           ) : null}
         </div>
