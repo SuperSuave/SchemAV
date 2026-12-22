@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Bookmark, History, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { Bookmark, GitCompareArrows, History, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { Button, Chip, Input, Label, TextArea } from '@heroui/react';
 import {
   NamedCheckpoint,
@@ -17,6 +17,7 @@ interface CheckpointsModalProps {
   currentDeviceCount: number;
   currentCableCount: number;
   onSaveCheckpoint: (name: string, note?: string) => SaveCheckpointOutcome;
+  onCompareCheckpoint: (checkpointId: string) => void;
   onRestoreCheckpoint: (checkpointId: string) => void;
   onDeleteCheckpoint: (checkpointId: string) => void;
 }
@@ -29,6 +30,7 @@ export const CheckpointsModal: React.FC<CheckpointsModalProps> = ({
   currentDeviceCount,
   currentCableCount,
   onSaveCheckpoint,
+  onCompareCheckpoint,
   onRestoreCheckpoint,
   onDeleteCheckpoint,
 }) => {
@@ -62,7 +64,7 @@ export const CheckpointsModal: React.FC<CheckpointsModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title="Named Checkpoints"
-      subtitle="Save a named project state and return to it later. Undo (Ctrl+Z) also works for edits and restores."
+      subtitle="Save a named project state, compare changes side by side, and restore it later. Undo (Ctrl+Z) also works for edits and restores."
       icon={<Bookmark className="w-4 h-4" />}
       maxWidthClass="max-w-3xl"
       footer={
@@ -188,6 +190,16 @@ export const CheckpointsModal: React.FC<CheckpointsModalProps> = ({
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => onCompareCheckpoint(checkpoint.id)}
+                        aria-label={`Compare checkpoint ${checkpoint.name}`}
+                        className="h-7 px-2 text-[11px] gap-1.5"
+                      >
+                        <GitCompareArrows className="w-3 h-3" />
+                        Compare
+                      </Button>
                       <Button
                         size="sm"
                         variant="secondary"

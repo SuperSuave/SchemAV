@@ -141,6 +141,7 @@ import { MobileFieldView } from './components/mobile/MobileFieldView';
 import { LocationMapModal } from './components/LocationMapModal';
 import { PreflightRulesModal } from './components/PreflightRulesModal';
 import { CheckpointsModal } from './components/CheckpointsModal';
+import { RevisionCompareModal } from './components/RevisionCompareModal';
 import { TeamWorkspaceModal } from './components/TeamWorkspaceModal';
 import { QrFieldLabelsModal } from './components/QrFieldLabelsModal';
 import { DeviceImportModal, DeviceImportTarget } from './components/DeviceImportModal';
@@ -568,6 +569,7 @@ export default function App() {
   const [isLocationMapOpen, setIsLocationMapOpen] = useState(false);
   const [isPreflightRulesOpen, setIsPreflightRulesOpen] = useState(false);
   const [isCheckpointsOpen, setIsCheckpointsOpen] = useState(false);
+  const [compareCheckpointId, setCompareCheckpointId] = useState<string | null>(null);
   const [isTeamWorkspaceOpen, setIsTeamWorkspaceOpen] = useState(false);
   const [isQrLabelsOpen, setIsQrLabelsOpen] = useState(false);
   const [isImportDevicesOpen, setIsImportDevicesOpen] = useState(false);
@@ -1254,6 +1256,38 @@ export default function App() {
       });
     },
     [checkpoints, restoreCheckpoint, guardEdit]
+  );
+
+  const compareCheckpoint = useMemo(
+    () => checkpoints.find((checkpoint) => checkpoint.id === compareCheckpointId) || null,
+    [checkpoints, compareCheckpointId]
+  );
+
+  const compareCurrentSnapshot = useMemo<ProjectSnapshot>(
+    () => ({ metadata, sheets, activeSheetId }),
+    [metadata, sheets, activeSheetId]
+  );
+
+  const handleOpenCompareCheckpoint = useCallback((checkpointId: string) => {
+    setCompareCheckpointId(checkpointId);
+    setIsCheckpointsOpen(false);
+  }, []);
+
+  const handleCloseCompare = useCallback(() => {
+    setCompareCheckpointId(null);
+  }, []);
+
+  const handleBackToCheckpoints = useCallback(() => {
+    setCompareCheckpointId(null);
+    setIsCheckpointsOpen(true);
+  }, []);
+
+  const handleRestoreFromCompare = useCallback(
+    (checkpointId: string) => {
+      setCompareCheckpointId(null);
+      handleRestoreCheckpoint(checkpointId);
+    },
+    [handleRestoreCheckpoint]
   );
 
   const handleBuildHandoverPackage = useCallback(async () => {
@@ -3322,11 +3356,25 @@ export default function App() {
           }
           return saveCheckpoint(name, note);
         }}
+        onCompareCheckpoint={handleOpenCompareCheckpoint}
         onRestoreCheckpoint={handleRestoreCheckpoint}
         onDeleteCheckpoint={(checkpointId) => {
           if (!guardEdit()) return;
           deleteCheckpoint(checkpointId);
         }}
+      />
+
+      <RevisionCompareModal
+        isOpen={Boolean(compareCheckpoint)}
+        checkpoint={compareCheckpoint}
+        currentSnapshot={compareCurrentSnapshot}
+        currentActiveSheetId={activeSheetId}
+        sheetGeometry={sheetGeometry}
+        euroblockMode={euroblockMode}
+        canRestore={!isViewerRole}
+        onClose={handleCloseCompare}
+        onBackToCheckpoints={handleBackToCheckpoints}
+        onRestoreCheckpoint={handleRestoreFromCompare}
       />
 
       <QrFieldLabelsModal
