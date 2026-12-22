@@ -728,6 +728,305 @@ export function computeZoneOverlapPenalty(
   return penalty;
 }
 
+interface ForwardPathScore {
+  collides: boolean;
+  outOfBounds: boolean;
+  zonePenalty: number;
+  unlikeOverlap: number;
+  hops: number;
+  length: number;
+  bends: number;
+}
+
+function simplifyOrthogonalPoints(points: Point[]): Point[] {
+  const deduped: Point[] = [];
+  for (const p of points) {
+    const prev = deduped[deduped.length - 1];
+    if (!prev || prev.x !== p.x || prev.y !== p.y) deduped.push(p);
+  }
+  let changed = true;
+  while (changed && deduped.length > 2) {
+    changed = false;
+    for (let i = 1; i < deduped.length - 1; i++) {
+      const a = deduped[i - 1];
+      const b = deduped[i];
+      const c = deduped[i + 1];
+      const collinear =
+        (a.x === b.x && b.x === c.x) || (a.y === b.y && b.y === c.y);
+      if (collinear) {
+        deduped.splice(i, 1);
+        changed = true;
+        break;
+      }
+    }
+  }
+  return deduped;
+}
+
+function scoreForwardPath(
+  points: Point[],
+  options: {
+    obstacles: ObstacleBox[];
+    zones: ZoneObstacleBox[];
+    fromDeviceId: string;
+    toDeviceId: string;
+    signalCategory?: SignalCategory;
+    existingSegments: RoutedSegment[];
+    bounds: RoutingBounds;
+  }
+): ForwardPathScore {
+  let length = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    length += Math.abs(points[i + 1].x - points[i].x) + Math.abs(points[i + 1].y - points[i].y);
+  }
+  return {
+    collides: pathCollidesWithAnyDevice(
+      points,
+      options.obstacles,
+      options.fromDeviceId,
+      options.toDeviceId
+    ),
+    outOfBounds: !isPathWithinBounds(points, options.bounds),
+    zonePenalty: computeZoneOverlapPenalty(
+      points,
+      options.zones,
+      options.fromDeviceId,
+      options.toDeviceId
+    ),
+    unlikeOverlap: countUnlikeCollinearOverlap(
+      points,
+      options.existingSegments,
+      options.signalCategory
+    ),
+    hops: countPathHops(points, options.existingSegments),
+    length,
+    bends: Math.max(0, points.length - 2),
+  };
+}
+
+function isBetterForwardScore(a: ForwardPathScore, b: ForwardPathScore): boolean {
+  if (a.collides !== b.collides) return !a.collides;
+  if (a.outOfBounds !== b.outOfBounds) return !a.outOfBounds;
+  if (a.unlikeOverlap !== b.unlikeOverlap) return a.unlikeOverlap < b.unlikeOverlap;
+  if (a.zonePenalty !== b.zonePenalty) return a.zonePenalty < b.zonePenalty;
+  if (a.hops !== b.hops) return a.hops < b.hops;
+  if (a.length !== b.length) return a.length < b.length;
+  return a.bends < b.bends;
+}
+
+/**
+ * Builds forward orthogonal detours that stay out of foreign location zones when
+ * the direct S-pattern would slice through a zone between the endpoints.
+ */
+function findZoneAvoidingForwardPath(options: {
+  x1: number;
+  y1: number;
+  x4: number;
+  y4: number;
+  stubLength: number;
+  zones: ZoneObstacleBox[];
+  obstacles: ObstacleBox[];
+  fromDeviceId: string;
+  toDeviceId: string;
+  signalCategory?: SignalCategory;
+  existingSegments: RoutedSegment[];
+  bounds: RoutingBounds;
+  currentPoints: Point[];
+}): Point[] | null {
+  const {
+    x1,
+    y1,
+    x4,
+    y4,
+    stubLength,
+    zones,
+    obstacles,
+    fromDeviceId,
+    toDeviceId,
+    signalCategory,
+    existingSegments,
+    bounds,
+    currentPoints,
+  } = options;
+
+  const minBoundX = snap(bounds.minX + GRID_STEP);
+  const maxBoundX = snap(bounds.maxX - GRID_STEP);
+  const minX = snap(x1 + Math.max(GRID_STEP, stubLength));
+  const maxX = snap(x4 - Math.max(GRID_STEP, stubLength));
+  if (minX > maxX) return null;
+
+  const corridorMinX = Math.min(x1, x4) - GRID_STEP;
+  const corridorMaxX = Math.max(x1, x4) + GRID_STEP;
+  const relevantZones = zones.filter(
+    (z) =>
+      z.memberDeviceIds?.includes(fromDeviceId) ||
+      z.memberDeviceIds?.includes(toDeviceId) ||
+      (z.x + z.width > corridorMinX && z.x < corridorMaxX)
+  );
+  if (relevantZones.length === 0) return null;
+  const relevantObstacles = obstacles.filter(
+    (obs) =>
+      obs.id !== fromDeviceId &&
+      obs.id !== toDeviceId &&
+      obs.x + obs.width > corridorMinX &&
+      obs.x < corridorMaxX
+  );
+
+  const xCandidates = new Set<number>();
+  const priorityX = new Set<number>();
+  const addX = (value: number, priority = false) => {
+    const x = snap(value);
+    if (x >= minX && x <= maxX && x >= minBoundX && x <= maxBoundX) {
+      xCandidates.add(x);
+      if (priority) priorityX.add(x);
+    }
+  };
+
+  for (const z of relevantZones) {
+    addX(z.x - 20, true);
+    addX(z.x - 40);
+    addX(z.x + z.width + 20, true);
+    addX(z.x + z.width + 40);
+  }
+  const zoneXs = [
+    ...new Set(relevantZones.flatMap((z) => [snap(z.x), snap(z.x + z.width)])),
+  ].sort((a, b) => a - b);
+  for (let i = 0; i < zoneXs.length - 1; i++) {
+    const gap = zoneXs[i + 1] - zoneXs[i];
+    if (gap >= 40) {
+      addX((zoneXs[i] + zoneXs[i + 1]) / 2, true);
+      if (gap >= 120) {
+        addX(zoneXs[i] + 40, true);
+        addX(zoneXs[i + 1] - 40, true);
+      }
+    }
+  }
+  for (const obs of relevantObstacles) {
+    addX(obs.x - 20);
+    addX(obs.x + obs.width + 20);
+  }
+  addX(minX);
+  addX(maxX);
+
+  const yCandidates = new Set<number>();
+  const priorityY = new Set<number>();
+  const addY = (value: number, priority = false) => {
+    const y = snap(value);
+    if (y >= bounds.minY + GRID_STEP && y <= bounds.maxY - GRID_STEP) {
+      yCandidates.add(y);
+      if (priority) priorityY.add(y);
+    }
+  };
+  for (const z of relevantZones) {
+    addY(z.y - ZONE_HEADER_CLEARANCE - 20, true);
+    addY(z.y + z.height + 20, true);
+  }
+  for (const obs of relevantObstacles) {
+    addY(obs.y - 20);
+    addY(obs.y + obs.height + 20);
+  }
+  addY(bounds.minY + 40, true);
+  addY(bounds.maxY - 40, true);
+
+  const sampleBounded = (
+    values: number[],
+    maxCount: number,
+    priority: Set<number> = new Set()
+  ): number[] => {
+    const sorted = [...values].sort((a, b) => a - b);
+    if (sorted.length <= maxCount) return sorted;
+    const kept = new Set<number>();
+    for (const value of priority) {
+      if (kept.size >= maxCount) break;
+      if (sorted.includes(value)) kept.add(value);
+    }
+    for (let i = 0; kept.size < maxCount && i < maxCount * 4; i++) {
+      const idx = Math.round((i * (sorted.length - 1)) / Math.max(1, maxCount * 4 - 1));
+      kept.add(sorted[idx]);
+    }
+    for (const value of sorted) {
+      if (kept.size >= maxCount) break;
+      kept.add(value);
+    }
+    return [...kept].sort((a, b) => a - b);
+  };
+  const sortedXs = sampleBounded([...xCandidates], 10, priorityX);
+  const sortedYs = sampleBounded([...yCandidates], 10, priorityY);
+
+  const scorable = { obstacles, zones, fromDeviceId, toDeviceId, signalCategory, existingSegments, bounds };
+  const p1 = { x: x1, y: y1 };
+  const p2 = { x: x4, y: y4 };
+  let bestPoints = currentPoints;
+  let bestScore = scoreForwardPath(currentPoints, scorable);
+  let perfectFound = false;
+
+  const consider = (rawPoints: Point[]) => {
+    const points = simplifyOrthogonalPoints(rawPoints);
+    if (points.length < 2) return;
+    const zonePenalty = computeZoneOverlapPenalty(
+      points,
+      relevantZones,
+      fromDeviceId,
+      toDeviceId
+    );
+    if (bestScore.unlikeOverlap === 0 && zonePenalty > bestScore.zonePenalty) return;
+    const unlikeOverlap = countUnlikeCollinearOverlap(points, existingSegments, signalCategory);
+    if (unlikeOverlap > bestScore.unlikeOverlap) return;
+    if (unlikeOverlap === bestScore.unlikeOverlap && zonePenalty > bestScore.zonePenalty) return;
+    if (pathCollidesWithAnyDevice(points, relevantObstacles, fromDeviceId, toDeviceId)) return;
+    if (!isPathWithinBounds(points, bounds)) return;
+    let length = 0;
+    for (let i = 0; i < points.length - 1; i++) {
+      length += Math.abs(points[i + 1].x - points[i].x) + Math.abs(points[i + 1].y - points[i].y);
+    }
+    const score: ForwardPathScore = {
+      collides: false,
+      outOfBounds: false,
+      zonePenalty,
+      unlikeOverlap,
+      hops: countPathHops(points, existingSegments),
+      length,
+      bends: Math.max(0, points.length - 2),
+    };
+    if (isBetterForwardScore(score, bestScore)) {
+      bestPoints = points;
+      bestScore = score;
+      if (zonePenalty === 0 && unlikeOverlap === 0 && score.hops === 0) {
+        perfectFound = true;
+      }
+    }
+  };
+
+  for (const x of sortedXs) {
+    consider([p1, { x, y: y1 }, { x, y: y4 }, p2]);
+    if (perfectFound) break;
+  }
+  if (bestScore.zonePenalty === 0 && bestScore.unlikeOverlap === 0 && bestScore.hops === 0) {
+    return bestPoints === currentPoints ? null : bestPoints;
+  }
+  for (const exitX of sortedXs) {
+    for (const enterX of sortedXs) {
+      if (enterX < exitX + GRID_STEP) continue;
+      for (const bypassY of sortedYs) {
+        if (bypassY === y1 && bypassY === y4) continue;
+        consider([
+          p1,
+          { x: exitX, y: y1 },
+          { x: exitX, y: bypassY },
+          { x: enterX, y: bypassY },
+          { x: enterX, y: y4 },
+          p2,
+        ]);
+        if (perfectFound) break;
+      }
+      if (perfectFound) break;
+    }
+    if (perfectFound) break;
+  }
+
+  return bestPoints === currentPoints ? null : bestPoints;
+}
+
 /**
  * Returns all existing horizontal raceway bypass Y coordinates for like cables.
  */
@@ -942,11 +1241,23 @@ export function generateSmartOrthogonalPath(
       );
     });
 
-    if (y1 === y4 && fromDirection === 'right' && toDirection === 'left' && x1 < x4 && !directPathBlocked) {
-      points = [
-        { x: x1, y: y1 },
-        { x: x4, y: y4 },
-      ];
+    const directPoints = [
+      { x: x1, y: y1 },
+      { x: x4, y: y4 },
+    ];
+    const directPathZoneBlocked =
+      zones.length > 0 &&
+      computeZoneOverlapPenalty(directPoints, zones, fromDeviceId, toDeviceId) > 0;
+
+    if (
+      y1 === y4 &&
+      fromDirection === 'right' &&
+      toDirection === 'left' &&
+      x1 < x4 &&
+      !directPathBlocked &&
+      !directPathZoneBlocked
+    ) {
+      points = directPoints;
     } else if (fromDirection === 'right' && toDirection === 'left' && x1 < x4) {
       // Case 1: Forward Routing (destination is to the right of source)
       // This MUST ALWAYS do a clean S-pattern (or forward obstacle detour), NEVER looping backwards on itself!
@@ -1070,13 +1381,13 @@ export function generateSmartOrthogonalPath(
             Math.min(y1, y4) < obs.bottom - 2 &&
             Math.max(y1, y4) > obs.top + 2;
           const exitCollides =
-            y1 > obs.top - 5 &&
-            y1 < obs.bottom + 5 &&
+            y1 > obs.top + 2 &&
+            y1 < obs.bottom - 2 &&
             x1 < obs.right + 15 &&
             candidate >= obs.left - 15;
           const enterCollides =
-            y4 > obs.top - 5 &&
-            y4 < obs.bottom + 5 &&
+            y4 > obs.top + 2 &&
+            y4 < obs.bottom - 2 &&
             candidate <= obs.right + 15 &&
             x4 > obs.left - 15;
           return trunkCollides || exitCollides || enterCollides;
@@ -1215,13 +1526,13 @@ export function generateSmartOrthogonalPath(
                     yMin < obs.bottom - 2 &&
                     yMax > obs.top + 2;
                   const exitCollides =
-                    y1 > obs.top - 5 &&
-                    y1 < obs.bottom + 5 &&
+                    y1 > obs.top + 2 &&
+                    y1 < obs.bottom - 2 &&
                     x1 < obs.right + 15 &&
                     c >= obs.left - 15;
                   const enterCollides =
-                    y4 > obs.top - 5 &&
-                    y4 < obs.bottom + 5 &&
+                    y4 > obs.top + 2 &&
+                    y4 < obs.bottom - 2 &&
                     c <= obs.right + 15 &&
                     x4 > obs.left - 15;
                   return trunkCollides || exitCollides || enterCollides;
@@ -1509,6 +1820,35 @@ export function generateSmartOrthogonalPath(
             { x: fallbackTrunk, y: y4 },
             { x: x4, y: y4 },
           ];
+        }
+      }
+
+      // If the direct forward path still slices a foreign location zone, look for a
+      // clean bypass route around the zone while keeping label-stub clearance.
+      if (zones.length > 0) {
+        const currentZonePenalty = computeZoneOverlapPenalty(
+          points,
+          zones,
+          fromDeviceId,
+          toDeviceId
+        );
+        if (currentZonePenalty > 0) {
+          const zoneAvoiding = findZoneAvoidingForwardPath({
+            x1,
+            y1,
+            x4,
+            y4,
+            stubLength,
+            zones,
+            obstacles,
+            fromDeviceId,
+            toDeviceId,
+            signalCategory,
+            existingSegments,
+            bounds,
+            currentPoints: points,
+          });
+          if (zoneAvoiding) points = zoneAvoiding;
         }
       }
     } else {

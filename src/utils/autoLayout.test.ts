@@ -20,6 +20,7 @@ import {
   computeSheetCableRoutes,
   computeZoneOverlapPenalty,
   countUnlikeCollinearOverlap,
+  generateSmartOrthogonalPath,
   isPathWithinBounds,
   ObstacleBox,
   pathCollidesWithAnyDevice,
@@ -849,6 +850,88 @@ test('like-category vertical video cables share the exact same trunk axis instea
     assert.equal(countUnlikeCollinearOverlap(res.points, existing, 'video'), 0);
     assert.equal(computeZoneOverlapPenalty(res.points, zones, 'sw', 'dtprx'), 0);
   });
+});
+
+test('forward cross-zone cable detours around a foreign zone instead of slicing through it', () => {
+  const src = makeDevice({
+    id: 'src',
+    category: 'video-source',
+    x: 400,
+    y: 400,
+    outputs: [makePort('hdmi-out', 'output', 'video', 'HDMI')],
+  });
+  const dst = makeDevice({
+    id: 'dst',
+    category: 'display',
+    x: 1400,
+    y: 400,
+    inputs: [makePort('hdmi-in', 'input', 'video', 'HDMI')],
+  });
+  const cable = makeCable('zone1', src, 'hdmi-out', dst, 'hdmi-in', 'video');
+  const zones: ZoneObstacleBox[] = [
+    {
+      id: 'foreign-zone',
+      x: 900,
+      y: 380,
+      width: 400,
+      height: 260,
+      memberDeviceIds: [],
+    },
+  ];
+  const routed = computeSheetCableRoutes(
+    [cable],
+    [],
+    (deviceId, portId) => {
+      if (deviceId === 'src' && portId === 'hdmi-out') return { x: 700, y: 440 };
+      if (deviceId === 'dst' && portId === 'hdmi-in') return { x: 1460, y: 500 };
+      return null;
+    },
+    undefined,
+    zones
+  );
+  const entry = routed.cableRouteMap.get('zone1')!;
+  assert.ok(entry, 'Expected a route for the cross-zone cable');
+  assert.equal(computeZoneOverlapPenalty(entry.points, zones, 'src', 'dst'), 0);
+  assert.equal(isPathWithinBounds(entry.points, WORKSPACE_SAFE_BOUNDS), true);
+  assert.ok(
+    entry.points.some((p) => p.y < 360),
+    `Expected route to bypass above the foreign zone, got ${JSON.stringify(entry.points)}`
+  );
+});
+
+test('zone-avoiding detour never trades a foreign zone crossing for unlike-cable overlap', () => {
+  const bounds = { minX: 0, minY: 340, maxX: 2000, maxY: 920 };
+  const zones: ZoneObstacleBox[] = [
+    { id: 'block', x: 900, y: 380, width: 400, height: 260, memberDeviceIds: [] },
+  ];
+  const existing = [660, 680, 860, 880].map((y, i) => ({
+    cableId: `audio-${i}`,
+    signalCategory: 'audio-line' as const,
+    fromDeviceId: 'other-a',
+    toDeviceId: 'other-b',
+    type: 'horizontal' as const,
+    coord: y,
+    spanMin: 760,
+    spanMax: 1460,
+  }));
+  const res = generateSmartOrthogonalPath(
+    { x: 700, y: 440 },
+    { x: 1460, y: 500 },
+    {
+      zones,
+      existingSegments: existing,
+      signalCategory: 'video',
+      fromDirection: 'right',
+      toDirection: 'left',
+      stubLength: 100,
+      bounds,
+    }
+  );
+  assert.equal(
+    countUnlikeCollinearOverlap(res.points, existing, 'video'),
+    0,
+    `Zone detour overlapped an unlike cable: ${JSON.stringify(res.points)}`
+  );
 });
 
 test('connected-port vertical ordering places upper-port destinations above lower-port destinations in autoSpaceSheetDevices', () => {

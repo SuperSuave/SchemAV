@@ -202,11 +202,32 @@ test('autoCleanSheetLayout on Extron IN1608 template achieves clean zones, margi
   assert.equal(res.afterReport.overlappingZones.length, 0);
   assert.equal(res.afterReport.deviceCollisionCables.length, 0);
   assert.equal(res.afterReport.unlikeOverlapCables.length, 0);
+  assert.equal(res.afterReport.zoneOverlapCables.length, 0);
   assert.ok(
     res.afterReport.crossingCount <= 7,
     `Expected <= 7 crossings, got ${res.afterReport.crossingCount}`
   );
+  assert.ok(
+    res.afterReport.crossingCount <= res.beforeReport.crossingCount,
+    `Expected crossings not to increase, got ${res.beforeReport.crossingCount} -> ${res.afterReport.crossingCount}`
+  );
   assert.ok(res.afterReport.issueCount <= res.beforeReport.issueCount);
+});
+
+test('autoCleanSheetLayout removes all layout issues on every built-in template sheet', () => {
+  for (const template of PROJECT_TEMPLATES) {
+    for (const sheet of template.sheets) {
+      if (!sheet.devices.length) continue;
+      const res = autoCleanSheetLayout(sheet, 'wired');
+      assert.equal(
+        res.afterReport.issueCount,
+        0,
+        `${template.name} / ${sheet.sheetNumber}: ${res.afterReport.issues.map((i) => i.title).join('; ')}`
+      );
+      assert.equal(res.afterReport.zoneOverlapCables.length, 0);
+      assert.equal(res.afterReport.outOfBoundsDevices.length, 0);
+    }
+  }
 });
 
 test('autoCleanSheetLayout keeps V2001 and all cross-zone cables off location zone borders', () => {
