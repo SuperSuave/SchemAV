@@ -6,14 +6,17 @@
  * Returns:
  *   { ok: true, aiUsed: boolean, draft: object | null, sourceText: string, warning?: string }
  *
- * Local parsing is the default: page/text requests return extracted sourceText
- * and the browser builds a deterministic draft. Gemini via @google/genai runs
- * only when the request sets useAi: true and GEMINI_API_KEY is configured.
- * Without a key (or on AI failure), AI requests fall back to sourceText.
+ * Local parsing is the default: page/text requests and PDFs/images return
+ * extracted sourceText and the browser builds a deterministic draft. PDFs use
+ * embedded text when available and fall back to local OCR for the first pages
+ * of scanned PDFs; images use offline English OCR. Gemini via
+ * @google/genai runs only when the request sets useAi: true and
+ * GEMINI_API_KEY is configured. Without a key (or on AI failure), AI requests
+ * fall back to sourceText.
  */
 import { lookup as dnsLookup } from 'node:dns/promises';
 import net from 'node:net';
-import { GoogleGenAI } from '@google/genai';
+import { extractTextFromImageBuffer, extractTextFromPdfBuffer } from './spec-media-extract.mjs';
 
 const MAX_TEXT_CHARS = 30000;
 const BLOCKED_URL_MESSAGE =
@@ -696,6 +699,39 @@ export async function draftDeviceFromSpec(body, options = {}) {
   let sourceText = pastedText.slice(0, MAX_SOURCE_TEXT_CHARS);
   let media = null;
   let sourceLabel = fileName || 'pasted specification text';
+  let mediaExtractionError = '';
+  let imageOcrAttempted = false;
+
+  const ensureLocalMediaText = async (allowOcr) => {
+    if (sourceText || !media) return sourceText;
+    if (media.mimeType === 'application/pdf') {
+      try {
+        const extracted = await extractTextFromPdfBuffer(Buffer.from(media.dataBase64, 'base64'), {
+          maxChars: MAX_SOURCE_TEXT_CHARS,
+          allowOcr,
+        });
+        sourceText = extracted.slice(0, MAX_SOURCE_TEXT_CHARS);
+        return sourceText;
+      } catch (error) {
+        mediaExtractionError = error instanceof Error ? error.message : 'Could not read this PDF.';
+        return '';
+      }
+    }
+    if (allowOcr && media.mimeType.startsWith('image/') && !imageOcrAttempted) {
+      imageOcrAttempted = true;
+      try {
+        const extracted = await extractTextFromImageBuffer(Buffer.from(media.dataBase64, 'base64'), {
+          maxChars: MAX_SOURCE_TEXT_CHARS,
+        });
+        sourceText = extracted.slice(0, MAX_SOURCE_TEXT_CHARS);
+        return sourceText;
+      } catch (error) {
+        mediaExtractionError = error instanceof Error ? error.message : 'Could not read this image.';
+        return '';
+      }
+    }
+    return sourceText;
+  };
 
   if (url) {
     try {
@@ -736,32 +772,48 @@ export async function draftDeviceFromSpec(body, options = {}) {
     return { ok: false, status: 400, error: 'No readable specification content was found.' };
   }
 
+  // PDFs usually have selectable text. Read it up front so both local drafting
+  // and Gemini fallback can use it without another network call.
+  if (media && media.mimeType === 'application/pdf' && !sourceText) {
+    await ensureLocalMediaText(false);
+  }
+
   // Local parsing is the default. Gemini runs only when the caller asks for it.
   if (!wantsAi) {
     if (media && !sourceText) {
+      await ensureLocalMediaText(true);
+    }
+    if (!sourceText) {
       return {
         ok: false,
         status: 422,
         error:
-          'Local parsing cannot read PDF or image files. Paste the spec text, use the product page URL, or choose Gemini AI.',
+          mediaExtractionError ||
+          'Local parsing could not read this file. Paste the spec text or choose Gemini AI.',
       };
     }
     return { ok: true, aiUsed: false, draft: null, sourceText };
   }
 
   if (!apiKey) {
+    if (media && !sourceText) {
+      await ensureLocalMediaText(true);
+    }
     return {
       ok: true,
       aiUsed: false,
       draft: null,
       sourceText,
       warning:
-        'GEMINI_API_KEY is not configured on the server. A local rule-based draft will be used instead.',
+        `GEMINI_API_KEY is not configured on the server. A local rule-based draft will be used instead.${
+          sourceText ? ' Local text extraction was used.' : ''
+        }`,
     };
   }
 
   try {
     const model = options.model || process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+    const { GoogleGenAI } = await import('@google/genai');
     const ai = new GoogleGenAI({ apiKey });
     const parts = [{ text: AI_SCHEMA_PROMPT }];
     if (sourceText) {
@@ -793,12 +845,20 @@ export async function draftDeviceFromSpec(body, options = {}) {
     const draft = parseAiJson(rawText);
     return { ok: true, aiUsed: true, draft, sourceText };
   } catch (error) {
+    if (media && !sourceText) {
+      await ensureLocalMediaText(true);
+    }
+    const fallbackNote = sourceText
+      ? ' A local rule-based draft will be used instead.'
+      : mediaExtractionError
+      ? ` ${mediaExtractionError}`
+      : '';
     return {
       ok: true,
       aiUsed: false,
       draft: null,
       sourceText,
-      warning: `AI drafting failed (${error instanceof Error ? error.message : 'unknown error'}). A local rule-based draft will be used instead.`,
+      warning: `AI drafting failed (${error instanceof Error ? error.message : 'unknown error'}).${fallbackNote}`,
     };
   }
 }

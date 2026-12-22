@@ -5,6 +5,7 @@ export interface DesktopWindowBridge {
   toggleMaximizeWindow?: () => void;
   closeWindow?: () => void;
   isWindowMaximized?: () => Promise<boolean>;
+  draftFromSpec?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
   onMaximizedChange?: (callback: (isMaximized: boolean) => void) => () => void;
 }
 

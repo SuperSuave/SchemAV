@@ -16,6 +16,37 @@ files:
 
 asar: true
 
+extraResources:
+  - from: scripts
+    to: spec-runtime/scripts
+    filter:
+      - device-draft-service.mjs
+      - spec-media-extract.mjs
+  - from: node_modules
+    to: spec-runtime/node_modules
+    filter:
+      - pdfjs-dist/**/*
+      - tesseract.js/**/*
+      - tesseract.js-core/index.js
+      - tesseract.js-core/package.json
+      - tesseract.js-core/tesseract-core-simd-lstm.js
+      - tesseract.js-core/tesseract-core-simd-lstm.wasm
+      - tesseract.js-core/tesseract-core-relaxedsimd-lstm.js
+      - tesseract.js-core/tesseract-core-relaxedsimd-lstm.wasm
+      - tesseract.js-core/tesseract-core-lstm.js
+      - tesseract.js-core/tesseract-core-lstm.wasm
+      - bmp-js/**/*
+      - idb-keyval/**/*
+      - is-url/**/*
+      - regenerator-runtime/**/*
+      - wasm-feature-detect/**/*
+      - zlibjs/**/*
+      - '@tesseract.js-data/eng/package.json'
+      - '@tesseract.js-data/eng/index.js'
+      - '@tesseract.js-data/eng/4.0.0_best_int/**/*'
+      - '@napi-rs/canvas/**/*'
+      - '@napi-rs/canvas-win32-x64-msvc/**/*'
+
 win:
   icon: electron/assets/icon.ico
   target:

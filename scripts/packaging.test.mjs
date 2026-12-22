@@ -47,6 +47,11 @@ test('Electron main and preload scripts pass syntax check and enforce security d
   assert.match(mainSrc, /nodeIntegration:\s*false/);
   assert.match(mainSrc, /sandbox:\s*true/);
   assert.match(mainSrc, /loadFile\(path\.join\(__dirname,\s*'\.\.',\s*'dist',\s*'index\.html'\)\)/);
+  assert.match(mainSrc, /ipcMain\.handle\('spec:draft-from-source'/);
+  assert.match(mainSrc, /spec-runtime.*device-draft-service\.mjs/);
+  const preloadSrc = readText('electron/preload.cjs');
+  assert.match(preloadSrc, /draftFromSpec:\s*\(payload\)\s*=>\s*ipcRenderer\.invoke\('spec:draft-from-source'/);
+  assert.ok(fs.existsSync(path.join(ROOT, 'public', 'tessdata', 'eng.traineddata.gz')));
 });
 
 test('electron-builder.yml configures Windows NSIS installer and portable build with tracked icon path', () => {
@@ -58,6 +63,12 @@ test('electron-builder.yml configures Windows NSIS installer and portable build 
   assert.match(cfg, /icon:\s*electron\/assets\/icon\.ico/);
   assert.match(cfg, /target:\s*nsis/);
   assert.match(cfg, /target:\s*portable/);
+  assert.match(cfg, /extraResources:/);
+  assert.match(cfg, /spec-runtime\/scripts/);
+  assert.match(cfg, /pdfjs-dist\/\*\*/);
+  assert.match(cfg, /tesseract\.js\/\*\*/);
+  assert.match(cfg, /@tesseract\.js-data\/eng\/4\.0\.0_best_int/);
+  assert.match(cfg, /@napi-rs\/canvas-win32-x64-msvc/);
 });
 
 test('generated Electron PNG and ICO icons have valid binary headers and dimensions', () => {

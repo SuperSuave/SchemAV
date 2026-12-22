@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { GlobalFonts, createCanvas } from '@napi-rs/canvas';
+import { jsPDF } from 'jspdf';
 import {
   draftDeviceFromSpec,
   extractProductDataFromHtml,
@@ -11,6 +15,20 @@ import {
 } from './device-draft-service.mjs';
 
 const PUBLIC_RESOLVER = async () => ['93.184.216.34'];
+const require = createRequire(import.meta.url);
+const FONT_DIR = path.join(path.dirname(require.resolve('pdfjs-dist/package.json')), 'standard_fonts');
+GlobalFonts.registerFromPath(path.join(FONT_DIR, 'LiberationSans-Regular.ttf'), 'SpecTestSans');
+
+function makeSpecPng(lines, { width = 950, height = 300 } = {}) {
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = '#000000';
+  ctx.font = '28px SpecTestSans';
+  lines.forEach((line, index) => ctx.fillText(line, 28, 50 + index * 48));
+  return { png: canvas.toBuffer('image/png'), width, height };
+}
 
 test('extractReadableTextFromHtml strips scripts/styles and keeps title + spec text', () => {
   const html = `<!doctype html><html><head><title>AVCorp DSP-X Processor</title>
@@ -340,7 +358,148 @@ test('draftDeviceFromSpec keeps local mode by default and never calls Gemini wit
   );
   assert.equal(localMedia.ok, false);
   assert.equal(localMedia.status, 422);
-  assert.match(localMedia.error, /Local parsing cannot read PDF or image files/);
+  assert.match(localMedia.error, /not a valid PDF/i);
+});
+
+function makeSpecPdf(lines, options = {}) {
+  const doc = new jsPDF();
+  for (const line of lines) {
+    doc.setFontSize(line.size || 11);
+    if (Array.isArray(line.text)) {
+      doc.text(line.text[0], line.x ?? 20, line.y);
+      doc.text(line.text[1], 105, line.y);
+    } else {
+      doc.text(line.text, line.x ?? 20, line.y);
+    }
+  }
+  if (options.blank) doc.addPage();
+  return Buffer.from(doc.output('arraybuffer'));
+}
+
+test('draftDeviceFromSpec extracts PDF text locally, including table columns, without an API key', async () => {
+  const pdf = makeSpecPdf([
+    { text: 'AVCorp DSP-X Audio Processor', y: 20, size: 16 },
+    { text: 'Model: DSP-X', y: 30 },
+    { text: '1U rack processor with 8 mic/line inputs and 8 outputs.', y: 40 },
+    { text: ['Inputs:', '4 HDMI'], y: 52 },
+    { text: ['Outputs:', '2 HDMI'], y: 62 },
+    { text: 'Power consumption: 45 W', y: 72 },
+  ]);
+  const result = await draftDeviceFromSpec(
+    { fileName: 'dsp-x.pdf', mimeType: 'application/pdf', dataBase64: pdf.toString('base64'), useAi: false },
+    { apiKey: '' }
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.aiUsed, false);
+  assert.equal(result.draft, null);
+  assert.match(result.sourceText, /AVCorp DSP-X Audio Processor/);
+  assert.match(result.sourceText, /Inputs: \| 4 HDMI/);
+  assert.match(result.sourceText, /Outputs: \| 2 HDMI/);
+  assert.match(result.sourceText, /Power consumption: 45 W/);
+
+  const noKeyAi = await draftDeviceFromSpec(
+    { dataBase64: pdf.toString('base64'), fileName: 'dsp-x.pdf', mimeType: 'application/pdf', useAi: true },
+    { apiKey: '' }
+  );
+  assert.equal(noKeyAi.ok, true);
+  assert.equal(noKeyAi.aiUsed, false);
+  assert.match(noKeyAi.sourceText, /Model: DSP-X/);
+  assert.match(noKeyAi.warning || '', /GEMINI_API_KEY/i);
+});
+
+test('draftDeviceFromSpec extracts linked PDF text locally from a URL', async () => {
+  const pdf = makeSpecPdf([
+    { text: 'AVCorp Video Switcher VS-4', y: 20, size: 16 },
+    { text: 'Model: VS-4', y: 30 },
+    { text: '4 HDMI inputs and 2 HDMI outputs.', y: 40 },
+  ]);
+  const fetchImpl = async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'content-type': 'application/pdf' }),
+    arrayBuffer: async () => pdf.buffer.slice(pdf.byteOffset, pdf.byteOffset + pdf.byteLength),
+  });
+  const result = await draftDeviceFromSpec(
+    { url: 'https://example.com/spec.pdf', useAi: false },
+    { apiKey: '', resolveHost: PUBLIC_RESOLVER, fetchImpl }
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.aiUsed, false);
+  assert.match(result.sourceText, /AVCorp Video Switcher VS-4/);
+  assert.match(result.sourceText, /4 HDMI inputs and 2 HDMI outputs/);
+});
+
+test('draftDeviceFromSpec reports blank PDFs and bad images clearly in local mode', async () => {
+  const scannedPdf = makeSpecPdf([], { blank: true });
+  const pdfResult = await draftDeviceFromSpec(
+    { fileName: 'scan.pdf', mimeType: 'application/pdf', dataBase64: scannedPdf.toString('base64'), useAi: false },
+    { apiKey: '' }
+  );
+  assert.equal(pdfResult.ok, false);
+  assert.equal(pdfResult.status, 422);
+  assert.match(pdfResult.error, /no selectable text.*OCR/i);
+
+  const blankImage = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const imageResult = await draftDeviceFromSpec(
+    { fileName: 'bad.png', mimeType: 'image/png', dataBase64: blankImage.toString('base64'), useAi: false },
+    { apiKey: '' }
+  );
+  assert.equal(imageResult.ok, false);
+  assert.equal(imageResult.status, 422);
+  assert.match(imageResult.error, /image|OCR|readable/i);
+});
+
+test('draftDeviceFromSpec reads text from an uploaded image with local OCR', async () => {
+  const { png } = makeSpecPng([
+    'AVCorp DSP-X Audio Processor',
+    'Model: DSP-X',
+    '12 mic line inputs and 8 line outputs',
+    'Power consumption: 45 W',
+  ]);
+  const result = await draftDeviceFromSpec(
+    {
+      fileName: 'dsp-x.png',
+      mimeType: 'image/png',
+      dataBase64: png.toString('base64'),
+      useAi: false,
+    },
+    { apiKey: '' }
+  );
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.aiUsed, false);
+  assert.equal(result.draft, null);
+  assert.match(result.sourceText, /AVCorp DSP-X Audio Processor/);
+  assert.match(result.sourceText, /12 mic line inputs and 8 line outputs/);
+  assert.match(result.sourceText, /Power consumption: 45 W/);
+
+  const tooLarge = createCanvas(6000, 5000).toBuffer('image/png');
+  const largeResult = await draftDeviceFromSpec(
+    { fileName: 'huge.png', mimeType: 'image/png', dataBase64: tooLarge.toString('base64'), useAi: false },
+    { apiKey: '' }
+  );
+  assert.equal(largeResult.ok, false);
+  assert.equal(largeResult.status, 422);
+  assert.match(largeResult.error, /too large for local OCR/i);
+});
+
+test('draftDeviceFromSpec renders and OCRs image-only scanned PDFs locally', async () => {
+  const { png, width, height } = makeSpecPng([
+    'AVCorp DSP-X Audio Processor',
+    'Model: DSP-X',
+    '12 mic line inputs and 8 line outputs',
+    'Power consumption: 45 W',
+  ]);
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: [width, height] });
+  doc.addImage(png, 'PNG', 0, 0, width, height);
+  const scannedPdf = Buffer.from(doc.output('arraybuffer'));
+  const result = await draftDeviceFromSpec(
+    { fileName: 'scan.pdf', mimeType: 'application/pdf', dataBase64: scannedPdf.toString('base64'), useAi: false },
+    { apiKey: '' }
+  );
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.aiUsed, false);
+  assert.match(result.sourceText, /AVCorp DSP-X Audio Processor/);
+  assert.match(result.sourceText, /12 mic line inputs and 8 line outputs/);
 });
 
 test('draftDeviceFromSpec uses injected AI client failure as warning fallback', async () => {

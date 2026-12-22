@@ -1,5 +1,7 @@
 const { app, BrowserWindow, Menu, ipcMain, shell } = require('electron');
+const fs = require('node:fs');
 const path = require('path');
+const { pathToFileURL } = require('node:url');
 
 const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
 
@@ -84,6 +86,35 @@ function registerWindowControlIpc() {
   ipcMain.handle('window:is-maximized', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     return Boolean(win && !win.isDestroyed() && win.isMaximized());
+  });
+}
+
+async function loadSpecDraftService() {
+  const devService = path.join(__dirname, '..', 'scripts', 'device-draft-service.mjs');
+  const packagedService = path.join(process.resourcesPath, 'spec-runtime', 'scripts', 'device-draft-service.mjs');
+  const servicePath = app.isPackaged && fs.existsSync(packagedService) ? packagedService : devService;
+  return import(pathToFileURL(servicePath).href);
+}
+
+function registerSpecDraftIpc() {
+  ipcMain.handle('spec:draft-from-source', async (_event, payload) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, error: 'Invalid spec sheet request.' };
+    }
+    try {
+      const { draftDeviceFromSpec } = await loadSpecDraftService();
+      const result = await draftDeviceFromSpec(payload);
+      if (!result || typeof result !== 'object') {
+        return { ok: false, error: 'Spec sheet parsing failed.' };
+      }
+      return result;
+    } catch (error) {
+      return {
+        ok: false,
+        unavailable: true,
+        error: error instanceof Error ? error.message : 'Spec sheet parsing failed.',
+      };
+    }
   });
 }
 
@@ -189,6 +220,7 @@ if (!gotSingleInstanceLock) {
   app.whenReady().then(() => {
     configureApplicationMenu();
     registerWindowControlIpc();
+    registerSpecDraftIpc();
     createMainWindow();
 
     app.on('activate', () => {

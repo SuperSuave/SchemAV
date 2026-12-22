@@ -20,6 +20,7 @@ import {
   RawDraftTemplate,
   summarizePortDraft,
 } from '../utils/deviceTemplateDraft';
+import { extractLocalSpecMedia } from '../utils/localSpecMediaExtract';
 
 interface SpecSheetDraftModalProps {
   isOpen: boolean;
@@ -66,6 +67,36 @@ async function parseJsonSafe(response: Response): Promise<Record<string, unknown
   } catch {
     return null;
   }
+}
+
+interface DraftServiceResult {
+  status: number;
+  ok: boolean;
+  unavailable?: boolean;
+  json: Record<string, unknown> | null;
+}
+
+async function requestDraftService(payload: Record<string, unknown>): Promise<DraftServiceResult> {
+  const bridge = typeof window !== 'undefined' ? window.desktopEnv : undefined;
+  if (bridge?.isElectron && typeof bridge.draftFromSpec === 'function') {
+    const json = await bridge.draftFromSpec(payload);
+    return {
+      status: json?.ok === false ? 422 : 200,
+      ok: json?.ok !== false,
+      unavailable: json?.unavailable === true,
+      json: json || null,
+    };
+  }
+  const response = await fetch('/api/draft-device-template', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return { status: response.status, ok: response.ok, json: await parseJsonSafe(response) };
+}
+
+function isNetworkErrorMessage(message: string): boolean {
+  return /Failed to fetch|NetworkError|Load failed|fetch failed/i.test(message);
 }
 
 export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
@@ -182,50 +213,76 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
       applyLocalDraft(specText.trim());
       return;
     }
-    if (sourceMode === 'file') {
-      setError(
-        'Local parsing cannot read PDF or image files. Paste the spec text, use the product page URL, or choose Gemini AI.'
-      );
-      return;
-    }
     setLoadingMode('local');
     try {
-      const response = await fetch('/api/draft-device-template', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: pageUrl.trim(), useAi: false }),
-      });
+      const payload =
+        sourceMode === 'file'
+          ? { fileName, mimeType: fileMimeType, dataBase64: fileBase64, useAi: false }
+          : { url: pageUrl.trim(), useAi: false };
+
+      const runFileFallback = async () => {
+        const localText = await extractLocalSpecMedia({
+          fileName,
+          mimeType: fileMimeType,
+          dataBase64: fileBase64,
+        });
+        if (requestId !== requestSeqRef.current) return;
+        applyLocalDraft(localText);
+      };
+
+      let serviceResult: DraftServiceResult;
+      try {
+        serviceResult = await requestDraftService(payload);
+      } catch (requestError) {
+        if (sourceMode === 'file') {
+          await runFileFallback();
+          return;
+        }
+        throw requestError;
+      }
       if (requestId !== requestSeqRef.current) return;
-      const json = await parseJsonSafe(response);
-      if (requestId !== requestSeqRef.current) return;
-      if (!response.ok) {
-        if (response.status === 404 || response.status === 405) {
-          throw new Error(
-            'Page fetching is not available in this build. Paste the spec text to parse it locally.'
-          );
+
+      const missingApiRoute =
+        serviceResult.status === 404 || serviceResult.status === 405 || serviceResult.status === 501;
+      if (
+        sourceMode === 'file' &&
+        (serviceResult.unavailable || (serviceResult.ok && !serviceResult.json) || (!serviceResult.ok && missingApiRoute))
+      ) {
+        await runFileFallback();
+        return;
+      }
+      if (!serviceResult.ok) {
+        if (missingApiRoute) {
+          throw new Error('Page fetching is not available in this build. Paste the spec text to parse it locally.');
         }
         throw new Error(
-          json && typeof json.error === 'string' && json.error
-            ? json.error
-            : `Page fetch failed (HTTP ${response.status}).`
+          serviceResult.json && typeof serviceResult.json.error === 'string' && serviceResult.json.error
+            ? serviceResult.json.error
+            : `Local parsing failed (HTTP ${serviceResult.status}).`
         );
       }
-      if (!json || json.ok === false) {
-        throw new Error(String(json?.error || 'Page fetch failed.'));
+      if (!serviceResult.json || serviceResult.json.ok === false) {
+        throw new Error(String(serviceResult.json?.error || 'Local parsing failed.'));
       }
-      const returnedSourceText = typeof json.sourceText === 'string' ? json.sourceText : '';
+      const returnedSourceText =
+        typeof serviceResult.json.sourceText === 'string' ? serviceResult.json.sourceText : '';
       if (returnedSourceText.trim().length < 12) {
         throw new Error(
-          'The page did not contain enough readable product text. Try pasting the spec text instead.'
+          sourceMode === 'file'
+            ? 'The file did not contain enough readable product text. Try a clearer image, another PDF, or paste the spec text.'
+            : 'The page did not contain enough readable product text. Try pasting the spec text instead.'
         );
       }
       applyLocalDraft(returnedSourceText);
     } catch (requestError) {
       if (requestId !== requestSeqRef.current) return;
+      const rawMessage = requestError instanceof Error ? requestError.message : '';
       setError(
-        requestError instanceof Error
-          ? requestError.message
-          : 'Could not read the product page.'
+        rawMessage && !isNetworkErrorMessage(rawMessage)
+          ? rawMessage
+          : sourceMode === 'file'
+          ? 'Could not read the file. Check your connection, paste the spec text instead, or use Gemini AI.'
+          : 'Could not read the product page. Check your connection, or paste the spec text instead.'
       );
     } finally {
       if (requestId === requestSeqRef.current) setLoadingMode(null);
@@ -252,26 +309,21 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
     };
 
     try {
-      const response = await fetch('/api/draft-device-template', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      const serviceResult = await requestDraftService(payload);
       if (requestId !== requestSeqRef.current) return;
-      const json = await parseJsonSafe(response);
-      if (requestId !== requestSeqRef.current) return;
-      if (!response.ok) {
-        if (response.status === 404 || response.status === 405) {
+      if (!serviceResult.ok) {
+        if (serviceResult.status === 404 || serviceResult.status === 405) {
           throw new Error(
             'The Gemini drafting service is not available in this build. Use Parse Locally instead.'
           );
         }
         throw new Error(
-          json && typeof json.error === 'string' && json.error
-            ? json.error
-            : `Spec drafting failed (HTTP ${response.status}).`
+          serviceResult.json && typeof serviceResult.json.error === 'string' && serviceResult.json.error
+            ? serviceResult.json.error
+            : `Spec drafting failed (HTTP ${serviceResult.status}).`
         );
       }
+      const json = serviceResult.json;
       if (!json || json.ok === false) {
         throw new Error(String(json?.error || 'Spec drafting failed.'));
       }
@@ -301,7 +353,7 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
       }
       throw new Error(
         typeof json.warning === 'string' && json.warning
-          ? `${json.warning} PDF and image files need Gemini; paste the spec text or use the product page URL for local parsing.`
+          ? `${json.warning} Paste the spec text, upload a clearer file for local OCR, or use Gemini AI.`
           : 'No device draft could be produced from this source.'
       );
     } catch (requestError) {
@@ -336,7 +388,7 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title="Draft Device from Spec Sheet"
-      subtitle="Parse a product page or spec sheet locally; Gemini AI is optional"
+      subtitle="Parse product pages, PDFs, and images locally; Gemini AI is optional"
       icon={<Sparkles className="w-4 h-4" />}
       maxWidthClass="max-w-3xl"
       footer={
@@ -451,8 +503,8 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
               />
               <p className="text-[10px] text-muted leading-relaxed">
                 The server fetches the public page, removes site menus, and reads product data blocks, tables, and
-                description text locally. Gemini AI is optional. Private network addresses are blocked. If the link is a
-                PDF, use Gemini AI.
+                embedded PDF text locally. Gemini AI is optional. Private network addresses are blocked. Scanned PDFs
+                use local OCR for their first pages; Gemini AI is optional for hard scans.
               </p>
             </div>
           )}
@@ -490,33 +542,32 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
                 )}
               </div>
               <p className="text-[10px] text-muted leading-relaxed">
-                PDF and image files need Gemini AI and GEMINI_API_KEY on the server. For local parsing without AI, paste
-                the spec text or use a product page URL.
+                Parse Locally reads embedded text from PDFs, runs offline English OCR on scanned PDF pages and PNG, JPG,
+                and WebP images, and needs no API key. It works in the desktop app and static builds too. Gemini AI is
+                optional for complex layouts or tough scans.
               </p>
             </div>
           )}
 
           <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            {sourceMode !== 'file' && (
-              <Button
-                size="sm"
-                variant="primary"
-                isDisabled={!canRun}
-                onPress={() => void runLocalDraft()}
-                className="gap-1.5"
-                aria-label="Parse specification locally"
-              >
-                {loadingMode === 'local' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <ClipboardPaste className="w-3.5 h-3.5" />
-                )}
-                <span>{loadingMode === 'local' ? 'Parsing Locally...' : 'Parse Locally'}</span>
-              </Button>
-            )}
             <Button
               size="sm"
-              variant={sourceMode === 'file' ? 'primary' : 'secondary'}
+              variant="primary"
+              isDisabled={!canRun}
+              onPress={() => void runLocalDraft()}
+              className="gap-1.5"
+              aria-label="Parse specification locally"
+            >
+              {loadingMode === 'local' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ClipboardPaste className="w-3.5 h-3.5" />
+              )}
+              <span>{loadingMode === 'local' ? 'Parsing Locally...' : 'Parse Locally'}</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
               isDisabled={!canRun}
               onPress={() => void runAiDraft()}
               className="gap-1.5"
@@ -535,7 +586,7 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
                   : 'Use Gemini AI (Optional)'}
               </span>
             </Button>
-            {sourceMode === 'url' && (
+            {sourceMode !== 'text' && (
               <span className="text-[10px] text-muted">No API key is needed for Parse Locally.</span>
             )}
           </div>
@@ -733,8 +784,9 @@ export const SpecSheetDraftModal: React.FC<SpecSheetDraftModalProps> = ({
           <div className="text-[11px] text-muted leading-relaxed px-1">
             <strong className="text-foreground/90">How it works:</strong> local parsing needs no AI and no external
             account. Product pages are cleaned to remove menus, then product data blocks, tables, and description text
-            fill the manufacturer, model, category, power data, and ports. Gemini AI is optional for PDF/image files or
-            extra extraction. Nothing is added to your schematic until you save it to the Custom Library.
+            fill the manufacturer, model, category, power data, and ports. PDF text, scanned PDF pages, and image OCR
+            also run locally. Gemini AI is optional for complex layouts or hard-to-read scans. Nothing is added to your
+            schematic until you save it to the Custom Library.
           </div>
         )}
       </div>
