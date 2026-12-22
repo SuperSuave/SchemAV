@@ -54,6 +54,12 @@ import {
   traceSignalPath,
 } from './utils/validation';
 import {
+  buildLayoutFixPlan,
+  buildValidationFixPlan,
+  planAutoWireChain,
+} from './utils/validationFixes';
+import type { IssueFixPlan, ValidationFixAction } from './utils/validationFixes';
+import {
   PREFLIGHT_RULES,
   clearPreflightRuleDisabled,
   getDisabledPreflightRuleIds,
@@ -1368,6 +1374,64 @@ export default function App() {
     return computeSheetLayoutReport(currentSheet, euroblockMode, sheetGeometry.safeBounds);
   }, [currentSheet, euroblockMode, sheetGeometry.safeBounds]);
 
+  // One-click fix plans for validation warnings and simple layout margin fixes
+  const validationFixPlans = useMemo(() => {
+    const plans = new Map<string, IssueFixPlan>();
+    if (!isValidationDrawerOpen) return plans;
+    const allDevices = sheets.flatMap((s) => s.devices);
+    const allCables = getUniqueProjectCables(sheets).map((entry) => entry.cable);
+    const context = {
+      devices: allDevices,
+      cables: allCables,
+      sheetDevices: currentSheet?.devices,
+      sheetCables: currentSheet?.cables,
+      euroblockMode,
+      bounds: sheetGeometry.safeBounds,
+    };
+    for (const issue of validationIssues) {
+      const plan = buildValidationFixPlan(issue, context);
+      if (plan) plans.set(issue.id, plan);
+    }
+    return plans;
+  }, [validationIssues, sheets, currentSheet, isValidationDrawerOpen, euroblockMode, sheetGeometry.safeBounds]);
+
+  const layoutFixPlans = useMemo(() => {
+    const plans = new Map<string, ValidationFixAction>();
+    if (!currentSheet || !isValidationDrawerOpen) return plans;
+    const context = {
+      devices: currentSheet.devices,
+      cables: currentSheet.cables,
+      sheetDevices: currentSheet.devices,
+      sheetCables: currentSheet.cables,
+      euroblockMode,
+      bounds: sheetGeometry.safeBounds,
+    };
+    for (const item of layoutReport.issues) {
+      const plan = buildLayoutFixPlan(item, context);
+      if (plan) plans.set(item.id, plan);
+    }
+    return plans;
+  }, [layoutReport.issues, currentSheet, isValidationDrawerOpen, euroblockMode, sheetGeometry.safeBounds]);
+
+  const autoWireScopeDeviceIds = useMemo(() => {
+    if (!currentSheet || selectedDeviceIds.size < 2) return undefined;
+    const sheetIds = new Set(currentSheet.devices.map((device) => device.id));
+    const scoped = Array.from(selectedDeviceIds).filter((id) => sheetIds.has(id));
+    return scoped.length >= 2 ? scoped : undefined;
+  }, [selectedDeviceIds, currentSheet]);
+
+  const autoWirePlan = useMemo(() => {
+    if (!currentSheet || !isValidationDrawerOpen || !autoWireScopeDeviceIds) return null;
+    return planAutoWireChain({
+      devices: currentSheet.devices,
+      cables: currentSheet.cables,
+      colorForCategory: (category) => activeColorStandard[category] || '#38bdf8',
+      lengthUnit: getCableLengthUnit(getMeasurementSystem()),
+      lineStyle: routingStyle === 'wireless' ? 'orthogonal' : routingStyle,
+      scopeDeviceIds: autoWireScopeDeviceIds,
+    });
+  }, [currentSheet, isValidationDrawerOpen, activeColorStandard, routingStyle, autoWireScopeDeviceIds]);
+
   // Switch global CS-X Euroblock display mode and reset manual per-port overrides across sheets
   const handleChangeEuroblockMode = useCallback(
     (mode: EuroblockDisplayMode) => {
@@ -2084,6 +2148,180 @@ export default function App() {
       setPan(nextVp.pan);
     }
   }, [currentSheet, workspaceMode, euroblockMode, activeSheetId, getVisibleCanvasSize, sheetGeometry.safeBounds]);
+
+  // Apply a one-click validation/layout fix across all sheets (undoable like any canvas edit)
+  const handleApplyValidationFix = useCallback(
+    (fix: ValidationFixAction) => {
+      if (workspaceMode === 'commission') {
+        setZoneNotice({
+          message: 'Validation fixes are read-only in Commission mode. Switch to Design mode to edit the schematic.',
+        });
+        return;
+      }
+      if (!guardEdit()) return;
+      if (fix.cableUpdates.length === 0 && fix.deviceUpdates.length === 0) return;
+
+      const cableUpdateMap = new Map<string, Partial<CableConnection>>();
+      for (const update of fix.cableUpdates) {
+        const existing = cableUpdateMap.get(update.cableId);
+        cableUpdateMap.set(
+          update.cableId,
+          existing ? { ...existing, ...update.updates } : { ...update.updates }
+        );
+      }
+      const deviceUpdateMap = new Map<string, Partial<PlacedDevice>>();
+      for (const update of fix.deviceUpdates) {
+        const existing = deviceUpdateMap.get(update.deviceId);
+        deviceUpdateMap.set(
+          update.deviceId,
+          existing ? { ...existing, ...update.updates } : { ...update.updates }
+        );
+      }
+
+      setSheets((prev) =>
+        prev.map((sheet) => {
+          let changed = false;
+          let mayAffectBounds = false;
+          const nextCables = sheet.cables.map((cable) => {
+            const updates = cableUpdateMap.get(cable.id);
+            if (!updates) return cable;
+            changed = true;
+            if (
+              'fromDeviceId' in updates ||
+              'fromPortId' in updates ||
+              'toDeviceId' in updates ||
+              'toPortId' in updates
+            ) {
+              mayAffectBounds = true;
+            }
+            const merged: CableConnection = { ...cable, ...updates };
+            if (
+              updates.signalCategory &&
+              updates.signalCategory !== cable.signalCategory &&
+              !('color' in updates)
+            ) {
+              merged.color = activeColorStandard[updates.signalCategory] || merged.color;
+            }
+            return merged;
+          });
+          const nextDevices = sheet.devices.map((device) => {
+            const updates = deviceUpdateMap.get(device.id);
+            if (!updates) return device;
+            changed = true;
+            if ('x' in updates || 'y' in updates) mayAffectBounds = true;
+            return { ...device, ...updates };
+          });
+          if (!changed) return sheet;
+          const nextZones =
+            mayAffectBounds && sheet.locationGroups && sheet.locationGroups.length > 0
+              ? expandZonesToFitDevices(
+                  sheet.locationGroups,
+                  nextDevices,
+                  nextCables,
+                  euroblockMode,
+                  undefined,
+                  sheetGeometry.safeBounds
+                )
+              : sheet.locationGroups;
+          return {
+            ...sheet,
+            cables: nextCables,
+            devices: nextDevices,
+            locationGroups: nextZones,
+          };
+        })
+      );
+
+      const firstCableId = fix.cableUpdates[0]?.cableId;
+      const firstDeviceId = fix.deviceUpdates[0]?.deviceId;
+      if (firstCableId && currentSheet?.cables.some((cable) => cable.id === firstCableId)) {
+        setSelectedCableId(firstCableId);
+        setSelectedDeviceIds(new Set());
+        setSelectedSymbolId(null);
+        setSelectedLocationGroupId(null);
+      } else if (firstDeviceId && currentSheet?.devices.some((device) => device.id === firstDeviceId)) {
+        setSelectedCableId(null);
+        setSelectedDeviceIds(new Set([firstDeviceId]));
+        setSelectedSymbolId(null);
+        setSelectedLocationGroupId(null);
+      }
+      setZoneNotice({ message: fix.summary });
+    },
+    [guardEdit, workspaceMode, setSheets, activeColorStandard, euroblockMode, sheetGeometry.safeBounds, currentSheet]
+  );
+
+  // Auto-Wire Chain: connect compatible open output -> input ports on the active sheet (or selection)
+  const handleAutoWireChain = useCallback(() => {
+    if (workspaceMode === 'commission') {
+      setZoneNotice({
+        message: 'Auto-Wire Chain is read-only in Commission mode. Switch to Design mode to add cables.',
+      });
+      return;
+    }
+    if (!guardEdit()) return;
+    if (!currentSheet || !autoWireScopeDeviceIds || !autoWirePlan) {
+      setZoneNotice({
+        message:
+          'Select two or more devices on this sheet, then use Auto-Wire Chain to connect compatible open output and input ports in left-to-right order.',
+      });
+      return;
+    }
+    const additions = autoWirePlan.additions;
+    if (additions.length === 0) {
+      setZoneNotice({
+        message:
+          'Auto-Wire Chain found no compatible open output/input pairs between the selected devices. Free a used port or add a matching device.',
+      });
+      return;
+    }
+
+    setSheets((prev) =>
+      prev.map((sheet) => {
+        if (sheet.id !== activeSheetId) return sheet;
+        const existingIds = new Set(sheet.cables.map((cable) => cable.id));
+        const freshCables = additions.filter((cable) => !existingIds.has(cable.id));
+        if (freshCables.length === 0) return sheet;
+        const nextCables = [...sheet.cables, ...freshCables];
+        const nextZones =
+          sheet.locationGroups && sheet.locationGroups.length > 0
+            ? expandZonesToFitDevices(
+                sheet.locationGroups,
+                sheet.devices,
+                nextCables,
+                euroblockMode,
+                undefined,
+                sheetGeometry.safeBounds
+              )
+            : sheet.locationGroups;
+        return { ...sheet, cables: nextCables, locationGroups: nextZones };
+      })
+    );
+
+    const tags = additions.map((cable) => cable.cableIdTag);
+    const tagSummary =
+      tags.length <= 3
+        ? tags.join(', ')
+        : `${tags.slice(0, 3).join(', ')} +${tags.length - 3} more`;
+    if (additions[0]) {
+      setSelectedCableId(additions[0].id);
+      setSelectedDeviceIds(new Set());
+      setSelectedSymbolId(null);
+      setSelectedLocationGroupId(null);
+    }
+    setZoneNotice({
+      message: `Auto-wired ${additions.length} connection${additions.length === 1 ? '' : 's'} between selected devices: ${tagSummary}.`,
+    });
+  }, [
+    guardEdit,
+    workspaceMode,
+    currentSheet,
+    autoWirePlan,
+    autoWireScopeDeviceIds,
+    setSheets,
+    activeSheetId,
+    euroblockMode,
+    sheetGeometry.safeBounds,
+  ]);
 
   // Add a symbol from sidebar preset (attaches to selected cable if one is selected, otherwise places cleanly)
   const handleAddSymbolFromSidebar = useCallback(
@@ -2957,6 +3195,14 @@ export default function App() {
             crossingCount={layoutReport.crossingCount}
             onAutoCleanLayout={workspaceMode === 'commission' ? undefined : handleAutoCleanLayout}
             onManagePreflightRules={() => setIsPreflightRulesOpen(true)}
+            issueFixPlans={validationFixPlans}
+            layoutFixPlans={layoutFixPlans}
+            onApplyValidationFix={
+              workspaceMode === 'commission' ? undefined : handleApplyValidationFix
+            }
+            onAutoWireChain={workspaceMode === 'commission' ? undefined : handleAutoWireChain}
+            autoWireCount={autoWirePlan?.additions.length ?? 0}
+            autoWireHasSelection={Boolean(autoWireScopeDeviceIds)}
           />
         </div>
 

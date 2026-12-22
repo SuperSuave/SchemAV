@@ -1,6 +1,7 @@
 import React from 'react';
 import { ValidationIssue } from '../types/cad';
 import { LayoutCheckItem } from '../utils/layoutHealth';
+import type { IssueFixPlan, ValidationFixAction } from '../utils/validationFixes';
 import {
   AlertTriangle,
   XCircle,
@@ -11,6 +12,8 @@ import {
   Zap,
   Sparkles,
   ShieldCheck,
+  Wrench,
+  Cable,
 } from 'lucide-react';
 import { Alert, Button, Chip, Separator, Surface } from '@heroui/react';
 
@@ -27,7 +30,35 @@ interface SignalValidationPanelProps {
   crossingCount?: number;
   onAutoCleanLayout?: () => void;
   onManagePreflightRules?: () => void;
+  issueFixPlans?: ReadonlyMap<string, IssueFixPlan>;
+  layoutFixPlans?: ReadonlyMap<string, ValidationFixAction>;
+  onApplyValidationFix?: (fix: ValidationFixAction) => void;
+  onAutoWireChain?: () => void;
+  autoWireCount?: number;
+  autoWireHasSelection?: boolean;
 }
+
+const FixActionButton: React.FC<{
+  fix: ValidationFixAction;
+  onPress: (fix: ValidationFixAction) => void;
+  tone?: 'primary' | 'secondary';
+}> = ({ fix, onPress, tone = 'primary' }) => (
+  <span title={fix.summary} className="inline-flex">
+    <Button
+      size="sm"
+      variant={tone === 'primary' ? 'primary' : 'secondary'}
+      onPress={() => onPress(fix)}
+      className={
+        tone === 'primary'
+          ? 'h-7 px-2.5 text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md gap-1 whitespace-nowrap'
+          : 'h-7 px-2.5 text-[11px] font-medium rounded-md border border-border gap-1 whitespace-nowrap'
+      }
+    >
+      <Wrench className={tone === 'primary' ? 'w-3 h-3' : 'w-3 h-3 text-sky-400'} />
+      <span>{fix.label}</span>
+    </Button>
+  </span>
+);
 
 export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
   isOpen,
@@ -42,6 +73,12 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
   crossingCount,
   onAutoCleanLayout,
   onManagePreflightRules,
+  issueFixPlans,
+  layoutFixPlans,
+  onApplyValidationFix,
+  onAutoWireChain,
+  autoWireCount,
+  autoWireHasSelection,
 }) => {
   if (!isOpen) return null;
 
@@ -120,6 +157,31 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {onAutoWireChain && (
+            <span
+              title={
+                typeof autoWireCount === 'number' && autoWireCount > 0
+                  ? `Auto-wire ${autoWireCount} compatible open connection${autoWireCount === 1 ? '' : 's'} between selected devices`
+                  : autoWireHasSelection
+                    ? 'The selected devices have no compatible open output/input port pairs'
+                    : 'Select two or more devices on this sheet to auto-wire compatible open ports'
+              }
+              className="inline-flex"
+            >
+              <Button
+                size="sm"
+                variant="secondary"
+                onPress={onAutoWireChain}
+                aria-label="Auto-Wire Chain"
+                className="h-7 px-2.5 text-[11px] font-medium rounded-md border border-border gap-1 whitespace-nowrap"
+              >
+                <Cable className="w-3 h-3 text-emerald-400" />
+                <span className="hidden xl:inline">
+                  Auto-Wire{typeof autoWireCount === 'number' && autoWireCount > 0 ? ` (${autoWireCount})` : ''}
+                </span>
+              </Button>
+            </span>
+          )}
           {onManagePreflightRules && (
             <Button
               size="sm"
@@ -170,7 +232,9 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
           </div>
         ) : (
           <>
-          {layoutIssues.map((item) => (
+          {layoutIssues.map((item) => {
+            const layoutFix = layoutFixPlans?.get(item.id);
+            return (
             <Alert
               key={item.id}
               status={item.severity === 'error' ? 'danger' : 'warning'}
@@ -190,7 +254,10 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
                   {item.detail}
                 </Alert.Description>
               </Alert.Content>
-              <div className="flex items-center gap-1.5 shrink-0 self-center">
+              <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 self-center">
+                {layoutFix && onApplyValidationFix && (
+                  <FixActionButton fix={layoutFix} onPress={onApplyValidationFix} />
+                )}
                 {item.cableId ? (
                   <Button
                     size="sm"
@@ -214,9 +281,11 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
                 ) : null}
               </div>
             </Alert>
-          ))}
+            );
+          })}
           {issues.map((issue) => {
             const isError = issue.severity === 'error';
+            const fixPlan = issueFixPlans?.get(issue.id);
             return (
               <Alert
                 key={issue.id}
@@ -259,7 +328,17 @@ export const SignalValidationPanel: React.FC<SignalValidationPanelProps> = ({
                   )}
                 </Alert.Content>
 
-                <div className="flex items-center gap-1.5 shrink-0 self-center">
+                <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 self-center">
+                  {fixPlan && onApplyValidationFix && (
+                    <FixActionButton fix={fixPlan.primary} onPress={onApplyValidationFix} />
+                  )}
+                  {fixPlan?.similar && onApplyValidationFix && (
+                    <FixActionButton
+                      fix={fixPlan.similar}
+                      onPress={onApplyValidationFix}
+                      tone="secondary"
+                    />
+                  )}
                   {issue.zoneId && onAutoOptimizeZone && (
                     <Button
                       size="sm"
