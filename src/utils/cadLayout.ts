@@ -540,6 +540,86 @@ export function getDevicePortLocalY(
   return layout.totalHeight / 2;
 }
 
+export interface DevicePortCoordinateEntry {
+  left?: { x: number; y: number };
+  right?: { x: number; y: number };
+}
+
+export function getDevicePortCoordinateKey(deviceId: string, portId: string): string {
+  return `${deviceId}\u0000${portId}`;
+}
+
+/**
+ * Builds every device layout once for a sheet so obstacles, port hit-testing, and cable routing
+ * share the same geometry (including wired Euroblock expansion).
+ */
+export function buildDeviceLayoutMap(
+  devices: PlacedDevice[],
+  options: {
+    wiredPortMap?: Map<string, Set<string>>;
+    euroblockMode?: EuroblockDisplayMode;
+  } = {}
+): Map<string, DeviceLayout> {
+  const { wiredPortMap, euroblockMode = 'wired' } = options;
+  const map = new Map<string, DeviceLayout>();
+  for (const device of devices) {
+    map.set(
+      device.id,
+      getDeviceLayout(device, {
+        wiredPortIds: wiredPortMap?.get(device.id),
+        euroblockMode,
+      })
+    );
+  }
+  return map;
+}
+
+/**
+ * Precomputes absolute grid-locked port centers per device and side.
+ * Gives cable render/routing O(1) lookups instead of rescanning every device and port.
+ */
+export function buildDevicePortCoordinateIndex(
+  devices: PlacedDevice[],
+  layoutByDeviceId: Map<string, DeviceLayout>
+): Map<string, DevicePortCoordinateEntry> {
+  const map = new Map<string, DevicePortCoordinateEntry>();
+  for (const device of devices) {
+    const layout = layoutByDeviceId.get(device.id);
+    if (!layout) continue;
+    const devX = Math.round(device.x / 20) * 20;
+    const devY = Math.round(device.y / 20) * 20;
+
+    for (const entry of layout.outputPositions) {
+      const key = getDevicePortCoordinateKey(device.id, entry.port.id);
+      const existing = map.get(key) || {};
+      existing.right = {
+        x: devX + layout.deviceWidth + entry.outsetX,
+        y: devY + entry.y,
+      };
+      map.set(key, existing);
+    }
+    if (layout.powerPortPosition) {
+      const key = getDevicePortCoordinateKey(device.id, layout.powerPortPosition.port.id);
+      const existing = map.get(key) || {};
+      existing.left = {
+        x: devX - layout.powerPortPosition.outsetX,
+        y: devY + layout.powerPortPosition.y,
+      };
+      map.set(key, existing);
+    }
+    for (const entry of layout.signalInputPositions) {
+      const key = getDevicePortCoordinateKey(device.id, entry.port.id);
+      const existing = map.get(key) || {};
+      existing.left = {
+        x: devX - entry.outsetX,
+        y: devY + entry.y,
+      };
+      map.set(key, existing);
+    }
+  }
+  return map;
+}
+
 /**
  * Orders devices inside a vertical column so each device's connected ports line up
  * vertically with the actual port heights on already-placed neighbor devices (barycenter ordering).

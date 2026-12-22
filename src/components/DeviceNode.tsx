@@ -60,6 +60,8 @@ interface DeviceNodeProps {
   onPortMouseEnter: (port: PortDefinition, isOutput: boolean, e: React.MouseEvent) => void;
   onPortMouseLeave: (port: PortDefinition, isOutput: boolean) => void;
   hoveredPortId: string | null;
+  /** Port briefly highlighted after navigating from Quick Find. */
+  highlightedPortId?: string;
   onDelete: () => void;
   onEdit: () => void;
   onTraceSignal: () => void;
@@ -118,6 +120,7 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
   onPortMouseEnter,
   onPortMouseLeave,
   hoveredPortId,
+  highlightedPortId,
   onDelete,
   onEdit,
   onTraceSignal,
@@ -251,6 +254,7 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
     if (!pins || pins.length === 0) return null;
 
     const isHovered = hoveredPortId === port.id;
+    const isSearchHighlighted = highlightedPortId === port.id;
     const catColor = getSignalColor(port.signalCategory);
     const isCompatibleTarget = Boolean(validTargetPortIds?.has(`${device.id}:${port.id}`));
     const isValidTarget = Boolean(isWiringActive && !isAnyPortHovered && isCompatibleTarget);
@@ -283,6 +287,7 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
         key={port.id}
         data-port-id={port.id}
         data-port-expanded="true"
+        data-search-highlighted={isSearchHighlighted ? 'true' : undefined}
         onMouseDown={(e) => {
           e.stopPropagation();
           onPortMouseDown(port, isOutput, e);
@@ -303,6 +308,10 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
         }}
         className={`select-none transition-opacity group/port cursor-pointer ${
           isDimmed ? 'opacity-20 pointer-events-none' : 'opacity-100'
+        } ${
+          isSearchHighlighted
+            ? 'bg-sky-500/15 rounded-md ring-2 ring-sky-400/80'
+            : ''
         }`}
       >
         {/* 1. INSIDE DEVICE: Crestron-style inner bracket + signal label + pin functions */}
@@ -573,6 +582,7 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
         : port.direction === 'output'
         ? 'Output'
         : 'Input';
+    const isSearchHighlighted = highlightedPortId === port.id;
 
     return (
       <div
@@ -581,6 +591,7 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
         data-port-side={isOutput ? 'right' : 'left'}
         data-port-direction={port.direction}
         data-port-expanded="false"
+        data-search-highlighted={isSearchHighlighted ? 'true' : undefined}
         onMouseDown={(e) => {
           e.stopPropagation();
           onPortMouseDown(port, isOutput, e);
@@ -601,7 +612,11 @@ export const DeviceNode: React.FC<DeviceNodeProps> = ({
         }}
         className={`flex items-center gap-1.5 text-[10px] select-none transition-opacity group/port cursor-pointer ${
           isOutput ? 'justify-end pr-2.5 text-right' : 'justify-start pl-2.5 text-left'
-        } ${isDimmed ? 'opacity-20 pointer-events-none' : 'opacity-100'}`}
+        } ${isDimmed ? 'opacity-20 pointer-events-none' : 'opacity-100'} ${
+          isSearchHighlighted
+            ? 'bg-sky-500/20 rounded-sm ring-1 ring-sky-400/80'
+            : ''
+        }`}
       >
         {/* External Border Connector Tab (Crestron-style RJ45 / HDMI / HD15 / CS-5 box on outer edge) */}
         {isEuroblock && onTogglePortExpand ? (

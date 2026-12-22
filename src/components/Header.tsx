@@ -35,6 +35,7 @@ import {
   QrCode,
   Sparkles,
   Camera,
+  Search,
 } from 'lucide-react';
 import { Dropdown, Separator } from '@heroui/react';
 import { ProjectMetadata } from '../types/cad';
@@ -80,6 +81,7 @@ interface HeaderProps {
   onlineCount?: number;
   isViewerRole?: boolean;
   onOpenTeamWorkspace: () => void;
+  onOpenQuickFind: () => void;
   onOpenQrLabels: () => void;
   onImportDevices: () => void;
   onExportDxf: () => void;
@@ -134,6 +136,7 @@ export const Header: React.FC<HeaderProps> = ({
   onlineCount = 0,
   isViewerRole = false,
   onOpenTeamWorkspace,
+  onOpenQuickFind,
   onOpenQrLabels,
   onImportDevices,
   onExportDxf,
@@ -817,6 +820,20 @@ export const Header: React.FC<HeaderProps> = ({
         aria-label="Window Controls"
         className="app-no-drag flex items-stretch h-full shrink-0 md:justify-self-end"
       >
+        <button
+          type="button"
+          onClick={onOpenQuickFind}
+          aria-label="Quick Find sheets, devices, and ports"
+          title="Quick Find: jump to sheets, device tags, and ports (Ctrl/⌘ K or /)"
+          className="hidden sm:inline-flex items-center gap-1.5 h-7 my-auto mr-1.5 px-2 rounded-md border border-border bg-background/70 text-[11px] font-medium text-foreground/90 hover:bg-default/60 hover:border-sky-500/40 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-focus"
+        >
+          <Search className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span className="hidden lg:inline">Find</span>
+          <kbd className="hidden xl:inline font-mono text-[9px] leading-none px-1 py-0.5 rounded border border-border/80 bg-surface-secondary text-muted">
+            Ctrl/⌘ K
+          </kbd>
+        </button>
+
         <button
           type="button"
           onClick={onOpenTeamWorkspace}

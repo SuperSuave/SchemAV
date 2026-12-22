@@ -92,6 +92,7 @@ import {
   calculateDeviceHeight,
   autoSpaceSheetDevices,
   getDeviceLayout,
+  getDevicePortLocalY,
   constrainDevicePosition,
 } from './utils/cadLayout';
 import {
@@ -139,6 +140,9 @@ import { ReviewModal } from './components/ReviewModal';
 import { FieldTestPlanModal } from './components/FieldTestPlanModal';
 import { ProjectMetadataModal } from './components/ProjectMetadataModal';
 import { SheetManagerModal } from './components/SheetManagerModal';
+import { QuickFindModal } from './components/QuickFindModal';
+import { getCachedProjectSearchIndex } from './utils/projectSearch';
+import type { ProjectSearchIndexCache, ProjectSearchResult } from './utils/projectSearch';
 import { NewProjectModal } from './components/NewProjectModal';
 import { OpenProjectModal } from './components/OpenProjectModal';
 import { SaveProjectAsModal } from './components/SaveProjectAsModal';
@@ -808,6 +812,11 @@ export default function App() {
   const [isImportDevicesOpen, setIsImportDevicesOpen] = useState(false);
   const [isSpecDraftOpen, setIsSpecDraftOpen] = useState(false);
   const [isBrowserCaptureOpen, setIsBrowserCaptureOpen] = useState(false);
+  const [isQuickFindOpen, setIsQuickFindOpen] = useState(false);
+  const [searchPortFocus, setSearchPortFocus] = useState<{
+    deviceId: string;
+    portId: string;
+  } | null>(null);
   const [specCapture, setSpecCapture] = useState<SpecCapturePayload | null>(null);
   const [specCaptureError, setSpecCaptureError] = useState('');
   const lastHandledCaptureUrlRef = useRef('');
@@ -915,13 +924,35 @@ export default function App() {
 
   const hasUnsavedChanges = savedRecordHash === null || savedRecordHash !== currentSnapshotHash;
 
-  // Auto-persist active project to IndexedDB first when hydrated, with localStorage kept in sync
-  useEffect(() => {
-    if (!workspaceHydrated) return;
-    savePersistedProject(metadata, sheets, activeSheetId);
+  // Auto-persist active project to IndexedDB first when hydrated, with localStorage kept in sync.
+  // Debounced so dragging devices/cables on large projects does not serialize the whole project on every pointer move.
+  const latestProjectForPersistRef = useRef({
+    metadata,
+    sheets,
+    activeSheetId,
+    hydrated: workspaceHydrated,
+    storageAvailable: workspaceStorage.available,
+  });
+  latestProjectForPersistRef.current = {
+    metadata,
+    sheets,
+    activeSheetId,
+    hydrated: workspaceHydrated,
+    storageAvailable: workspaceStorage.available,
+  };
+  const persistTimerRef = useRef<number | null>(null);
+
+  const persistProjectNow = useCallback(() => {
+    const payload = latestProjectForPersistRef.current;
+    if (!payload.hydrated) return;
+    savePersistedProject(payload.metadata, payload.sheets, payload.activeSheetId);
     setLastSavedAt(new Date().toISOString());
-    if (workspaceStorage.available) {
-      dbSaveActiveProject({ metadata, sheets, activeSheetId }).catch((error) => {
+    if (payload.storageAvailable) {
+      dbSaveActiveProject({
+        metadata: payload.metadata,
+        sheets: payload.sheets,
+        activeSheetId: payload.activeSheetId,
+      }).catch((error) => {
         setWorkspaceStorage((prev) => ({
           ...prev,
           error: `IndexedDB write failed; localStorage backup kept (${
@@ -930,7 +961,39 @@ export default function App() {
         }));
       });
     }
-  }, [metadata, sheets, activeSheetId, workspaceHydrated, workspaceStorage.available]);
+  }, []);
+
+  useEffect(() => {
+    if (!workspaceHydrated) return;
+    const itemCount = sheets.reduce((sum, sheet) => sum + sheet.devices.length + sheet.cables.length, 0);
+    const persistDelay = itemCount > 120 ? 400 : 150;
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+    }
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = null;
+      persistProjectNow();
+    }, persistDelay);
+    // The next effect run (or the unmount flush below) clears any still-pending timer.
+  }, [metadata, sheets, activeSheetId, workspaceHydrated, workspaceStorage.available, persistProjectNow]);
+
+  // Flush a pending debounced save before the page closes or the app unmounts.
+  useEffect(() => {
+    const flushPendingPersist = () => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+        persistProjectNow();
+      }
+    };
+    window.addEventListener('pagehide', flushPendingPersist);
+    window.addEventListener('beforeunload', flushPendingPersist);
+    return () => {
+      window.removeEventListener('pagehide', flushPendingPersist);
+      window.removeEventListener('beforeunload', flushPendingPersist);
+      flushPendingPersist();
+    };
+  }, [persistProjectNow]);
 
   // Persist saved project library to IndexedDB when hydrated. Only local changes
   // are written so another tab's saved projects are not overwritten.
@@ -2132,6 +2195,107 @@ export default function App() {
     [activeSheetId, sheets, currentSheet, panToWorldPoint]
   );
 
+  // Cache the project search index by sheets identity; reopen is instant until project data changes.
+  const quickFindIndexCacheRef = useRef<ProjectSearchIndexCache>({ sheets: null, index: null });
+  const getQuickFindIndex = useCallback(
+    () => getCachedProjectSearchIndex(quickFindIndexCacheRef.current, sheets),
+    [sheets]
+  );
+
+  // Warm the index after edits settle so the next Quick Find open paints immediately.
+  useEffect(() => {
+    if (!workspaceHydrated) return;
+    let cancelled = false;
+    let idleId: number | null = null;
+    let fallbackTimer: number | null = null;
+    const warmIndex = () => {
+      if (!cancelled) getQuickFindIndex();
+    };
+    const delayTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      if (typeof window.requestIdleCallback === 'function') {
+        idleId = window.requestIdleCallback(warmIndex, { timeout: 1500 });
+      } else {
+        fallbackTimer = window.setTimeout(warmIndex, 0);
+      }
+    }, 500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(delayTimer);
+      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+      if (idleId !== null && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleId);
+      }
+    };
+  }, [getQuickFindIndex, workspaceHydrated]);
+
+  // Jump from Quick Find to a sheet, device, or port without editing the project (viewer-safe).
+  const handleNavigateFromQuickFind = useCallback(
+    (result: ProjectSearchResult) => {
+      setSearchPortFocus(null);
+
+      if (result.type === 'sheet') {
+        setActiveSheetId(result.sheetId);
+        setSelectedDeviceIds(new Set());
+        setSelectedCableId(null);
+        setSelectedSymbolId(null);
+        setSelectedLocationGroupId(null);
+        return;
+      }
+
+      if (!result.deviceId) return;
+      const targetSheet = sheets.find((sheet) => sheet.id === result.sheetId);
+      const device = targetSheet?.devices.find((item) => item.id === result.deviceId);
+
+      if (result.sheetId && result.sheetId !== activeSheetId) {
+        setActiveSheetId(result.sheetId);
+      }
+      setSelectedDeviceIds(new Set([result.deviceId]));
+      setSelectedCableId(null);
+      setSelectedSymbolId(null);
+      setSelectedLocationGroupId(null);
+      setCommissioningEntityTab('devices');
+      if (result.portId) {
+        setSearchPortFocus({ deviceId: result.deviceId, portId: result.portId });
+      }
+
+      if (device) {
+        const w = device.width || 260;
+        const h = device.height || 160;
+        const snappedDevX = Math.round(device.x / 20) * 20;
+        const snappedDevY = Math.round(device.y / 20) * 20;
+        let targetWorldY = snappedDevY + h / 2;
+        if (result.portId && targetSheet) {
+          // Center on the target port row so tall/expanded devices still reveal the right port.
+          const wiredMap = buildWiredPortMap(targetSheet.cables || []);
+          const localY = getDevicePortLocalY(
+            device,
+            result.portId,
+            wiredMap.get(device.id),
+            euroblockMode
+          );
+          targetWorldY = snappedDevY + localY;
+        }
+        // Keep the current zoom when readable; otherwise move to a comfortable inspection zoom.
+        const targetZoom = zoom < 0.65 ? 0.85 : zoom > 1.5 ? 1.1 : zoom;
+        const { width: viewportW, height: viewportH } = getVisibleCanvasSize();
+        if (targetZoom !== zoom) setZoom(targetZoom);
+        setPan({
+          x: Math.round(viewportW / 2 - (snappedDevX + w / 2) * targetZoom),
+          y: Math.round(viewportH / 2 - targetWorldY * targetZoom),
+        });
+      }
+    },
+    [activeSheetId, sheets, zoom, euroblockMode, getVisibleCanvasSize]
+  );
+
+  // Clear the transient Quick Find port highlight after a few seconds.
+  useEffect(() => {
+    if (!searchPortFocus) return;
+    const timer = window.setTimeout(() => setSearchPortFocus(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [searchPortFocus]);
+
   const handleFocusCable = useCallback(
     (cableId: string, sheetId: string) => {
       if (sheetId && sheetId !== activeSheetId) {
@@ -3313,6 +3477,11 @@ export default function App() {
           setIsNewProjectModalOpen(true);
           return;
         }
+        if (hasModifier && !e.altKey && keyLower === 'k') {
+          e.preventDefault();
+          setIsQuickFindOpen(true);
+          return;
+        }
       }
 
       // Ignore canvas shortcuts if typing in form controls or when a dialog is open
@@ -3352,6 +3521,11 @@ export default function App() {
       }
 
       if (!hasModifier && !e.altKey) {
+        if (keyLower === '/') {
+          e.preventDefault();
+          setIsQuickFindOpen(true);
+          return;
+        }
         if (keyLower === 'v') setCurrentTool('select');
         if (keyLower === 'h') setCurrentTool('pan');
         if (workspaceMode !== 'commission' && keyLower === 'w') setCurrentTool('wire');
@@ -3554,6 +3728,7 @@ export default function App() {
             onlineCount={team.onlineCount}
             isViewerRole={isViewerRole}
             onOpenTeamWorkspace={() => setIsTeamWorkspaceOpen(true)}
+            onOpenQuickFind={() => setIsQuickFindOpen(true)}
             onOpenQrLabels={() => setIsQrLabelsOpen(true)}
             onImportDevices={() => setIsImportDevicesOpen(true)}
             onExportDxf={handleExportDxf}
@@ -3747,6 +3922,7 @@ export default function App() {
               onAddDeviceFromTemplate={handleAddDeviceFromTemplate}
               sheets={sheets}
               currentSheetId={activeSheetId}
+              searchPortFocus={searchPortFocus}
               onNavigateToSheet={(sheetId) => setActiveSheetId(sheetId)}
               onCreateCrossSheetCable={handleCreateCrossSheetCable}
               onOpenSmartTap={() => setIsSmartTapOpen(true)}
@@ -4189,6 +4365,16 @@ export default function App() {
         metadata={metadata}
         onUpdateMetadata={setMetadata}
       />
+
+      {/* Fast project-wide navigation (sheets, device tags, and ports) */}
+      {isQuickFindOpen && (
+        <QuickFindModal
+          onClose={() => setIsQuickFindOpen(false)}
+          getIndex={getQuickFindIndex}
+          activeSheetId={activeSheetId}
+          onNavigate={handleNavigateFromQuickFind}
+        />
+      )}
 
       {/* Drawing Sheet Management & Editing Modal */}
       <SheetManagerModal

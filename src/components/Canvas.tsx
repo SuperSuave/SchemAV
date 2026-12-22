@@ -75,6 +75,9 @@ import {
 } from '../utils/portUtils';
 import {
   getDeviceLayout,
+  buildDeviceLayoutMap,
+  buildDevicePortCoordinateIndex,
+  getDevicePortCoordinateKey,
   constrainDevicePosition,
   calculateRequiredHorizontalGap,
   MIN_VERTICAL_DEVICE_GAP,
@@ -259,6 +262,8 @@ const RedlineShapeSvg: React.FC<{ redline: RedlineMarkup; preview?: boolean }> =
   );
 };
 
+const EMPTY_VALIDATION_ISSUES: ValidationIssue[] = [];
+
 interface CanvasProps {
   devices: PlacedDevice[];
   cables: CableConnection[];
@@ -303,6 +308,8 @@ interface CanvasProps {
   onAddDeviceFromTemplate: (template: DeviceTemplate, x: number, y: number) => void;
   sheets?: CanvasSheet[];
   currentSheetId?: string;
+  /** Briefly highlight a port after jumping to it from Quick Find. */
+  searchPortFocus?: { deviceId: string; portId: string } | null;
   onNavigateToSheet?: (sheetId: string) => void;
   allProjectDevices?: PlacedDevice[];
   onCreateCrossSheetCable?: (
@@ -365,6 +372,7 @@ export const Canvas: React.FC<CanvasProps> = ({
   onAddDeviceFromTemplate,
   sheets = [],
   currentSheetId = '',
+  searchPortFocus = null,
   onNavigateToSheet,
   onCreateCrossSheetCable,
   onOpenSmartTap,
@@ -669,10 +677,29 @@ export const Canvas: React.FC<CanvasProps> = ({
     return sheets.flatMap((s) => s.devices);
   }, [sheets]);
 
+  // O(1) project lookups reused by cross-sheet badges, symbols, and search navigation.
+  const sheetsById = useMemo(() => new Map(sheets.map((sheet) => [sheet.id, sheet])), [sheets]);
+  const sheetByDeviceId = useMemo(() => {
+    const map = new Map<string, CanvasSheet>();
+    for (const sheet of sheets) {
+      for (const device of sheet.devices) {
+        if (!map.has(device.id)) map.set(device.id, sheet);
+      }
+    }
+    return map;
+  }, [sheets]);
+  const allProjectDevicesById = useMemo(() => {
+    const map = new Map<string, PlacedDevice>();
+    for (const device of allProjectDevices) {
+      if (!map.has(device.id)) map.set(device.id, device);
+    }
+    return map;
+  }, [allProjectDevices]);
+
   // Current drawing sheet for title block and header sync
   const currentSheet = useMemo(() => {
-    return sheets.find((s) => s.id === currentSheetId) || sheets[0];
-  }, [sheets, currentSheetId]);
+    return sheetsById.get(currentSheetId) || sheets[0];
+  }, [sheetsById, sheets, currentSheetId]);
 
   // Cross-sheet link modal state
   const [crossSheetModal, setCrossSheetModal] = useState<{
@@ -852,7 +879,55 @@ export const Canvas: React.FC<CanvasProps> = ({
   // Map of wired port IDs per device for Auto (Wired) CS-X Euroblock expansion
   const wiredPortMap = useMemo(() => buildWiredPortMap(cables), [cables]);
 
+  const deviceById = useMemo(() => new Map(devices.map((device) => [device.id, device])), [devices]);
+
+  // Validation issue lookup maps avoid an O(cables x issues) filter pass for every cable/device row.
+  const issuesByCableId = useMemo(() => {
+    const map = new Map<string, ValidationIssue[]>();
+    for (const issue of validationIssues) {
+      if (!issue.cableId) continue;
+      const list = map.get(issue.cableId);
+      if (list) {
+        list.push(issue);
+      } else {
+        map.set(issue.cableId, [issue]);
+      }
+    }
+    return map;
+  }, [validationIssues]);
+
+  const issuesByDeviceId = useMemo(() => {
+    const map = new Map<string, ValidationIssue[]>();
+    for (const issue of validationIssues) {
+      const ids = new Set<string>();
+      if (issue.fromDeviceId) ids.add(issue.fromDeviceId);
+      if (issue.toDeviceId) ids.add(issue.toDeviceId);
+      for (const id of ids) {
+        const list = map.get(id);
+        if (list) {
+          list.push(issue);
+        } else {
+          map.set(id, [issue]);
+        }
+      }
+    }
+    return map;
+  }, [validationIssues]);
+
+  // Device layouts are reused by obstacles, port hit-testing, drag guides, and cable routing.
+  const layoutByDeviceId = useMemo(
+    () => buildDeviceLayoutMap(devices, { wiredPortMap, euroblockMode }),
+    [devices, wiredPortMap, euroblockMode]
+  );
+
+  // Precomputed absolute CAD port centers: O(1) lookups during cable render/routing instead of O(devices x ports).
+  const portCoordinateIndex = useMemo(
+    () => buildDevicePortCoordinateIndex(devices, layoutByDeviceId),
+    [devices, layoutByDeviceId]
+  );
+
   const getLayoutForDevice = (dev: PlacedDevice) =>
+    layoutByDeviceId.get(dev.id) ??
     getDeviceLayout(dev, {
       wiredPortIds: wiredPortMap.get(dev.id),
       euroblockMode,
@@ -864,58 +939,27 @@ export const Canvas: React.FC<CanvasProps> = ({
     portId: string,
     isOutputHint?: boolean
   ): Point | null => {
-    const dev = devices.find((d) => d.id === deviceId);
-    if (!dev) return null;
-
-    const layout = getLayoutForDevice(dev);
-    const devX = Math.round(dev.x / 20) * 20;
-    const devY = Math.round(dev.y / 20) * 20;
-
-    const findRight = (): Point | null => {
-      const match = layout.outputPositions.find((p) => p.port.id === portId);
-      if (!match) return null;
-      return {
-        x: devX + layout.deviceWidth + match.outsetX,
-        y: devY + match.y,
-      };
-    };
-
-    const findLeft = (): Point | null => {
-      if (layout.powerPortPosition && layout.powerPortPosition.port.id === portId) {
-        return {
-          x: devX - layout.powerPortPosition.outsetX,
-          y: devY + layout.powerPortPosition.y,
-        };
-      }
-      const match = layout.signalInputPositions.find((p) => p.port.id === portId);
-      if (!match) return null;
-      return {
-        x: devX - match.outsetX,
-        y: devY + match.y,
-      };
-    };
-
-    if (isOutputHint === true) {
-      return findRight() ?? findLeft();
-    }
-    if (isOutputHint === false) {
-      return findLeft() ?? findRight();
-    }
-    return findRight() ?? findLeft();
+    const entry = portCoordinateIndex.get(getDevicePortCoordinateKey(deviceId, portId));
+    if (!entry) return null;
+    if (isOutputHint === true) return entry.right ?? entry.left ?? null;
+    if (isOutputHint === false) return entry.left ?? entry.right ?? null;
+    return entry.right ?? entry.left ?? null;
   };
 
   const getPortSide = (deviceId: string, portId: string): 'left' | 'right' | null => {
-    const dev = devices.find((d) => d.id === deviceId);
+    const dev = deviceById.get(deviceId);
     return getPortSideOnDevice(dev, portId);
   };
 
   // Obstacle boxes for CAD smart routing (exact device physical boundaries)
   const obstacles = useMemo(() => {
     return devices.map((d) => {
-      const layout = getDeviceLayout(d, {
-        wiredPortIds: wiredPortMap.get(d.id),
-        euroblockMode,
-      });
+      const layout =
+        layoutByDeviceId.get(d.id) ??
+        getDeviceLayout(d, {
+          wiredPortIds: wiredPortMap.get(d.id),
+          euroblockMode,
+        });
       const devX = Math.round(d.x / 20) * 20;
       const devY = Math.round(d.y / 20) * 20;
       return {
@@ -926,7 +970,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         height: layout.totalHeight,
       };
     });
-  }, [devices, wiredPortMap, euroblockMode]);
+  }, [devices, layoutByDeviceId, wiredPortMap, euroblockMode]);
 
   const startCanvasPan = (clientX: number, clientY: number) => {
     const cur = viewportRef.current;
@@ -1932,8 +1976,8 @@ export const Canvas: React.FC<CanvasProps> = ({
         targetPort: port,
         targetIsOutputSide: isOutput,
       });
-      const fromDev = devices.find((d) => d.id === resolved.fromDeviceId) || null;
-      const toDev = devices.find((d) => d.id === resolved.toDeviceId) || null;
+      const fromDev = deviceById.get(resolved.fromDeviceId) || null;
+      const toDev = deviceById.get(resolved.toDeviceId) || null;
       const previewTag = generateSmartCableTag(resolved.signalCategory, fromDev, toDev, cables);
 
       // Create hypothetical cable and validate
@@ -1988,8 +2032,8 @@ export const Canvas: React.FC<CanvasProps> = ({
     const defaultColor = activeColorStandard[sigCategory] || '#EAB308';
 
     // Generate smart Cable ID tag according to user AV standard (V100X, V200X, U100X, C100X, A100X, M100X)
-    const fromDev = devices.find((d) => d.id === resolved.fromDeviceId) || null;
-    const toDev = devices.find((d) => d.id === resolved.toDeviceId) || null;
+    const fromDev = deviceById.get(resolved.fromDeviceId) || null;
+    const toDev = deviceById.get(resolved.toDeviceId) || null;
     const tag = generateSmartCableTag(sigCategory, fromDev, toDev, cables);
 
     const newCable: CableConnection = {
@@ -2739,7 +2783,7 @@ export const Canvas: React.FC<CanvasProps> = ({
             const { pathResult, points } = routeData;
             const isSelected = selectedCableId === cable.id;
             const isTraced = tracedCableIds.has(cable.id);
-            const cableIssues = validationIssues.filter((i) => i.cableId === cable.id);
+            const cableIssues = issuesByCableId.get(cable.id) ?? EMPTY_VALIDATION_ISSUES;
             const hasError = cableIssues.some((i) => i.severity === 'error');
 
             const cablePathD =
@@ -2900,10 +2944,10 @@ export const Canvas: React.FC<CanvasProps> = ({
 
             // Case 2: Outgoing Cross-Sheet Link Badges
             if (p1 && !p2) {
-              const destDev = allProjectDevices.find((d) => d.id === cable.toDeviceId);
-              const destSheet = sheets.find(
-                (s) => s.devices.some((d) => d.id === cable.toDeviceId) || s.id === cable.toSheetId
-              );
+              const destDev = allProjectDevicesById.get(cable.toDeviceId);
+              const destSheet =
+                sheetByDeviceId.get(cable.toDeviceId) ||
+                (cable.toSheetId ? sheetsById.get(cable.toSheetId) : undefined);
               const destPort = destDev
                 ? [...destDev.inputs, ...destDev.outputs].find((p) => p.id === cable.toPortId)
                 : null;
@@ -3039,10 +3083,10 @@ export const Canvas: React.FC<CanvasProps> = ({
 
             // Case 3: Incoming Cross-Sheet Link Badges
             if (!p1 && p2) {
-              const srcDev = allProjectDevices.find((d) => d.id === cable.fromDeviceId);
-              const srcSheet = sheets.find(
-                (s) => s.devices.some((d) => d.id === cable.fromDeviceId) || s.id === cable.fromSheetId
-              );
+              const srcDev = allProjectDevicesById.get(cable.fromDeviceId);
+              const srcSheet =
+                sheetByDeviceId.get(cable.fromDeviceId) ||
+                (cable.fromSheetId ? sheetsById.get(cable.fromSheetId) : undefined);
               const srcPort = srcDev
                 ? [...srcDev.inputs, ...srcDev.outputs].find((p) => p.id === cable.fromPortId)
                 : null;
@@ -3188,7 +3232,7 @@ export const Canvas: React.FC<CanvasProps> = ({
             const isSelected = selectedCableId === cable.id;
             const isTraced = tracedCableIds.has(cable.id);
             const isBidirCable = isCableBidirectional(cable, devices);
-            const cableIssues = validationIssues.filter((i) => i.cableId === cable.id);
+            const cableIssues = issuesByCableId.get(cable.id) ?? EMPTY_VALIDATION_ISSUES;
             const hasError = cableIssues.some((i) => i.severity === 'error');
             const hasWarning = cableIssues.some((i) => i.severity === 'warning');
 
@@ -3640,7 +3684,7 @@ export const Canvas: React.FC<CanvasProps> = ({
 
           {/* Dynamic CAD Spacing & Raceway Clearance Guides while Dragging Blocks */}
           {activeDraggingIds.length === 1 && (() => {
-            const draggedDev = devices.find((d) => d.id === activeDraggingIds[0]);
+            const draggedDev = deviceById.get(activeDraggingIds[0]);
             if (!draggedDev) return null;
             const dLay = getLayoutForDevice(draggedDev);
 
@@ -3844,7 +3888,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               resolvedSymbolGeometryMap.get(sym.id) ||
               resolveSymbolWorldPosition(sym, cables, cablePolylineMap);
             const targetSheet = sym.targetSheetId
-              ? sheets.find((s) => s.id === sym.targetSheetId)
+              ? sheetsById.get(sym.targetSheetId)
               : undefined;
             const isSelected = selectedSymbolId === sym.id;
 
@@ -3923,9 +3967,7 @@ export const Canvas: React.FC<CanvasProps> = ({
         {devices.map((device) => {
           const isSelected = selectedIds.has(device.id);
           const isTraced = tracedDeviceIds.has(device.id);
-          const deviceIssues = validationIssues.filter(
-            (i) => i.fromDeviceId === device.id || i.toDeviceId === device.id
-          );
+          const deviceIssues = issuesByDeviceId.get(device.id) ?? EMPTY_VALIDATION_ISSUES;
           const hasErrors = deviceIssues.some((i) => i.severity === 'error');
 
           // Compute 70V / 100V constant-voltage circuit intelligence
@@ -4039,6 +4081,9 @@ export const Canvas: React.FC<CanvasProps> = ({
                 handlePortMouseEnter(port, isOutput, device.id);
               }}
               onPortMouseLeave={handlePortMouseLeave}
+              highlightedPortId={
+                searchPortFocus?.deviceId === device.id ? searchPortFocus.portId : undefined
+              }
               hoveredPortId={
                 !isCommissionMode && hoveredTargetPort?.deviceId === device.id
                   ? hoveredTargetPort.port.id

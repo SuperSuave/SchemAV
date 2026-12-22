@@ -10,6 +10,7 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "team:sync": "node scripts/team-sync-server.mjs",
     "spec:server": "node scripts/spec-draft-server.mjs",
+    "stress:test": "node --import tsx --test src/utils/largeProjectStress.test.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist release server.js",
