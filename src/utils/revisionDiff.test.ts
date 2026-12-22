@@ -9,6 +9,7 @@ import {
 } from '../types/cad';
 import { ProjectSnapshot } from './projectHistory';
 import { compareProjectRevisions } from './revisionDiff';
+import { createFieldTestCase, createPunchItem } from './fieldTestPlan';
 
 function metadata(overrides: Partial<ProjectMetadata> = {}): ProjectMetadata {
   return {
@@ -433,4 +434,23 @@ test('reports edited complex settings even when their summaries match', () => {
   assert.equal(diff.projectChanges[0].field, 'bomEstimating');
   assert.equal(diff.projectChanges[0].current, 'USD');
   assert.equal(diff.projectChanges[0].target, 'USD (edited)');
+});
+
+test('reports field test plan and punch list changes', () => {
+  const current = currentSnapshot();
+  const target: ProjectSnapshot = JSON.parse(JSON.stringify(current));
+  const now = new Date('2026-12-22T10:00:00.000Z');
+  const fieldTarget = { sheetId: 'sheet-main', targetType: 'sheet' as const };
+  target.metadata.fieldTestPlan = {
+    tests: [createFieldTestCase({ id: 'ft-1', title: 'Verify signal', target: fieldTarget, now })],
+    punchItems: [createPunchItem({ id: 'pi-1', title: 'Fix cable', target: fieldTarget, now })],
+    updatedAt: now.toISOString(),
+  };
+
+  const diff = compareProjectRevisions(current, target);
+  const change = diff.projectChanges.find((item) => item.field === 'fieldTestPlan');
+  assert.ok(change);
+  assert.equal(change!.current, 'Not set');
+  assert.match(change!.target, /1 test \(0 passed\)/);
+  assert.match(change!.target, /1 open punch item/);
 });

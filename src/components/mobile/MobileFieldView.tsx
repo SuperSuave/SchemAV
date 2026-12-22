@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardCheck,
+  ClipboardList,
   Cpu,
   FilePlus2,
   FileSpreadsheet,
@@ -74,6 +75,7 @@ interface MobileFieldViewProps {
   onOpenBom: () => void;
   onOpenRack: () => void;
   onOpenAsBuiltReport: () => void;
+  onOpenFieldTestPlan: () => void;
   onOpenTemplatesModal: () => void;
   onOpenTerminationLibrary: (detailId?: string, context?: TerminationContextCable) => void;
   onNewProject: () => void;
@@ -103,6 +105,7 @@ export const MobileFieldView: React.FC<MobileFieldViewProps> = ({
   onOpenBom,
   onOpenRack,
   onOpenAsBuiltReport,
+  onOpenFieldTestPlan,
   onOpenTemplatesModal,
   onOpenTerminationLibrary,
   onNewProject,
@@ -967,6 +970,12 @@ export const MobileFieldView: React.FC<MobileFieldViewProps> = ({
                   sub: 'Commissioning report & sign-off PDF',
                   icon: ClipboardCheck,
                   onClick: onOpenAsBuiltReport,
+                },
+                {
+                  label: 'Field Test Plan & Punch List',
+                  sub: 'Planned tests, pass/fail results, photos & open issues',
+                  icon: ClipboardList,
+                  onClick: onOpenFieldTestPlan,
                 },
                 ...(onOpenQrLabels
                   ? [

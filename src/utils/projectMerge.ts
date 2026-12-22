@@ -12,6 +12,7 @@ import {
   mergeDeviceCommissioningRecords,
 } from './commissioning';
 import { mergeAnnotationLists } from './review';
+import { mergeFieldTestPlans } from './fieldTestPlan';
 
 export interface ProjectBundle {
   version?: string;
@@ -98,6 +99,7 @@ export interface MergeResultSummary {
   revisionsAdded: number;
   titleBlockUpdated: boolean;
   signOffUpdated: boolean;
+  fieldTestPlanUpdated: boolean;
 }
 
 export interface ProjectMergeResult {
@@ -562,6 +564,7 @@ export function applyProjectMerge(
     revisionsAdded: 0,
     titleBlockUpdated: false,
     signOffUpdated: false,
+    fieldTestPlanUpdated: false,
   };
 
   // First pass: apply devices, symbols, annotations, and sheet additions so all target device IDs exist
@@ -815,6 +818,20 @@ export function applyProjectMerge(
   // only when the local project has none yet.
   if (!nextMetadata.bomEstimating && incomingMetadata.bomEstimating) {
     nextMetadata.bomEstimating = deepClone(incomingMetadata.bomEstimating);
+  }
+
+  // Field test plans merge additively: new tests and punch items from either peer are
+  // kept, shared records pick the newer edit, and evidence photos are combined.
+  const mergedFieldTestPlan = mergeFieldTestPlans(
+    nextMetadata.fieldTestPlan,
+    incomingMetadata.fieldTestPlan
+  );
+  if (
+    mergedFieldTestPlan &&
+    JSON.stringify(mergedFieldTestPlan) !== JSON.stringify(nextMetadata.fieldTestPlan)
+  ) {
+    nextMetadata.fieldTestPlan = mergedFieldTestPlan;
+    summary.fieldTestPlanUpdated = true;
   }
 
   return {

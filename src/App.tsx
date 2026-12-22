@@ -23,8 +23,11 @@ import {
   MeasurementSystem,
   PhysicalLayout,
   PreflightRuleId,
+  FieldTestPlan,
+  FieldTestTarget,
 } from './types/cad';
 import {
+  computeCommissioningStats,
   getCableCommissioningStatus,
   getUniqueProjectCables,
   loadPersistedProject,
@@ -115,6 +118,7 @@ import { TemplatesModal } from './components/TemplatesModal';
 import { PdfExportModal } from './components/PdfExportModal';
 import { CollaborationModal } from './components/CollaborationModal';
 import { ReviewModal } from './components/ReviewModal';
+import { FieldTestPlanModal } from './components/FieldTestPlanModal';
 import { ProjectMetadataModal } from './components/ProjectMetadataModal';
 import { SheetManagerModal } from './components/SheetManagerModal';
 import { NewProjectModal } from './components/NewProjectModal';
@@ -190,6 +194,12 @@ import {
   isReviewReadyForApproval,
   summarizeReview,
 } from './utils/review';
+import {
+  getAcceptanceReadiness,
+  getFieldTestPlanSummary,
+  isAcceptedWithOpenWork,
+  resolveFieldTargetSheet,
+} from './utils/fieldTestPlan';
 import {
   computeFitToContentViewport,
   zoomAroundAnchor,
@@ -578,6 +588,7 @@ export default function App() {
   const [isWireLabelStudioOpen, setIsWireLabelStudioOpen] = useState(false);
   const [wireLabelFocusCableId, setWireLabelFocusCableId] = useState<string | null>(null);
   const [isAsBuiltReportOpen, setIsAsBuiltReportOpen] = useState(false);
+  const [isFieldTestPlanOpen, setIsFieldTestPlanOpen] = useState(false);
   const [isTerminationLibraryOpen, setIsTerminationLibraryOpen] = useState(false);
   const [isLocationMapOpen, setIsLocationMapOpen] = useState(false);
   const [isPreflightRulesOpen, setIsPreflightRulesOpen] = useState(false);
@@ -1309,6 +1320,16 @@ export default function App() {
 
   const handleBuildHandoverPackage = useCallback(async () => {
     if (isBuildingHandoverPackage) return;
+    const faultCount = computeCommissioningStats(sheets).faultItems;
+    if (isAcceptedWithOpenWork(metadata, faultCount)) {
+      const readiness = getAcceptanceReadiness(metadata.fieldTestPlan, faultCount);
+      setZoneNotice({
+        message: `Handover package blocked: acceptance is marked Accepted with ${readiness.totalBlockers} open field item${
+          readiness.totalBlockers === 1 ? '' : 's'
+        }. Resolve them or set acceptance to Conditional / In Progress.`,
+      });
+      return;
+    }
     setIsBuildingHandoverPackage(true);
     setZoneNotice({ message: 'Building handover ZIP package...' });
     try {
@@ -2038,6 +2059,10 @@ export default function App() {
 
   // --- DESIGN REVIEW: COMMENTS, REDLINES & APPROVALS ---
   const reviewSummary = useMemo(() => summarizeReview(sheets), [sheets]);
+  const fieldTestPlanSummary = useMemo(
+    () => getFieldTestPlanSummary(metadata.fieldTestPlan),
+    [metadata.fieldTestPlan]
+  );
   const reviewAuthor = team.identity.name?.trim() || 'Team Member';
 
   const invalidateApprovalIfNeeded = useCallback(() => {
@@ -2254,6 +2279,85 @@ export default function App() {
       }
     },
     [activeSheetId, handleFocusDevice, handleFocusCable, sheets]
+  );
+
+  const handleUpdateFieldTestPlan = useCallback(
+    (nextPlan: FieldTestPlan) => {
+      if (!guardEdit()) return;
+      const stamp = nextPlan.updatedAt || new Date().toISOString();
+      const shouldRevokeAcceptance =
+        metadata.commissioningSignOff?.acceptanceStatus === 'accepted' &&
+        getFieldTestPlanSummary(nextPlan).blockers > 0;
+      setMetadata((prev) => ({
+        ...prev,
+        fieldTestPlan: { ...nextPlan, updatedAt: stamp },
+        ...(shouldRevokeAcceptance && prev.commissioningSignOff
+          ? {
+              commissioningSignOff: {
+                ...prev.commissioningSignOff,
+                acceptanceStatus: 'conditional' as const,
+              },
+            }
+          : {}),
+      }));
+      if (shouldRevokeAcceptance) {
+        setZoneNotice({
+          message:
+            'Acceptance status changed to Conditional because open field test or punch items remain.',
+        });
+      }
+    },
+    [guardEdit, metadata.commissioningSignOff?.acceptanceStatus, setMetadata]
+  );
+
+  const handleNavigateFieldTarget = useCallback(
+    (target: FieldTestTarget) => {
+      setIsFieldTestPlanOpen(false);
+      setCurrentTool('select');
+      const sheet = resolveFieldTargetSheet(target, sheets);
+      if (!sheet) {
+        setZoneNotice({ message: 'The linked field test target sheet no longer exists.' });
+        return;
+      }
+      openCanvasView();
+      if (
+        (target.targetType === 'device' || target.targetType === 'port') &&
+        target.deviceId &&
+        sheet.devices.some((device) => device.id === target.deviceId)
+      ) {
+        setWorkspaceMode('commission');
+        handleFocusDevice(target.deviceId, sheet.id);
+        return;
+      }
+      if (
+        target.targetType === 'cable' &&
+        target.cableId &&
+        sheet.cables.some((cable) => cable.id === target.cableId)
+      ) {
+        setWorkspaceMode('commission');
+        handleFocusCable(target.cableId, sheet.id);
+        return;
+      }
+      if (sheet.id !== activeSheetId) setActiveSheetId(sheet.id);
+      setSelectedDeviceIds(new Set());
+      setSelectedCableId(null);
+      setSelectedSymbolId(null);
+      setSelectedLocationGroupId(null);
+      if (target.targetType !== 'sheet') {
+        setZoneNotice({
+          message: `The linked ${
+            target.targetType === 'port' ? 'device port' : target.targetType
+          } is no longer on ${sheet.sheetNumber || 'this sheet'}. Showing the sheet instead.`,
+        });
+      }
+    },
+    [
+      activeSheetId,
+      handleFocusDevice,
+      handleFocusCable,
+      openCanvasView,
+      sheets,
+    ]
   );
 
   const handleStartRedlineFromReview = useCallback(() => {
@@ -3153,6 +3257,7 @@ export default function App() {
           onOpenBom={() => setIsBomOpen(true)}
           onOpenRack={() => setIsRackOpen(true)}
           onOpenAsBuiltReport={() => setIsAsBuiltReportOpen(true)}
+          onOpenFieldTestPlan={() => setIsFieldTestPlanOpen(true)}
           onOpenTemplatesModal={() => setIsTemplatesModalOpen(true)}
           onOpenTerminationLibrary={handleOpenTerminationLibrary}
           onNewProject={() => setIsNewProjectModalOpen(true)}
@@ -3198,6 +3303,7 @@ export default function App() {
             onOpenSheetManager={() => setIsSheetManagerOpen(true)}
             onOpenPdfModal={() => setIsPdfModalOpen(true)}
             onOpenAsBuiltReport={() => setIsAsBuiltReportOpen(true)}
+            onOpenFieldTestPlan={() => setIsFieldTestPlanOpen(true)}
             onOpenWireLabelStudio={() => handleOpenWireLabelStudio()}
             onOpenTemplatesModal={() => setIsTemplatesModalOpen(true)}
             onOpenCableSchedule={() => setIsCableScheduleOpen(true)}
@@ -3320,6 +3426,8 @@ export default function App() {
               onResetCommissioningProgress={handleResetCommissioningProgress}
               onOpenWireLabelStudio={handleOpenWireLabelStudio}
               onOpenAsBuiltReport={() => setIsAsBuiltReportOpen(true)}
+              onOpenFieldTestPlan={() => setIsFieldTestPlanOpen(true)}
+              fieldTestIssueCount={fieldTestPlanSummary.blockers}
               onCollapse={() => setIsCommissionSidebarOpen(false)}
             />
           ) : (
@@ -3835,6 +3943,21 @@ export default function App() {
         sheets={sheets}
         metadata={metadata}
         onUpdateMetadata={setMetadata}
+      />
+
+      {/* Field Test Plan & Punch List Modal */}
+      <FieldTestPlanModal
+        isOpen={isFieldTestPlanOpen}
+        onClose={() => setIsFieldTestPlanOpen(false)}
+        sheets={sheets}
+        activeSheetId={activeSheetId}
+        metadata={metadata}
+        canEdit={!isViewerRole}
+        author={reviewAuthor}
+        selectedDeviceId={selectedDeviceId}
+        selectedCableId={selectedCableId}
+        onChangePlan={handleUpdateFieldTestPlan}
+        onNavigateToTarget={handleNavigateFieldTarget}
       />
 
       {/* Connector Termination Standards Library (C-01 / C-02 Details 101–132) */}

@@ -12,6 +12,7 @@ import {
 import { CanvasSheet, ProjectCommissioningSignOff, ProjectMetadata } from '../types/cad';
 import { computeCommissioningStats } from '../utils/commissioning';
 import { exportAsBuiltReportPdf } from '../utils/asBuiltPdfExport';
+import { getAcceptanceReadiness, getFieldTestPlanSummary } from '../utils/fieldTestPlan';
 import { AppModal } from './ui/HeroHelpers';
 
 interface AsBuiltReportModalProps {
@@ -30,6 +31,15 @@ export const AsBuiltReportModal: React.FC<AsBuiltReportModalProps> = ({
   onUpdateMetadata,
 }) => {
   const stats = useMemo(() => computeCommissioningStats(sheets), [sheets]);
+  const fieldSummary = useMemo(
+    () => getFieldTestPlanSummary(metadata.fieldTestPlan),
+    [metadata.fieldTestPlan]
+  );
+  const readiness = useMemo(
+    () => getAcceptanceReadiness(metadata.fieldTestPlan, stats.faultItems),
+    [metadata.fieldTestPlan, stats.faultItems]
+  );
+  const hasAcceptanceBlockers = !readiness.ready;
   const [signOff, setSignOff] = useState<ProjectCommissioningSignOff>(() => ({
     leadTechnician: metadata.commissioningSignOff?.leadTechnician || metadata.engineer || '',
     clientRepresentative: metadata.commissioningSignOff?.clientRepresentative || '',
@@ -39,6 +49,8 @@ export const AsBuiltReportModal: React.FC<AsBuiltReportModalProps> = ({
     acceptanceStatus: metadata.commissioningSignOff?.acceptanceStatus || 'in-progress',
     generalNotes: metadata.commissioningSignOff?.generalNotes || '',
   }));
+  const acceptanceBlocked =
+    signOff.acceptanceStatus === 'accepted' && hasAcceptanceBlockers;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -54,6 +66,7 @@ export const AsBuiltReportModal: React.FC<AsBuiltReportModalProps> = ({
   }, [isOpen, metadata]);
 
   const handleSaveAndExport = () => {
+    if (acceptanceBlocked) return;
     const nextMeta: ProjectMetadata = {
       ...metadata,
       commissioningSignOff: signOff,
@@ -68,14 +81,20 @@ export const AsBuiltReportModal: React.FC<AsBuiltReportModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title="As-Built Commissioning Sign-Off Report PDF"
-      subtitle="Formal handover package: progress sign-off, cable variance, asset register & punch-list"
+      subtitle="Formal handover package: sign-off, cable variance, asset register, field test results & punch-list"
       icon={<ClipboardCheck className="w-4 h-4 text-emerald-400" />}
       maxWidthClass="max-w-2xl"
       footer={
         <>
-          <span className="text-xs font-mono tabular-nums text-muted">
-            4-Section Vector PDF · {stats.verifiedItems}/{stats.totalItems} verified ·{' '}
-            {stats.faultItems} open fault{stats.faultItems === 1 ? '' : 's'}
+          <span className="text-[11px] leading-snug font-mono tabular-nums text-muted">
+            <span className="block">
+              5-Section Vector PDF · {stats.verifiedItems}/{stats.totalItems} verified
+            </span>
+            <span className="block">
+              {fieldSummary.passed}/{fieldSummary.totalTests} tests passed ·{' '}
+              {fieldSummary.activePunch} open punch · {stats.faultItems} open fault
+              {stats.faultItems === 1 ? '' : 's'}
+            </span>
           </span>
           <div className="flex items-center gap-2 shrink-0">
             <Button size="sm" variant="ghost" onPress={onClose}>
@@ -85,6 +104,7 @@ export const AsBuiltReportModal: React.FC<AsBuiltReportModalProps> = ({
               size="sm"
               variant="primary"
               onPress={handleSaveAndExport}
+              isDisabled={acceptanceBlocked}
               className="gap-1.5 whitespace-nowrap"
             >
               <FileDown className="w-3.5 h-3.5" />
@@ -96,7 +116,7 @@ export const AsBuiltReportModal: React.FC<AsBuiltReportModalProps> = ({
     >
       <div className="space-y-5 text-xs">
         {/* Readiness Summary Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pb-1">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pb-1">
           <div className="p-3 rounded-lg bg-background/80 border border-border">
             <div className="text-[10.5px] text-muted">Completion</div>
             <div className="font-mono text-lg font-bold text-emerald-400 tabular-nums mt-0.5">
@@ -116,6 +136,27 @@ export const AsBuiltReportModal: React.FC<AsBuiltReportModalProps> = ({
             </div>
           </div>
           <div className="p-3 rounded-lg bg-background/80 border border-border">
+            <div className="text-[10.5px] text-muted">Tests Passed</div>
+            <div className="font-mono text-lg font-bold text-foreground tabular-nums mt-0.5">
+              {fieldSummary.passed}/{fieldSummary.totalTests}
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-background/80 border border-border">
+            <div className="text-[10.5px] text-muted">Open Punch / Incomplete Tests</div>
+            <div
+              className={`font-mono text-lg font-bold tabular-nums mt-0.5 flex items-center gap-1.5 ${
+                fieldSummary.blockers > 0 ? 'text-amber-400' : 'text-emerald-400'
+              }`}
+            >
+              {fieldSummary.blockers > 0 ? (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              )}
+              <span>{fieldSummary.blockers}</span>
+            </div>
+          </div>
+          <div className="p-3 rounded-lg bg-background/80 border border-border">
             <div className="text-[10.5px] text-muted">Open Faults</div>
             <div
               className={`font-mono text-lg font-bold tabular-nums mt-0.5 flex items-center gap-1.5 ${
@@ -131,6 +172,36 @@ export const AsBuiltReportModal: React.FC<AsBuiltReportModalProps> = ({
             </div>
           </div>
         </div>
+
+        {hasAcceptanceBlockers && (
+          <div
+            role="alert"
+            className={`flex items-start gap-2 p-2.5 rounded-lg border text-[11px] leading-snug ${
+              acceptanceBlocked
+                ? 'border-rose-500/50 bg-rose-500/10 text-rose-200'
+                : 'border-amber-500/45 bg-amber-500/10 text-amber-200'
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+            <div>
+              <div className="font-semibold">
+                {acceptanceBlocked
+                  ? 'Cannot export as Accepted while open field work remains.'
+                  : 'Open field work remains before final acceptance.'}
+              </div>
+              <div className="mt-0.5 opacity-90">
+                {readiness.openPunchItems} open punch item
+                {readiness.openPunchItems === 1 ? '' : 's'},{' '}
+                {readiness.incompleteTests} incomplete test
+                {readiness.incompleteTests === 1 ? '' : 's'} ({readiness.failedTests} failed,{' '}
+                {readiness.blockedTests} blocked, {readiness.plannedTests} planned), and{' '}
+                {readiness.commissioningFaults} open commissioning fault
+                {readiness.commissioningFaults === 1 ? '' : 's'}. Resolve them in Field Test Plan &amp;
+                Punch List, or export as Conditional / In Progress.
+              </div>
+            </div>
+          </div>
+        )}
 
         <Separator />
 
@@ -206,7 +277,9 @@ export const AsBuiltReportModal: React.FC<AsBuiltReportModalProps> = ({
                     | 'conditional'
                     | 'accepted'
                     | undefined;
-                  if (first) setSignOff({ ...signOff, acceptanceStatus: first });
+                  if (!first) return;
+                  if (first === 'accepted' && hasAcceptanceBlockers) return;
+                  setSignOff({ ...signOff, acceptanceStatus: first });
                 }}
                 className="w-full !grid grid-cols-3 gap-0.5 bg-background p-0.5 rounded-lg border border-border"
               >
@@ -224,6 +297,7 @@ export const AsBuiltReportModal: React.FC<AsBuiltReportModalProps> = ({
                 </ToggleButton>
                 <ToggleButton
                   id="accepted"
+                  isDisabled={hasAcceptanceBlockers && signOff.acceptanceStatus !== 'accepted'}
                   className="w-full h-7 px-1.5 text-[10.5px] rounded-md justify-center whitespace-nowrap data-[selected]:bg-emerald-500/20 data-[selected]:text-emerald-300"
                 >
                   Accepted
@@ -282,7 +356,16 @@ export const AsBuiltReportModal: React.FC<AsBuiltReportModalProps> = ({
               <div className="font-mono text-[10px] text-rose-400">SECTION 04</div>
               <div className="font-medium text-foreground mt-0.5">Open Punch-List &amp; Faults</div>
               <div className="text-[11px] text-muted mt-0.5">
-                All Fault / Re-Term cables and hardware exceptions grouped by drawing sheet.
+                Open field punch items plus Fault / Re-Term cables and hardware exceptions grouped by
+                drawing sheet.
+              </div>
+            </div>
+            <div className="p-2.5 rounded-lg bg-background/60 border border-border/80 sm:col-span-2">
+              <div className="font-mono text-[10px] text-emerald-400">SECTION 05</div>
+              <div className="font-medium text-foreground mt-0.5">Field Test Plan &amp; Results</div>
+              <div className="text-[11px] text-muted mt-0.5">
+                Planned tests, pass/fail/blocked results, actual readings, technicians &amp; photo
+                evidence counts.
               </div>
             </div>
           </div>

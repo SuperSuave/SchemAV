@@ -28,6 +28,7 @@ interface CommissioningEvidenceSectionProps {
   capturedBy?: string;
   onChange: (evidence: CommissioningEvidence[]) => void;
   compact?: boolean;
+  readOnly?: boolean;
 }
 
 export const CommissioningEvidenceSection: React.FC<CommissioningEvidenceSectionProps> = ({
@@ -36,6 +37,7 @@ export const CommissioningEvidenceSection: React.FC<CommissioningEvidenceSection
   capturedBy,
   onChange,
   compact = false,
+  readOnly = false,
 }) => {
   const [busyKind, setBusyKind] = useState<CommissioningEvidenceKind | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -215,7 +217,9 @@ export const CommissioningEvidenceSection: React.FC<CommissioningEvidenceSection
     <div
       data-testid="commissioning-evidence-section"
       tabIndex={0}
-      onPaste={(event) => void handlePaste(event)}
+      onPaste={(event) => {
+        if (!readOnly) void handlePaste(event);
+      }}
       className="space-y-2.5 outline-none rounded-lg focus-visible:ring-1 focus-visible:ring-sky-500/60"
     >
       <div className="flex items-center justify-between gap-2">
@@ -231,7 +235,7 @@ export const CommissioningEvidenceSection: React.FC<CommissioningEvidenceSection
         )}
       </div>
 
-      {closeoutNeeded && (
+      {closeoutNeeded && !readOnly && (
         <p
           role="status"
           className={`text-[11px] leading-relaxed px-2.5 py-2 rounded-lg border ${
@@ -269,14 +273,16 @@ export const CommissioningEvidenceSection: React.FC<CommissioningEvidenceSection
                 </span>
                 <Maximize2 className="absolute right-1 top-1 w-3 h-3 text-white drop-shadow" />
               </button>
-              <button
-                type="button"
-                onClick={() => handleRemove(item.id)}
-                aria-label={`Remove ${EVIDENCE_KIND_LABELS[item.kind]} evidence`}
-                className="absolute right-1 bottom-1 w-5 h-5 rounded bg-black/70 text-rose-300 hover:text-rose-100 flex items-center justify-center cursor-pointer"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => handleRemove(item.id)}
+                  aria-label={`Remove ${EVIDENCE_KIND_LABELS[item.kind]} evidence`}
+                  className="absolute right-1 bottom-1 w-5 h-5 rounded bg-black/70 text-rose-300 hover:text-rose-100 flex items-center justify-center cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              )}
               <div className="px-1.5 py-1 text-[9px] font-mono text-muted truncate">
                 {formatEvidenceTimestamp(item.capturedAt)}
               </div>
@@ -314,7 +320,7 @@ export const CommissioningEvidenceSection: React.FC<CommissioningEvidenceSection
         </div>
       )}
 
-      {signatureOpen && (
+      {signatureOpen && !readOnly && (
         <div className="p-2.5 rounded-lg border border-sky-500/40 bg-background space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-foreground flex items-center gap-1.5">
@@ -367,6 +373,11 @@ export const CommissioningEvidenceSection: React.FC<CommissioningEvidenceSection
         </div>
       )}
 
+      {!readOnly && evidence.length === 0 && (
+        <p className="text-[10px] text-muted">No evidence attached.</p>
+      )}
+
+      {!readOnly && (
       <div className="flex flex-wrap items-center gap-1.5">
         <input
           ref={photoInputRef}
@@ -445,14 +456,17 @@ export const CommissioningEvidenceSection: React.FC<CommissioningEvidenceSection
           <span>Signature</span>
         </Button>
       </div>
-      {error && (
+      )}
+      {error && !readOnly && (
         <p role="alert" className="text-[11px] text-amber-300">
           {error}
         </p>
       )}
-      <p className="text-[10px] text-muted leading-relaxed">
-        Evidence is compressed and saved offline with the project, then synced with team updates.
-      </p>
+      {!readOnly && (
+        <p className="text-[10px] text-muted leading-relaxed">
+          Evidence is compressed and saved offline with the project, then synced with team updates.
+        </p>
+      )}
     </div>
   );
 };

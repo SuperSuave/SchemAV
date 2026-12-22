@@ -5,7 +5,12 @@ import {
   applyProjectMerge,
   parseProjectBundle,
 } from './projectMerge';
-import { CanvasSheet, PlacedDevice, ProjectMetadata } from '../types/cad';
+import { CanvasSheet, FieldTestPlan, PlacedDevice, ProjectMetadata } from '../types/cad';
+import {
+  createFieldTestCase,
+  createPunchItem,
+  setFieldTestStatus,
+} from './fieldTestPlan';
 
 function makeDevice(id: string, name: string, x = 100, y = 100): PlacedDevice {
   return {
@@ -509,4 +514,88 @@ test('sign-off merge propagates revocations and newer signers while blocking app
   );
   assert.equal(repeatResult.metadata.signOff?.signed, false);
   assert.equal(repeatResult.summary.signOffUpdated, false);
+});
+
+test('applyProjectMerge merges field test plans additively and reports plan updates', () => {
+  const now = new Date('2026-12-22T10:00:00.000Z');
+  const later = new Date('2026-12-22T11:00:00.000Z');
+  const target = { sheetId: 'sheet-audio', targetType: 'sheet' as const };
+  const localShared = createFieldTestCase({
+    id: 'ft-shared',
+    title: 'Shared field test',
+    target,
+    now,
+  });
+  const remoteShared = setFieldTestStatus(
+    createFieldTestCase({ id: 'ft-shared', title: 'Shared field test', target, now }),
+    'passed',
+    'Dana',
+    'Verified',
+    later
+  );
+  const remoteOnly = createFieldTestCase({
+    id: 'ft-remote',
+    title: 'Remote field test',
+    target,
+    now: later,
+  });
+  const remotePunch = createPunchItem({
+    id: 'pi-remote',
+    title: 'Remote punch item',
+    target,
+    severity: 'high',
+    now: later,
+  });
+  const localPlan: FieldTestPlan = {
+    tests: [localShared],
+    punchItems: [],
+    updatedAt: now.toISOString(),
+  };
+  const remotePlan: FieldTestPlan = {
+    tests: [remoteShared, remoteOnly],
+    punchItems: [remotePunch],
+    updatedAt: later.toISOString(),
+  };
+  const localMeta = makeBaseMetadata();
+  localMeta.fieldTestPlan = localPlan;
+  const remoteMeta = makeBaseMetadata();
+  remoteMeta.fieldTestPlan = remotePlan;
+
+  const analysis = analyzeProjectMerge(makeBaseSheets(), localMeta, makeBaseSheets(), remoteMeta);
+  const options = {
+    sheetActions: analysis.defaultSheetActions,
+    mergeRevisions: analysis.defaultMergeRevisions,
+    updateTitleBlock: analysis.defaultUpdateTitleBlock,
+    adoptSignOff: analysis.defaultAdoptSignOff,
+  };
+  const result = applyProjectMerge(makeBaseSheets(), localMeta, makeBaseSheets(), remoteMeta, options);
+  assert.equal(result.summary.fieldTestPlanUpdated, true);
+  assert.equal(result.metadata.fieldTestPlan?.tests.length, 2);
+  const shared = result.metadata.fieldTestPlan?.tests.find((test) => test.id === 'ft-shared');
+  assert.equal(shared?.status, 'passed');
+  assert.equal(shared?.testedBy, 'Dana');
+  assert.equal(result.metadata.fieldTestPlan?.punchItems.length, 1);
+  assert.equal(result.metadata.fieldTestPlan?.punchItems[0].id, 'pi-remote');
+
+  const repeatAnalysis = analyzeProjectMerge(
+    result.sheets,
+    result.metadata,
+    result.sheets,
+    remoteMeta
+  );
+  const repeat = applyProjectMerge(
+    result.sheets,
+    result.metadata,
+    result.sheets,
+    remoteMeta,
+    {
+      sheetActions: repeatAnalysis.defaultSheetActions,
+      mergeRevisions: repeatAnalysis.defaultMergeRevisions,
+      updateTitleBlock: repeatAnalysis.defaultUpdateTitleBlock,
+      adoptSignOff: repeatAnalysis.defaultAdoptSignOff,
+    }
+  );
+  assert.equal(repeat.summary.fieldTestPlanUpdated, false);
+  assert.equal(repeat.metadata.fieldTestPlan?.tests.length, 2);
+  assert.equal(repeat.metadata.fieldTestPlan?.punchItems.length, 1);
 });

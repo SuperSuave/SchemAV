@@ -6,6 +6,7 @@ import {
   ProjectMetadata,
 } from '../types/cad';
 import { ProjectSnapshot } from './projectHistory';
+import { getFieldTestPlanSummary } from './fieldTestPlan';
 
 export type DiffChangeKind = 'added' | 'removed' | 'moved' | 'changed' | 'unchanged';
 
@@ -635,6 +636,27 @@ function describePreflight(preflight: ProjectMetadata['preflight']): string {
   return disabledCount > 0 ? plural(disabledCount, 'disabled rule') : 'No exceptions';
 }
 
+function describeFieldTestPlan(plan: ProjectMetadata['fieldTestPlan']): string {
+  if (!plan) return 'Not set';
+  const summary = getFieldTestPlanSummary(plan);
+  const parts: string[] = [];
+  if (summary.totalTests > 0) {
+    parts.push(
+      `${plural(summary.totalTests, 'test')} (${summary.passed} passed${
+        summary.failed > 0 ? `, ${summary.failed} failed` : ''
+      })`
+    );
+  }
+  if (summary.totalPunch > 0) {
+    parts.push(
+      `${plural(summary.activePunch, 'open punch item')}${
+        summary.resolvedPunch > 0 ? `, ${summary.resolvedPunch} resolved` : ''
+      }`
+    );
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Empty plan';
+}
+
 function describeBomEstimating(bom: ProjectMetadata['bomEstimating']): string {
   if (!bom) return 'Default';
   const parts: string[] = [];
@@ -708,6 +730,14 @@ function buildProjectChanges(
     describeCommissioningSignOff(target.metadata.commissioningSignOff)
   );
   addComplexChange(
+    'fieldTestPlan',
+    'Field test plan & punch list',
+    current.metadata.fieldTestPlan,
+    target.metadata.fieldTestPlan,
+    describeFieldTestPlan(current.metadata.fieldTestPlan),
+    describeFieldTestPlan(target.metadata.fieldTestPlan)
+  );
+  addComplexChange(
     'physicalLayout',
     'Location map and length settings',
     current.metadata.physicalLayout,
@@ -771,6 +801,7 @@ function buildProjectChanges(
     'revisions',
     'signOff',
     'commissioningSignOff',
+    'fieldTestPlan',
     'physicalLayout',
     'preflight',
     'bomEstimating',

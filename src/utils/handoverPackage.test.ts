@@ -102,6 +102,8 @@ test('buildHandoverPackage packs drawings, schedules, reports, project file and 
   assert.ok(result.files.some((f) => f.startsWith('01_Drawings/') && f.endsWith('.pdf')));
   assert.ok(result.files.includes('02_Schedules/Cable_Schedule.csv'));
   assert.ok(result.files.includes('02_Schedules/Bill_of_Materials_Equipment.csv'));
+  assert.ok(result.files.includes('02_Schedules/Field_Test_Plan.csv'));
+  assert.ok(result.files.includes('02_Schedules/Punch_List.csv'));
   assert.ok(result.files.includes('04_Reports/AsBuilt_Commissioning_Report.pdf'));
   assert.ok(result.files.includes('04_Reports/Location_Map_and_Routes.pdf'));
   assert.ok(result.files.some((f) => f.startsWith('05_Project/') && f.endsWith('.schemav.json')));

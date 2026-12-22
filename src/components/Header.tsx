@@ -18,6 +18,7 @@ import {
   ChevronDown,
   Tag,
   ClipboardCheck,
+  ClipboardList,
   Wrench,
   Minus,
   Square,
@@ -56,6 +57,7 @@ interface HeaderProps {
   onOpenSheetManager: () => void;
   onOpenPdfModal: () => void;
   onOpenAsBuiltReport: () => void;
+  onOpenFieldTestPlan: () => void;
   onOpenWireLabelStudio: () => void;
   onOpenTemplatesModal: () => void;
   onOpenCableSchedule: () => void;
@@ -109,6 +111,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSheetManager,
   onOpenPdfModal,
   onOpenAsBuiltReport,
+  onOpenFieldTestPlan,
   onOpenWireLabelStudio,
   onOpenTemplatesModal,
   onOpenCableSchedule,
@@ -227,6 +230,9 @@ export const Header: React.FC<HeaderProps> = ({
         break;
       case 'field-qr':
         onOpenQrLabels();
+        break;
+      case 'field-test-plan':
+        onOpenFieldTestPlan();
         break;
     }
   };
@@ -627,6 +633,21 @@ export const Header: React.FC<HeaderProps> = ({
                       <div className="font-medium truncate">Preflight Rules</div>
                       <div className="text-[10px] text-muted truncate">
                         Addressing, PoE, video &amp; power checks
+                      </div>
+                    </div>
+                  </div>
+                </Dropdown.Item>
+                <Dropdown.Item
+                  id="field-test-plan"
+                  textValue="Field Test Plan and Punch List"
+                  className={MENU_ITEM_CLASS}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <ClipboardList className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">Field Tests &amp; Punch List</div>
+                      <div className="text-[10px] text-muted truncate">
+                        Planned tests, pass/fail results, photos &amp; open issues
                       </div>
                     </div>
                   </div>

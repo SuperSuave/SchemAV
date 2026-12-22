@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { CanvasSheet, EuroblockDisplayMode, ProjectMetadata } from '../types/cad';
 import { exportProjectToPdf, PdfExportOptions } from '../utils/pdfExport';
+import { computeCommissioningStats } from '../utils/commissioning';
+import { getAcceptanceReadiness } from '../utils/fieldTestPlan';
 import { collectProjectTerminationUsage } from '../data/terminationDetails';
 import { computeTerminationDetailPageCount } from '../utils/terminationPdfExport';
 import {
@@ -95,6 +97,15 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
 
   const [isExporting, setIsExporting] = useState(false);
   const [formMeta, setFormMeta] = useState<ProjectMetadata>(metadata);
+  const asBuiltFaultCount = useMemo(() => computeCommissioningStats(sheets).faultItems, [sheets]);
+  const asBuiltReadiness = useMemo(
+    () => getAcceptanceReadiness(formMeta.fieldTestPlan, asBuiltFaultCount),
+    [formMeta.fieldTestPlan, asBuiltFaultCount]
+  );
+  const asBuiltAcceptanceBlocked =
+    includeAsBuiltReport &&
+    formMeta.commissioningSignOff?.acceptanceStatus === 'accepted' &&
+    !asBuiltReadiness.ready;
 
   useEffect(() => {
     if (isOpen) {
@@ -264,7 +275,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
   };
 
   const handleExport = () => {
-    if (!resolvedPage.isValid || selectedSheetIds.length === 0) return;
+    if (!resolvedPage.isValid || selectedSheetIds.length === 0 || asBuiltAcceptanceBlocked) return;
     setIsExporting(true);
     onUpdateMetadata(formMeta);
 
@@ -328,7 +339,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
     terminationDetailPageCount,
   ]);
 
-  const totalPages = paginationSummary.totalNumberedPages + (includeAsBuiltReport ? 4 : 0);
+  const totalPages = paginationSummary.totalNumberedPages + (includeAsBuiltReport ? 5 : 0);
 
   // Per-sheet print-fit audit for the active page size
   const sheetFitStatusById = useMemo(() => {
@@ -408,7 +419,12 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
               size="sm"
               variant="primary"
               onPress={handleExport}
-              isDisabled={isExporting || !resolvedPage.isValid || selectedSheetIds.length === 0}
+              isDisabled={
+                isExporting ||
+                !resolvedPage.isValid ||
+                selectedSheetIds.length === 0 ||
+                asBuiltAcceptanceBlocked
+              }
               className="gap-1.5 whitespace-nowrap shrink-0"
             >
               <FileDown className="w-3.5 h-3.5" />
@@ -988,8 +1004,15 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                   isSelected={includeAsBuiltReport}
                   onChange={setIncludeAsBuiltReport}
                   label="Include As-Built Commissioning Report"
-                  description="Sign-off summary, length variance, asset register & punch-list"
+                  description="Sign-off summary, length variance, asset register, field tests & punch-list"
                 />
+                {asBuiltAcceptanceBlocked && (
+                  <p role="alert" className="mt-2 text-[11px] leading-snug text-rose-300">
+                    Acceptance is marked Accepted, but {asBuiltReadiness.totalBlockers} open field item
+                    {asBuiltReadiness.totalBlockers === 1 ? '' : 's'} remain. Resolve them or change the
+                    acceptance status in the As-Built modal before including this report.
+                  </p>
+                )}
               </Surface>
             </div>
           </div>

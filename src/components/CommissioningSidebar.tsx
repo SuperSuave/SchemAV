@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   ClipboardCheck,
+  ClipboardList,
   FileDown,
   Lock,
   RotateCcw,
@@ -46,6 +47,8 @@ interface CommissioningSidebarProps {
   onResetCommissioningProgress: () => void;
   onOpenWireLabelStudio: (preselectedCableId?: string) => void;
   onOpenAsBuiltReport: () => void;
+  onOpenFieldTestPlan: () => void;
+  fieldTestIssueCount?: number;
   onCollapse?: () => void;
 }
 
@@ -62,6 +65,8 @@ export const CommissioningSidebar: React.FC<CommissioningSidebarProps> = ({
   onResetCommissioningProgress,
   onOpenWireLabelStudio,
   onOpenAsBuiltReport,
+  onOpenFieldTestPlan,
+  fieldTestIssueCount = 0,
   onCollapse,
 }) => {
   const [search, setSearch] = useState('');
@@ -468,6 +473,22 @@ export const CommissioningSidebar: React.FC<CommissioningSidebarProps> = ({
             <span>{confirmReset ? 'Confirm?' : 'Reset'}</span>
           </Button>
         </div>
+
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={onOpenFieldTestPlan}
+          aria-label="Open Field Test Plan and Punch List"
+          className="w-full h-8 px-2 text-[11px] font-medium rounded-lg border border-border whitespace-nowrap gap-1.5"
+        >
+          <ClipboardList className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span>Field Tests &amp; Punch List</span>
+          {fieldTestIssueCount > 0 && (
+            <span className="ml-auto min-w-5 h-4 px-1 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-mono flex items-center justify-center">
+              {fieldTestIssueCount}
+            </span>
+          )}
+        </Button>
 
         <div className="grid grid-cols-2 gap-1.5">
           <Button

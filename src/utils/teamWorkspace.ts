@@ -290,6 +290,7 @@ function formatTeamMergeSummary(summary: MergeResultSummary): string {
   if (summary.revisionsAdded > 0) parts.push(`${summary.revisionsAdded} revision${summary.revisionsAdded === 1 ? '' : 's'}`);
   if (summary.titleBlockUpdated) parts.push('title block updated');
   if (summary.signOffUpdated) parts.push('sign-off updated');
+  if (summary.fieldTestPlanUpdated) parts.push('field test plan updated');
   return parts.length > 0 ? parts.join(', ') : 'Project data merged';
 }
 
@@ -379,7 +380,8 @@ export function mergeTeamProjectState(
       summary.revisionsAdded >
       0 ||
     summary.titleBlockUpdated ||
-    summary.signOffUpdated;
+    summary.signOffUpdated ||
+    summary.fieldTestPlanUpdated;
 
   const afterHash = createProjectSnapshotHash(merged.metadata, merged.sheets);
   if (!meaningfulMerge && !bomAdopted && !layoutAdopted) {

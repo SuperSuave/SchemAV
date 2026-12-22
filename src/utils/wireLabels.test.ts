@@ -15,6 +15,7 @@ import {
 } from './wireLabels';
 import { createAsBuiltReportPdf } from './asBuiltPdfExport';
 import { getUniqueProjectCables } from './commissioning';
+import { createFieldTestCase, createPunchItem, setFieldTestStatus } from './fieldTestPlan';
 import { PROJECT_TEMPLATES } from '../data/templates';
 
 test('defaults match AVIXA F501.01 and Panduit PanTher LS8EQ standards (8 pt, Auto repeat)', () => {
@@ -143,5 +144,54 @@ test('generates vector PDF wire-label sheets, LS8EQ reference PDF, and As-Built 
   assert.ok(refDoc.getNumberOfPages() >= 1);
 
   const asBuiltDoc = createAsBuiltReportPdf(tpl.sheets, tpl.metadata);
-  assert.ok(asBuiltDoc.getNumberOfPages() >= 4);
+  assert.ok(asBuiltDoc.getNumberOfPages() >= 5);
+
+  const now = new Date('2026-12-22T10:00:00.000Z');
+  const target = { sheetId: tpl.sheets[0].id, targetType: 'sheet' as const };
+  const failedTest = setFieldTestStatus(
+    createFieldTestCase({
+      title: 'Verify HDMI signal at display',
+      target,
+      category: 'signal',
+      expectedResult: '1080p60 locks',
+      now,
+    }),
+    'failed',
+    'Dana',
+    'No signal observed',
+    now
+  );
+  const passedTest = setFieldTestStatus(
+    createFieldTestCase({
+      id: 'ft-pass',
+      title: 'Verify device power',
+      target,
+      category: 'functional',
+      now,
+    }),
+    'passed',
+    'Dana',
+    'Power LED green',
+    now
+  );
+  const asBuiltWithPlan = createAsBuiltReportPdf(tpl.sheets, {
+    ...tpl.metadata,
+    fieldTestPlan: {
+      tests: [failedTest, passedTest],
+      punchItems: [
+        createPunchItem({
+          title: 'Re-terminate HDMI at display',
+          target,
+          severity: 'high',
+          assignedTo: 'Alex',
+          now,
+        }),
+      ],
+      updatedAt: now.toISOString(),
+    },
+  });
+  assert.ok(asBuiltWithPlan.getNumberOfPages() >= 5);
+  assert.ok(
+    asBuiltWithPlan.output('arraybuffer').byteLength > asBuiltDoc.output('arraybuffer').byteLength
+  );
 });

@@ -15,6 +15,17 @@ import {
   getProjectDevices,
   getUniqueProjectCables,
 } from './commissioning';
+import {
+  FIELD_TEST_STATUS_META,
+  PUNCH_SEVERITY_META,
+  PUNCH_STATUS_META,
+  formatFieldDate,
+  getFieldTestPlan,
+  getFieldTestPlanSummary,
+  resolveFieldTargetLabel,
+  resolveFieldTargetSheetLabel,
+  sortPunchItems,
+} from './fieldTestPlan';
 
 export interface AsBuiltAppendOptions {
   /** If true, adds a new page before writing the first section (used when appending to an existing PDF) */
@@ -31,11 +42,12 @@ function fitText(text: string, maxChars: number): string {
 }
 
 /**
- * Appends the 4-section As-Built Commissioning Sign-Off Report onto a jsPDF instance:
+ * Appends the 5-section As-Built Commissioning Sign-Off Report onto a jsPDF instance:
  * 1. Executive Progress Summary + Lead Technician & Client Representative sign-off blocks
  * 2. Cable Verification & Measured Length Variance Schedule
  * 3. Device Asset Register (Tag, Model, Location, Status, Serial #, MAC, Firmware, IP)
- * 4. Open Punch-List & Remediation Log (Fault items grouped by sheet)
+ * 4. Open Punch-List & Remediation Log (Field punch items and fault items grouped by sheet)
+ * 5. Field Test Plan & Results (Planned tests, pass/fail results, technicians, evidence counts)
  */
 export function appendAsBuiltReportPages(
   doc: jsPDF,
@@ -306,7 +318,7 @@ export function appendAsBuiltReportPages(
       'Acknowledges as-built system performance and handover documentation'
     );
 
-    drawFooter('Section 1 of 4 · Executive Summary & Sign-Off');
+    drawFooter('Section 1 of 5 · Executive Summary & Sign-Off');
   }
 
   // =========================================================================
@@ -452,7 +464,7 @@ export function appendAsBuiltReportPages(
         ry += rowH;
       });
 
-      drawFooter('Section 2 of 4 · Cable Verification & Variance Schedule');
+      drawFooter('Section 2 of 5 · Cable Verification & Variance Schedule');
     }
   }
 
@@ -558,12 +570,12 @@ export function appendAsBuiltReportPages(
         ry += rowH;
       });
 
-      drawFooter('Section 3 of 4 · As-Built Device Asset Register');
+      drawFooter('Section 3 of 5 · As-Built Device Asset Register');
     }
   }
 
   // =========================================================================
-  // SECTION 4: OPEN PUNCH-LIST & REMEDIATION LOG (FAULT ITEMS GROUPED BY SHEET)
+  // SECTION 4: OPEN PUNCH-LIST & REMEDIATION LOG (FIELD PUNCH ITEMS + FAULT ITEMS)
   // =========================================================================
   {
     const { margin, contentW, h } = getDims();
@@ -571,18 +583,32 @@ export function appendAsBuiltReportPages(
     drawSectionHeader(
       'COM-04',
       'OPEN PUNCH-LIST & REMEDIATION LOG',
-      'All cables and devices currently flagged as Fault / Re-Term grouped by drawing sheet'
+      'Open field punch items plus cables and devices flagged as Fault / Re-Term, grouped by drawing sheet'
     );
 
     const faultRows: {
       sheetNumber: string;
       sheetName: string;
-      kind: 'CABLE' | 'DEVICE';
+      kind: 'PUNCH' | 'CABLE' | 'DEVICE';
       tag: string;
       detail: string;
       tech: string;
       note: string;
     }[] = [];
+
+    const fieldPlan = getFieldTestPlan(metadata);
+    for (const item of sortPunchItems(fieldPlan.punchItems)) {
+      if (item.status === 'resolved') continue;
+      faultRows.push({
+        sheetNumber: resolveFieldTargetSheetLabel(item.target, sheets),
+        sheetName: '',
+        kind: 'PUNCH',
+        tag: resolveFieldTargetLabel(item.target, sheets),
+        detail: `${PUNCH_SEVERITY_META[item.severity]?.label || item.severity} · ${PUNCH_STATUS_META[item.status]?.label || item.status}`,
+        tech: item.assignedTo || '—',
+        note: `${item.title}${item.description ? ` — ${item.description}` : ''}`,
+      });
+    }
 
     for (const sheet of sheets) {
       const seenFaultCablesOnSheet = new Set<string>();
@@ -626,22 +652,22 @@ export function appendAsBuiltReportPages(
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10);
       doc.setTextColor(6, 95, 70);
-      doc.text('0 OPEN FAULTS — READY FOR CLIENT SIGN-OFF', margin + contentW / 2, y + 10.5, {
+      doc.text('0 OPEN PUNCH ITEMS OR FAULTS', margin + contentW / 2, y + 10.5, {
         align: 'center',
       });
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(4, 120, 87);
       doc.text(
-        'No cables or devices are currently flagged with Fault / Re-Term status across any drawing sheet.',
+        'No open field punch items or Fault / Re-Term cables and devices remain. See Section 5 for field test status.',
         margin + contentW / 2,
         y + 17,
         { align: 'center' }
       );
     } else {
-      const colRatios = [0.13, 0.09, 0.13, 0.22, 0.10, 0.33];
+      const colRatios = [0.11, 0.08, 0.20, 0.17, 0.10, 0.34];
       const colWidths = colRatios.map((r) => r * contentW);
-      const headers = ['SHEET', 'TYPE', 'ID / TAG', 'DESCRIPTION', 'TECH', 'FAULT & REMEDIATION NOTE'];
+      const headers = ['SHEET', 'TYPE', 'TARGET / TAG', 'DESCRIPTION', 'TECH', 'PUNCH / FAULT & REMEDIATION NOTE'];
 
       doc.setFillColor(127, 29, 29);
       doc.rect(margin, y, contentW, 7, 'F');
@@ -658,22 +684,25 @@ export function appendAsBuiltReportPages(
 
       const rowH = 7;
       for (let i = 0; i < faultRows.length; i++) {
+        const row = faultRows[i];
         if (y + rowH > h - margin - 6) {
-          drawFooter('Section 4 of 4 · Open Punch-List & Remediation Log');
+          drawFooter('Section 4 of 5 · Open Punch-List & Remediation Log');
           ensurePage(false);
           drawSectionHeader(
             'COM-04 (CONT.)',
             'OPEN PUNCH-LIST & REMEDIATION LOG',
-            'Continued fault remediation register'
+            'Continued punch item & fault remediation register'
           );
           y = margin + 25;
         }
-        const row = faultRows[i];
-        if (i % 2 === 0) {
+        if (row.kind === 'PUNCH') {
+          doc.setFillColor(255, 251, 235);
+          doc.rect(margin, y, contentW, rowH, 'F');
+        } else if (i % 2 === 0) {
           doc.setFillColor(254, 242, 242);
           doc.rect(margin, y, contentW, rowH, 'F');
         }
-        doc.setDrawColor(254, 202, 202);
+        doc.setDrawColor(226, 232, 240);
         doc.setLineWidth(0.18);
         doc.line(margin, y + rowH, margin + contentW, y + rowH);
 
@@ -687,32 +716,203 @@ export function appendAsBuiltReportPages(
         x += colWidths[0];
 
         doc.setFont('helvetica', 'bold');
-        doc.setTextColor(185, 28, 28);
+        if (row.kind === 'PUNCH') doc.setTextColor(180, 83, 9);
+        else doc.setTextColor(185, 28, 28);
         doc.text(row.kind, x, ty);
         x += colWidths[1];
 
         doc.setFont('courier', 'bold');
         doc.setTextColor(15, 23, 42);
-        doc.text(fitText(row.tag, 18), x, ty);
+        doc.text(fitText(row.tag, 24), x, ty);
         x += colWidths[2];
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(6.6);
         doc.setTextColor(51, 65, 85);
-        doc.text(fitText(row.detail, 34), x, ty);
+        doc.text(fitText(row.detail, 26), x, ty);
         x += colWidths[3];
 
         doc.text(fitText(row.tech, 12), x, ty);
         x += colWidths[4];
 
-        doc.setTextColor(127, 29, 29);
-        doc.text(fitText(row.note, 54), x, ty);
+        if (row.kind === 'PUNCH') doc.setTextColor(146, 64, 14);
+        else doc.setTextColor(127, 29, 29);
+        doc.text(fitText(row.note, 60), x, ty);
 
         y += rowH;
       }
     }
 
-    drawFooter('Section 4 of 4 · Open Punch-List & Remediation Log');
+    drawFooter('Section 4 of 5 · Open Punch-List & Remediation Log');
+  }
+
+  // =========================================================================
+  // SECTION 5: FIELD TEST PLAN & RESULTS
+  // =========================================================================
+  {
+    const { margin, contentW, h } = getDims();
+    const fieldPlan = getFieldTestPlan(metadata);
+    const planSummary = getFieldTestPlanSummary(fieldPlan);
+    const tests = [...fieldPlan.tests].sort((a, b) => {
+      const sheetCompare = resolveFieldTargetSheetLabel(a.target, sheets).localeCompare(
+        resolveFieldTargetSheetLabel(b.target, sheets)
+      );
+      if (sheetCompare !== 0) return sheetCompare;
+      return (a.title || '').localeCompare(b.title || '');
+    });
+
+    ensurePage(false);
+    drawSectionHeader(
+      'COM-05',
+      'FIELD TEST PLAN & RESULTS',
+      'Planned tests, pass/fail results, actual readings, technicians & attached photo evidence'
+    );
+
+    let y = margin + 25;
+    const tiles: { label: string; value: string; color: [number, number, number] }[] = [
+      { label: 'TESTS PLANNED', value: String(planSummary.totalTests), color: [15, 23, 42] },
+      { label: 'PASSED', value: String(planSummary.passed), color: [4, 120, 87] },
+      { label: 'FAILED', value: String(planSummary.failed), color: [185, 28, 28] },
+      { label: 'BLOCKED', value: String(planSummary.blocked), color: [180, 83, 9] },
+      {
+        label: 'OPEN PUNCH ITEMS',
+        value: String(planSummary.activePunch),
+        color: planSummary.activePunch > 0 ? [185, 28, 28] : [4, 120, 87],
+      },
+      { label: 'PASS RATE', value: `${planSummary.completionPercent}%`, color: [2, 132, 199] },
+    ];
+    const tileGap = 2.5;
+    const tileW = (contentW - tileGap * (tiles.length - 1)) / tiles.length;
+    const tileH = 17;
+    tiles.forEach((tile, index) => {
+      const x = margin + index * (tileW + tileGap);
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.25);
+      doc.roundedRect(x, y, tileW, tileH, 1.5, 1.5, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.2);
+      doc.setTextColor(100, 116, 139);
+      doc.text(tile.label, x + 3, y + 5.5);
+      doc.setFontSize(11);
+      doc.setTextColor(tile.color[0], tile.color[1], tile.color[2]);
+      doc.text(tile.value, x + 3, y + 13);
+    });
+    y += tileH + 5;
+
+    if (tests.length === 0) {
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.4);
+      doc.roundedRect(margin, y, contentW, 24, 2, 2, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10);
+      doc.setTextColor(51, 65, 85);
+      doc.text('NO FIELD TESTS PLANNED', margin + contentW / 2, y + 10.5, { align: 'center' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(100, 116, 139);
+      doc.text(
+        'Open Field Test Plan & Punch List in SchemAV to plan tests and record pass/fail results.',
+        margin + contentW / 2,
+        y + 17,
+        { align: 'center' }
+      );
+    } else {
+      const colRatios = [0.09, 0.19, 0.25, 0.08, 0.21, 0.18];
+      const colWidths = colRatios.map((ratio) => ratio * contentW);
+      const headers = ['SHEET', 'TARGET', 'TEST / EXPECTED RESULT', 'STATUS', 'ACTUAL RESULT / EVIDENCE', 'TECH / DATE'];
+
+      const drawTableHeader = () => {
+        doc.setFillColor(15, 23, 42);
+        doc.rect(margin, y, contentW, 7, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.8);
+        doc.setTextColor(255, 255, 255);
+        let cx = margin + 2;
+        headers.forEach((header, index) => {
+          doc.text(header, cx, y + 4.7);
+          cx += colWidths[index];
+        });
+        y += 7;
+      };
+      drawTableHeader();
+
+      const rowH = 7.5;
+      tests.forEach((test, index) => {
+        if (y + rowH > h - margin - 6) {
+          drawFooter('Section 5 of 5 · Field Test Plan & Results');
+          ensurePage(false);
+          drawSectionHeader(
+            'COM-05 (CONT.)',
+            'FIELD TEST PLAN & RESULTS',
+            'Continued field test register'
+          );
+          y = margin + 25;
+          drawTableHeader();
+        }
+        if (test.status === 'failed') {
+          doc.setFillColor(254, 242, 242);
+          doc.rect(margin, y, contentW, rowH, 'F');
+        } else if (index % 2 === 0) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(margin, y, contentW, rowH, 'F');
+        }
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.18);
+        doc.line(margin, y + rowH, margin + contentW, y + rowH);
+
+        let x = margin + 2;
+        const ty = y + 4.8;
+        const statusMeta = FIELD_TEST_STATUS_META[test.status];
+        const evidenceCount = test.evidence?.length || 0;
+        const techDate = `${test.testedBy || '—'}${
+          test.testedAt ? ` · ${formatFieldDate(test.testedAt)}` : ''
+        }`;
+
+        doc.setFont('courier', 'bold');
+        doc.setFontSize(6.8);
+        doc.setTextColor(15, 23, 42);
+        doc.text(fitText(resolveFieldTargetSheetLabel(test.target, sheets), 14), x, ty);
+        x += colWidths[0];
+
+        doc.setFont('helvetica', 'bold');
+        doc.text(fitText(resolveFieldTargetLabel(test.target, sheets), 25), x, ty);
+        x += colWidths[1];
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.4);
+        doc.setTextColor(51, 65, 85);
+        const testText = `${test.title}${test.expectedResult ? ` — Expected: ${test.expectedResult}` : ''}`;
+        doc.text(fitText(testText, 42), x, ty);
+        x += colWidths[2];
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.3);
+        if (test.status === 'failed') doc.setTextColor(185, 28, 28);
+        else if (test.status === 'passed') doc.setTextColor(4, 120, 87);
+        else if (test.status === 'blocked') doc.setTextColor(180, 83, 9);
+        else doc.setTextColor(71, 85, 105);
+        doc.text(statusMeta?.label || test.status, x, ty);
+        x += colWidths[3];
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.4);
+        doc.setTextColor(51, 65, 85);
+        const actualText = `${test.actualResult || '—'}${
+          evidenceCount > 0 ? ` · ${evidenceCount} photo${evidenceCount === 1 ? '' : 's'}` : ''
+        }`;
+        doc.text(fitText(actualText, 36), x, ty);
+        x += colWidths[4];
+
+        doc.setTextColor(71, 85, 105);
+        doc.text(fitText(techDate, 24), x, ty);
+
+        y += rowH;
+      });
+    }
+
+    drawFooter('Section 5 of 5 · Field Test Plan & Results');
   }
 
   return pagesAdded;

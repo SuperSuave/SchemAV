@@ -9,6 +9,7 @@ import {
 import { ProjectCableEntry, getUniqueProjectCables } from './commissioning';
 import { createProjectPdfDocument, PdfExportOptions } from './pdfExport';
 import { createAsBuiltReportPdf } from './asBuiltPdfExport';
+import { buildFieldTestPlanCsv, buildPunchListCsv } from './fieldTestPlan';
 import { createLocationMapPdf } from './locationMapPdf';
 import {
   DEFAULT_WIRE_LABEL_CONFIG,
@@ -469,6 +470,18 @@ export async function buildHandoverPackage(
     'schedules',
     'Equipment schedule with quantities, locations, rack units and power load'
   );
+  addFile(
+    '02_Schedules/Field_Test_Plan.csv',
+    buildFieldTestPlanCsv(sheets, metadata.fieldTestPlan),
+    'schedules',
+    'Planned field tests with targets, pass/fail results, technicians and evidence counts'
+  );
+  addFile(
+    '02_Schedules/Punch_List.csv',
+    buildPunchListCsv(sheets, metadata.fieldTestPlan),
+    'schedules',
+    'Field punch list with severity, status, assignee, due date, resolution and evidence counts'
+  );
 
   if (uniqueCables.length > 0) {
     reportProgress('Generating wire labels...');
@@ -500,7 +513,7 @@ export async function buildHandoverPackage(
     '04_Reports/AsBuilt_Commissioning_Report.pdf',
     asBuiltDoc,
     'reports',
-    'Commissioning sign-off summary, cable variance, asset register and punch list'
+    'Commissioning sign-off summary, cable variance, asset register, field tests and punch list'
   );
 
   const locationMapDoc = createLocationMapPdf({

@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CanvasSheet, PlacedDevice, ProjectMetadata } from '../types/cad';
 import {
+  createFieldTestCase,
+} from './fieldTestPlan';
+import {
   TEAM_ROLES,
   buildScopedTeamRoomId,
   canRoleEditProject,
@@ -260,4 +263,32 @@ test('team payload project matching and scoped room ids isolate projects', () =>
   assert.equal(isRemoteTeamPayloadForProject(payload, ''), false);
   assert.notEqual(buildScopedTeamRoomId('main', 'proj-1'), buildScopedTeamRoomId('main', 'proj-2'));
   assert.equal(buildScopedTeamRoomId('', 'proj-1'), 'main::proj-1');
+});
+
+test('team sync merges field test plans and reports the change once', () => {
+  const now = new Date('2026-12-22T10:00:00.000Z');
+  const currentMeta = makeMetadata();
+  const remoteMeta = makeMetadata({
+    fieldTestPlan: {
+      tests: [
+        createFieldTestCase({
+          id: 'ft-remote',
+          title: 'Remote field test',
+          target: { sheetId: 'sheet-1', targetType: 'sheet' },
+          now,
+        }),
+      ],
+      punchItems: [],
+      updatedAt: now.toISOString(),
+    },
+  });
+
+  const result = mergeTeamProjectState(makeSheets(), currentMeta, makeSheets(), remoteMeta);
+  assert.equal(result.changed, true);
+  assert.equal(result.metadata.fieldTestPlan?.tests.length, 1);
+  assert.equal(result.metadata.fieldTestPlan?.tests[0].id, 'ft-remote');
+  assert.match(result.summaryText, /field test plan updated/);
+
+  const repeat = mergeTeamProjectState(result.sheets, result.metadata, makeSheets(), remoteMeta);
+  assert.equal(repeat.changed, false);
 });

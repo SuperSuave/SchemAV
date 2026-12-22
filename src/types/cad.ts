@@ -571,6 +571,8 @@ export interface ProjectMetadata {
     updatedAt?: string;
   };
   commissioningSignOff?: ProjectCommissioningSignOff;
+  /** Field test plan and punch list tied to sheets, devices, cables, and ports. */
+  fieldTestPlan?: FieldTestPlan;
   /** Project-wide Location Map positions, cable routes, and length rules. */
   physicalLayout?: PhysicalLayout;
   /** Project-wide preflight rule exceptions with written reasons. */
@@ -646,6 +648,76 @@ export interface ProjectCommissioningSignOff {
   commissioningDate?: string;
   acceptanceStatus?: 'in-progress' | 'conditional' | 'accepted';
   generalNotes?: string;
+}
+
+export type FieldTestCategory =
+  | 'functional'
+  | 'continuity'
+  | 'signal'
+  | 'audio'
+  | 'display'
+  | 'network'
+  | 'control'
+  | 'power'
+  | 'safety'
+  | 'other';
+
+export type FieldTestStatus = 'planned' | 'passed' | 'failed' | 'blocked';
+export type FieldTestTargetType = 'sheet' | 'device' | 'cable' | 'port';
+
+export interface FieldTestTarget {
+  sheetId: string;
+  targetType: FieldTestTargetType;
+  deviceId?: string;
+  portId?: string;
+  portDirection?: 'input' | 'output';
+  cableId?: string;
+  /** Last known label used as a fallback when the target was removed. */
+  targetLabel?: string;
+}
+
+export interface FieldTestCase {
+  id: string;
+  title: string;
+  description?: string;
+  category: FieldTestCategory;
+  target: FieldTestTarget;
+  status: FieldTestStatus;
+  expectedResult?: string;
+  actualResult?: string;
+  testedBy?: string;
+  testedAt?: string;
+  evidence?: CommissioningEvidence[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PunchSeverity = 'low' | 'medium' | 'high' | 'critical';
+export type PunchItemStatus = 'open' | 'in-progress' | 'resolved';
+
+export interface PunchListItem {
+  id: string;
+  title: string;
+  description?: string;
+  severity: PunchSeverity;
+  status: PunchItemStatus;
+  target: FieldTestTarget;
+  assignedTo?: string;
+  dueDate?: string;
+  resolutionNote?: string;
+  resolvedBy?: string;
+  resolvedAt?: string;
+  evidence?: CommissioningEvidence[];
+  sourceTestId?: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy?: string;
+}
+
+export interface FieldTestPlan {
+  tests: FieldTestCase[];
+  punchItems: PunchListItem[];
+  updatedAt?: string;
 }
 
 export interface CableColorStandard {
