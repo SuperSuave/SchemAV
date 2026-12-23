@@ -17,6 +17,9 @@ contextBridge.exposeInMainWorld('desktopEnv', {
     };
   },
   consumePendingSpecCapture: () => ipcRenderer.invoke('spec:consume-pending-capture'),
+  getTeamRelayStatus: () => ipcRenderer.invoke('team-relay:status'),
+  startTeamRelay: (options) => ipcRenderer.invoke('team-relay:start', options || {}),
+  stopTeamRelay: () => ipcRenderer.invoke('team-relay:stop'),
   onMaximizedChange: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const listener = (_event, isMaximized) => callback(Boolean(isMaximized));

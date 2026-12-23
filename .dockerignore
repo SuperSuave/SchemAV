@@ -1,0 +1,13 @@
+# Do not ignore browser-extension/: src/ imports its files with ?raw and ?inline.
+.git
+.github
+node_modules
+dist
+release
+android
+coverage
+docs
+*.log
+.env*
+Dockerfile
+.dockerignore

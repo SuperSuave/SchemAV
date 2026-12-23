@@ -21,6 +21,25 @@ export interface TeamSyncConfig {
   roomId: string;
   autoSync: boolean;
   syncKey?: string;
+  /** Persisted intent to reconnect to the saved relay on launch. */
+  enabled?: boolean;
+}
+
+export interface TeamHostingBackup {
+  serverUrl: string;
+  syncKey?: string;
+  localUrl: string;
+}
+
+export interface SchemavRuntimeConfig {
+  teamSyncUrl?: string;
+}
+
+declare global {
+  interface Window {
+    /** Injected by the hosted relay when it serves the built web app. */
+    __SCHEMAV_RUNTIME_CONFIG__?: SchemavRuntimeConfig;
+  }
 }
 
 export interface TeamPeer {
@@ -71,6 +90,7 @@ export interface RemoteMergeResult {
 
 export const TEAM_IDENTITY_STORAGE_KEY = 'schemav_team_identity_v1';
 export const TEAM_SYNC_CONFIG_STORAGE_KEY = 'schemav_team_sync_config_v1';
+export const TEAM_HOSTING_BACKUP_STORAGE_KEY = 'schemav_team_hosting_backup_v1';
 export const TEAM_PRESENCE_CHANNEL = 'schemav_team_presence_v1';
 export const TEAM_SYNC_CHANNEL = 'schemav_team_sync_v1';
 export const TEAM_COLORS = ['#38bdf8', '#34d399', '#f59e0b', '#a78bfa', '#fb7185', '#22d3ee'];
@@ -199,31 +219,53 @@ export function saveTeamIdentity(identity: TeamIdentity): void {
   }
 }
 
+export function normalizeTeamSyncServerUrl(value: unknown): string {
+  return typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
+}
+
+/** Runtime URL injected by the hosted relay that serves the built web app. */
+export function getRuntimeTeamSyncServerUrl(): string {
+  if (typeof window === 'undefined') return '';
+  return normalizeTeamSyncServerUrl(window.__SCHEMAV_RUNTIME_CONFIG__?.teamSyncUrl);
+}
+
+/** Returns the default relay URL from runtime hosting config or the build environment. */
 export function getDefaultTeamSyncServerUrl(): string {
+  const runtimeUrl = getRuntimeTeamSyncServerUrl();
+  if (runtimeUrl) return runtimeUrl;
   try {
     const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-    return (env?.VITE_SCHEMAV_SYNC_URL || '').trim();
+    return normalizeTeamSyncServerUrl(env?.VITE_SCHEMAV_SYNC_URL);
   } catch {
     return '';
   }
 }
 
+/** True when the given relay URL matches the hosted relay configured for this build. */
+export function isHostedTeamRelayUrl(
+  serverUrl: string,
+  hostedUrl: string = getDefaultTeamSyncServerUrl()
+): boolean {
+  const normalizedHosted = normalizeTeamSyncServerUrl(hostedUrl);
+  return Boolean(normalizedHosted) && normalizeTeamSyncServerUrl(serverUrl) === normalizedHosted;
+}
+
 export function loadTeamSyncConfig(): TeamSyncConfig {
+  const defaultServerUrl = getDefaultTeamSyncServerUrl();
   const defaults: TeamSyncConfig = {
-    serverUrl: getDefaultTeamSyncServerUrl(),
+    serverUrl: defaultServerUrl,
     roomId: 'main',
     autoSync: true,
+    enabled: Boolean(defaultServerUrl),
   };
   if (typeof window === 'undefined' || !window.localStorage) return defaults;
   try {
     const raw = window.localStorage.getItem(TEAM_SYNC_CONFIG_STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<TeamSyncConfig>;
+    const serverUrl = normalizeTeamSyncServerUrl(parsed.serverUrl) || defaults.serverUrl;
     return {
-      serverUrl:
-        typeof parsed.serverUrl === 'string' && parsed.serverUrl.trim()
-          ? parsed.serverUrl.trim().replace(/\/+$/, '')
-          : defaults.serverUrl,
+      serverUrl,
       roomId:
         typeof parsed.roomId === 'string' && parsed.roomId.trim()
           ? parsed.roomId.trim().slice(0, 60)
@@ -232,6 +274,7 @@ export function loadTeamSyncConfig(): TeamSyncConfig {
       ...(typeof parsed.syncKey === 'string' && parsed.syncKey.trim()
         ? { syncKey: parsed.syncKey.trim() }
         : {}),
+      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : Boolean(serverUrl),
     };
   } catch {
     return defaults;
@@ -244,6 +287,54 @@ export function saveTeamSyncConfig(config: TeamSyncConfig): void {
     window.localStorage.setItem(TEAM_SYNC_CONFIG_STORAGE_KEY, JSON.stringify(config));
   } catch {
     // Ignore quota errors for lightweight sync settings.
+  }
+}
+
+/** Saved external relay config while the client uses the built-in desktop relay. */
+export function loadTeamHostingBackup(): TeamHostingBackup | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(TEAM_HOSTING_BACKUP_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<TeamHostingBackup>;
+    const localUrl = normalizeTeamSyncServerUrl(parsed.localUrl);
+    if (!localUrl) return null;
+    return {
+      serverUrl: normalizeTeamSyncServerUrl(parsed.serverUrl),
+      ...(typeof parsed.syncKey === 'string' && parsed.syncKey
+        ? { syncKey: parsed.syncKey }
+        : {}),
+      localUrl,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveTeamHostingBackup(backup: TeamHostingBackup): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const localUrl = normalizeTeamSyncServerUrl(backup.localUrl);
+    if (!localUrl) return;
+    window.localStorage.setItem(
+      TEAM_HOSTING_BACKUP_STORAGE_KEY,
+      JSON.stringify({
+        serverUrl: normalizeTeamSyncServerUrl(backup.serverUrl),
+        ...(backup.syncKey ? { syncKey: backup.syncKey } : {}),
+        localUrl,
+      })
+    );
+  } catch {
+    // Ignore quota errors for lightweight sync settings.
+  }
+}
+
+export function clearTeamHostingBackup(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(TEAM_HOSTING_BACKUP_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors.
   }
 }
 

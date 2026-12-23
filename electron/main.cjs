@@ -3,10 +3,17 @@ const fs = require('node:fs');
 const path = require('path');
 const { pathToFileURL } = require('node:url');
 const { findSpecCaptureUrl, createPendingSpecCapture } = require('./spec-capture-protocol.cjs');
+const {
+  DEFAULT_RELAY_PORT,
+  startTeamSyncRelay,
+} = require('./team-sync-relay.cjs');
 
 const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
 
 let mainWindow = null;
+let teamRelay = null;
+let teamRelayClosing = Promise.resolve();
+let teamRelayStart = null;
 const pendingSpecCapture = createPendingSpecCapture();
 
 function deliverSpecCaptureUrl(url) {
@@ -143,6 +150,83 @@ function registerSpecDraftIpc() {
   });
 }
 
+function getTeamRelayStatus() {
+  if (!teamRelay) return { ok: true, running: false };
+  return {
+    ok: true,
+    running: true,
+    host: teamRelay.host,
+    port: teamRelay.port,
+    requestedPort: teamRelay.requestedPort,
+    usedFallbackPort: teamRelay.usedFallbackPort,
+    localUrl: teamRelay.localUrl,
+    primaryUrl: teamRelay.primaryUrl,
+    shareUrls: teamRelay.shareUrls,
+    keyRequired: teamRelay.keyRequired,
+  };
+}
+
+async function startTeamRelay(payload) {
+  // Serialize concurrent start requests so only one relay can bind and be tracked.
+  if (teamRelayStart) return teamRelayStart;
+  teamRelayStart = (async () => {
+    await teamRelayClosing;
+    if (teamRelay) return getTeamRelayStatus();
+
+    const requestedPort =
+      payload && payload.port !== undefined && payload.port !== null && payload.port !== ''
+        ? Number(payload.port)
+        : DEFAULT_RELAY_PORT;
+    if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
+      return { ok: false, running: false, error: 'Relay port must be a whole number from 0 to 65535.' };
+    }
+    const key = payload && typeof payload.key === 'string' ? payload.key.trim().slice(0, 128) : '';
+
+    try {
+      const relay = await startTeamSyncRelay({
+        port: requestedPort,
+        host: '0.0.0.0',
+        key,
+        allowedOrigin: '*',
+        portAttempts: 10,
+      });
+      teamRelay = relay;
+      return getTeamRelayStatus();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Could not start the built-in relay.';
+      return { ok: false, running: false, error: detail };
+    }
+  })();
+  try {
+    return await teamRelayStart;
+  } finally {
+    teamRelayStart = null;
+  }
+}
+
+async function stopTeamRelay() {
+  if (teamRelayStart) {
+    await teamRelayStart.catch(() => {});
+  }
+  const active = teamRelay;
+  if (!active) return { ok: true, running: false };
+  teamRelay = null;
+  teamRelayClosing = active
+    .stop()
+    .catch(() => {})
+    .then(() => {});
+  await teamRelayClosing;
+  return { ok: true, running: false };
+}
+
+function registerTeamRelayIpc() {
+  ipcMain.handle('team-relay:status', () => getTeamRelayStatus());
+  ipcMain.handle('team-relay:start', (_event, payload) =>
+    startTeamRelay(payload && typeof payload === 'object' ? payload : {})
+  );
+  ipcMain.handle('team-relay:stop', () => stopTeamRelay());
+}
+
 function createMainWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -257,6 +341,7 @@ if (!gotSingleInstanceLock) {
     configureApplicationMenu();
     registerWindowControlIpc();
     registerSpecDraftIpc();
+    registerTeamRelayIpc();
     createMainWindow();
 
     app.on('activate', () => {
@@ -267,8 +352,17 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('window-all-closed', () => {
+    void stopTeamRelay();
     if (process.platform !== 'darwin') {
       app.quit();
+    }
+  });
+
+  app.on('before-quit', () => {
+    if (teamRelay) {
+      const active = teamRelay;
+      teamRelay = null;
+      void active.stop().catch(() => {});
     }
   });
 }

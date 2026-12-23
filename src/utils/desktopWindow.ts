@@ -1,3 +1,22 @@
+export interface TeamRelayStatus {
+  ok: boolean;
+  running: boolean;
+  host?: string;
+  port?: number;
+  requestedPort?: number;
+  usedFallbackPort?: boolean;
+  localUrl?: string;
+  primaryUrl?: string;
+  shareUrls?: string[];
+  keyRequired?: boolean;
+  error?: string;
+}
+
+export interface TeamRelayStartOptions {
+  port?: number;
+  key?: string;
+}
+
 export interface DesktopWindowBridge {
   isElectron: boolean;
   platform?: string;
@@ -8,6 +27,9 @@ export interface DesktopWindowBridge {
   draftFromSpec?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
   onSpecCapture?: (callback: (captureUrl: string) => void) => () => void;
   consumePendingSpecCapture?: () => Promise<string>;
+  getTeamRelayStatus?: () => Promise<TeamRelayStatus>;
+  startTeamRelay?: (options?: TeamRelayStartOptions) => Promise<TeamRelayStatus>;
+  stopTeamRelay?: () => Promise<TeamRelayStatus>;
   onMaximizedChange?: (callback: (isMaximized: boolean) => void) => () => void;
 }
 

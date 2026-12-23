@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CanvasSheet, ProjectMetadata, TeamLibrarySnapshot } from '../types/cad';
+import { getDesktopBridge } from '../utils/desktopWindow';
+import type { TeamRelayStatus } from '../utils/desktopWindow';
 import {
   TEAM_PRESENCE_CHANNEL,
   TEAM_SYNC_CHANNEL,
+  TeamHostingBackup,
   TeamIdentity,
   TeamPeer,
   TeamPresencePayload,
@@ -11,10 +14,16 @@ import {
   TeamRole,
   buildScopedTeamRoomId,
   canRolePushState,
+  clearTeamHostingBackup,
+  getDefaultTeamSyncServerUrl,
   hashProjectState,
+  isHostedTeamRelayUrl,
+  loadTeamHostingBackup,
   loadTeamIdentity,
   loadTeamSyncConfig,
   normalizeTeamRole,
+  normalizeTeamSyncServerUrl,
+  saveTeamHostingBackup,
   saveTeamIdentity,
   saveTeamSyncConfig,
   validateTeamProjectStatePayload,
@@ -34,6 +43,17 @@ interface UseTeamWorkspaceOptions {
   onRemoteMerge: (remote: TeamProjectStatePayload) => boolean;
 }
 
+export interface TeamHostRelayInfo {
+  running: boolean;
+  port: number | null;
+  localUrl: string;
+  primaryUrl: string;
+  shareUrls: string[];
+  keyRequired: boolean;
+  usedFallbackPort: boolean;
+  requestedPort: number | null;
+}
+
 export interface UseTeamWorkspaceResult {
   identity: TeamIdentity;
   updateIdentity: (patch: Partial<Pick<TeamIdentity, 'name' | 'role' | 'color'>>) => void;
@@ -51,14 +71,49 @@ export interface UseTeamWorkspaceResult {
   pushNow: () => Promise<boolean>;
   /** Pulls relay state. Returns false when the relay request or payload failed. */
   pullNow: () => Promise<boolean>;
+  /** True when the desktop bridge can host a built-in relay. */
+  hostRelaySupported: boolean;
+  hostRelay: TeamHostRelayInfo;
+  hostRelayBusy: boolean;
+  hostRelayError: string | null;
+  startHostingRelay: (key?: string) => Promise<boolean>;
+  stopHostingRelay: () => Promise<void>;
+  /** Default hosted relay URL for this build or runtime host, if configured. */
+  hostedRelayUrl: string;
+  isUsingHostedRelay: boolean;
+  useHostedRelay: () => void;
 }
 
-function normalizeServerUrl(value: string): string {
-  return value.trim().replace(/\/+$/, '');
+const EMPTY_HOST_RELAY: TeamHostRelayInfo = {
+  running: false,
+  port: null,
+  localUrl: '',
+  primaryUrl: '',
+  shareUrls: [],
+  keyRequired: false,
+  usedFallbackPort: false,
+  requestedPort: null,
+};
+
+function hostRelayInfoFromStatus(status: TeamRelayStatus): TeamHostRelayInfo {
+  const localUrl = normalizeTeamSyncServerUrl(status.localUrl);
+  const shareUrls = Array.isArray(status.shareUrls)
+    ? status.shareUrls.map((url) => normalizeTeamSyncServerUrl(url)).filter(Boolean)
+    : [];
+  return {
+    running: Boolean(status.running),
+    port: typeof status.port === 'number' ? status.port : null,
+    localUrl,
+    primaryUrl: normalizeTeamSyncServerUrl(status.primaryUrl) || shareUrls[0] || localUrl,
+    shareUrls,
+    keyRequired: Boolean(status.keyRequired),
+    usedFallbackPort: Boolean(status.usedFallbackPort),
+    requestedPort: typeof status.requestedPort === 'number' ? status.requestedPort : null,
+  };
 }
 
 function buildRoomBase(serverUrl: string, roomId: string, projectId: string): string {
-  return `${normalizeServerUrl(serverUrl)}/rooms/${encodeURIComponent(
+  return `${normalizeTeamSyncServerUrl(serverUrl)}/rooms/${encodeURIComponent(
     buildScopedTeamRoomId(roomId, projectId)
   )}`;
 }
@@ -95,15 +150,42 @@ export function useTeamWorkspace({
   onRemoteMerge,
 }: UseTeamWorkspaceOptions): UseTeamWorkspaceResult {
   const initialConfig = useMemo(() => loadTeamSyncConfig(), []);
+  const initialHostingBackup = useMemo(() => loadTeamHostingBackup(), []);
+  const hostedRelayUrl = useMemo(() => getDefaultTeamSyncServerUrl(), []);
+  const desktopBridge = useMemo(() => getDesktopBridge(), []);
+  const desktopBridgeRef = useRef(desktopBridge);
+  desktopBridgeRef.current = desktopBridge;
+  const hostRelaySupported = Boolean(
+    desktopBridge?.startTeamRelay &&
+      desktopBridge?.stopTeamRelay &&
+      desktopBridge?.getTeamRelayStatus
+  );
+  // If the last session saved the built-in relay URL, wait for the bridge status
+  // before connecting so a stopped desktop relay is never retried on launch.
+  const pendingHostReconnect = Boolean(
+    initialHostingBackup &&
+      normalizeTeamSyncServerUrl(initialHostingBackup.localUrl) ===
+        normalizeTeamSyncServerUrl(initialConfig.serverUrl)
+  );
+  const autoConnectInitial = Boolean(
+    initialConfig.serverUrl &&
+      initialConfig.roomId &&
+      initialConfig.enabled !== false &&
+      !pendingHostReconnect
+  );
   const [identity, setIdentity] = useState<TeamIdentity>(() => loadTeamIdentity());
   const [syncConfig, setSyncConfig] = useState<TeamSyncConfig>(initialConfig);
-  const [cloudEnabled, setCloudEnabled] = useState<boolean>(() =>
-    Boolean(initialConfig.serverUrl && initialConfig.roomId)
-  );
-  const [cloudStatus, setCloudStatus] = useState<TeamCloudStatus>(() =>
-    initialConfig.serverUrl && initialConfig.roomId ? 'connecting' : 'offline'
-  );
+  const [cloudEnabled, setCloudEnabled] = useState<boolean>(autoConnectInitial);
+  const [cloudSession, setCloudSession] = useState(0);
+  const [cloudStatus, setCloudStatus] = useState<TeamCloudStatus>(autoConnectInitial
+    ? 'connecting'
+    : 'offline');
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [hostRelay, setHostRelay] = useState<TeamHostRelayInfo>(EMPTY_HOST_RELAY);
+  const hostRelayRef = useRef(hostRelay);
+  hostRelayRef.current = hostRelay;
+  const [hostRelayBusy, setHostRelayBusy] = useState(false);
+  const [hostRelayError, setHostRelayError] = useState<string | null>(null);
   const [localPeers, setLocalPeers] = useState<Record<string, TeamPeer>>({});
   const [cloudPeers, setCloudPeers] = useState<Record<string, TeamPeer>>({});
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
@@ -278,6 +360,72 @@ export function useTeamWorkspace({
     return () => window.clearInterval(timer);
   }, [identity, projectId, projectName, activeSheetLabel, broadcastPresence]);
 
+  // Reconcile the built-in relay with the main process on mount and reload.
+  useEffect(() => {
+    if (!hostRelaySupported) return;
+    const bridge = desktopBridgeRef.current;
+    if (!bridge?.getTeamRelayStatus) return;
+    let cancelled = false;
+
+    const restorePreviousConfigIfNeeded = (backup: TeamHostingBackup | null) => {
+      const config = configRef.current;
+      const usingBuiltInUrl =
+        Boolean(backup) &&
+        normalizeTeamSyncServerUrl(config.serverUrl) ===
+          normalizeTeamSyncServerUrl(backup?.localUrl);
+      if (backup && usingBuiltInUrl) {
+        const restored: TeamSyncConfig = {
+          ...config,
+          serverUrl: backup.serverUrl,
+          syncKey: backup.syncKey || '',
+          enabled: false,
+        };
+        configRef.current = restored;
+        saveTeamSyncConfig(restored);
+        setSyncConfig(restored);
+        setCloudEnabled(false);
+        setCloudStatus('offline');
+        setCloudError(null);
+        setCloudPeers({});
+      }
+      clearTeamHostingBackup();
+    };
+
+    void bridge
+      .getTeamRelayStatus()
+      .then((status) => {
+        if (cancelled) return;
+        if (status?.running) {
+          const info = hostRelayInfoFromStatus(status);
+          setHostRelay(info);
+          const config = configRef.current;
+          const matchesBuiltInUrl =
+            Boolean(info.localUrl) &&
+            normalizeTeamSyncServerUrl(config.serverUrl) === info.localUrl;
+          if (
+            matchesBuiltInUrl &&
+            !cloudEnabledRef.current &&
+            config.enabled !== false
+          ) {
+            setCloudEnabled(true);
+            setCloudStatus('connecting');
+            setCloudError(null);
+            setCloudSession((count) => count + 1);
+          }
+          return;
+        }
+        if (hostRelayRef.current.running) return;
+        restorePreviousConfigIfNeeded(loadTeamHostingBackup());
+      })
+      .catch(() => {
+        if (cancelled || hostRelayRef.current.running) return;
+        restorePreviousConfigIfNeeded(loadTeamHostingBackup());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hostRelaySupported]);
+
   // Optional cloud relay connection over Server-Sent Events.
   useEffect(() => {
     if (!cloudEnabled || !syncConfig.serverUrl.trim() || !syncConfig.roomId.trim()) {
@@ -402,6 +550,7 @@ export function useTeamWorkspace({
     identity.color,
     metadata.id,
     applyRemotePayload,
+    cloudSession,
   ]);
 
   const pushState = useCallback(async (force: boolean = false): Promise<boolean> => {
@@ -546,37 +695,169 @@ export function useTeamWorkspace({
   );
 
   const updateSyncConfig = useCallback((patch: Partial<TeamSyncConfig>) => {
-    setSyncConfig((prev) => {
-      const next: TeamSyncConfig = {
-        ...prev,
-        ...(patch.serverUrl !== undefined
-          ? { serverUrl: normalizeServerUrl(patch.serverUrl) }
-          : {}),
-        ...(patch.roomId !== undefined ? { roomId: patch.roomId.slice(0, 60) } : {}),
-        ...(patch.autoSync !== undefined ? { autoSync: patch.autoSync } : {}),
-        ...(patch.syncKey !== undefined ? { syncKey: patch.syncKey } : {}),
-      };
-      saveTeamSyncConfig(next);
-      return next;
-    });
+    const prev = configRef.current;
+    const nextServerUrl =
+      patch.serverUrl !== undefined
+        ? normalizeTeamSyncServerUrl(patch.serverUrl)
+        : prev.serverUrl;
+    const next: TeamSyncConfig = {
+      ...prev,
+      ...(patch.serverUrl !== undefined ? { serverUrl: nextServerUrl } : {}),
+      ...(patch.roomId !== undefined ? { roomId: patch.roomId.slice(0, 60) } : {}),
+      ...(patch.autoSync !== undefined ? { autoSync: patch.autoSync } : {}),
+      ...(patch.syncKey !== undefined ? { syncKey: patch.syncKey } : {}),
+      ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+    };
+    if (patch.serverUrl !== undefined) {
+      const backup = loadTeamHostingBackup();
+      if (backup) {
+        const wasBuiltIn = normalizeTeamSyncServerUrl(prev.serverUrl) === backup.localUrl;
+        const isBuiltIn = nextServerUrl === backup.localUrl;
+        if (wasBuiltIn && !isBuiltIn) clearTeamHostingBackup();
+      }
+    }
+    configRef.current = next;
+    saveTeamSyncConfig(next);
+    setSyncConfig(next);
   }, []);
 
   const connectCloud = useCallback(() => {
-    setCloudEnabled(true);
-    if (configRef.current.serverUrl.trim()) {
-      setCloudStatus('connecting');
-      setCloudError(null);
-    } else {
+    if (!configRef.current.serverUrl.trim()) {
+      updateSyncConfig({ enabled: false });
+      setCloudEnabled(false);
       setCloudStatus('offline');
-      setCloudError('Enter a relay URL first, or run the included relay with npm run team:sync.');
+      setCloudError(
+        'Enter a relay URL first. In the desktop app, use Start Hosting. Or run the included relay with npm run team:sync.'
+      );
+      return;
     }
-  }, []);
+    updateSyncConfig({ enabled: true });
+    setCloudEnabled(true);
+    setCloudStatus('connecting');
+    setCloudError(null);
+    setCloudSession((count) => count + 1);
+  }, [updateSyncConfig]);
 
   const disconnectCloud = useCallback(() => {
+    updateSyncConfig({ enabled: false });
     setCloudEnabled(false);
     setCloudStatus('offline');
     setCloudError(null);
     setCloudPeers({});
+  }, [updateSyncConfig]);
+
+  const useHostedRelay = useCallback(() => {
+    if (!hostedRelayUrl) return;
+    updateSyncConfig({ serverUrl: hostedRelayUrl, enabled: true });
+    setCloudEnabled(true);
+    setCloudStatus('connecting');
+    setCloudError(null);
+    setCloudSession((count) => count + 1);
+  }, [hostedRelayUrl, updateSyncConfig]);
+
+  const startHostingRelay = useCallback(async (key: string = ''): Promise<boolean> => {
+    const bridge = desktopBridgeRef.current;
+    if (!bridge?.startTeamRelay) {
+      setHostRelayError('Built-in hosting is available in the desktop app.');
+      return false;
+    }
+    const cleanKey = typeof key === 'string' ? key.trim().slice(0, 128) : '';
+    setHostRelayBusy(true);
+    setHostRelayError(null);
+    try {
+      const status = await bridge.startTeamRelay(cleanKey ? { key: cleanKey } : {});
+      if (!status?.ok || !status.running) {
+        setHostRelayError(status?.error || 'Could not start the built-in relay.');
+        return false;
+      }
+      const info = hostRelayInfoFromStatus(status);
+      if (!info.localUrl) {
+        setHostRelayError('The built-in relay did not return a local URL.');
+        return false;
+      }
+      setHostRelay(info);
+      hostRelayRef.current = info;
+      const current = configRef.current;
+      const currentUrl = normalizeTeamSyncServerUrl(current.serverUrl);
+      const existingBackup = loadTeamHostingBackup();
+      if (currentUrl !== info.localUrl) {
+        // Keep the user's external relay config so Stop Hosting can restore it.
+        saveTeamHostingBackup({
+          serverUrl: current.serverUrl,
+          ...(current.syncKey ? { syncKey: current.syncKey } : {}),
+          localUrl: info.localUrl,
+        });
+      } else if (!existingBackup) {
+        // The user typed the local relay URL manually; do not restore it later.
+        saveTeamHostingBackup({ serverUrl: '', localUrl: info.localUrl });
+      }
+      const effectiveKey = cleanKey || (info.keyRequired ? current.syncKey || '' : '');
+      const nextConfig: TeamSyncConfig = {
+        ...current,
+        serverUrl: info.localUrl,
+        syncKey: effectiveKey,
+        enabled: true,
+      };
+      configRef.current = nextConfig;
+      saveTeamSyncConfig(nextConfig);
+      setSyncConfig(nextConfig);
+      setCloudEnabled(true);
+      setCloudStatus('connecting');
+      setCloudError(null);
+      setCloudSession((count) => count + 1);
+      return true;
+    } catch (error) {
+      setHostRelayError(
+        error instanceof Error ? error.message : 'Could not start the built-in relay.'
+      );
+      return false;
+    } finally {
+      setHostRelayBusy(false);
+    }
+  }, []);
+
+  const stopHostingRelay = useCallback(async (): Promise<void> => {
+    const bridge = desktopBridgeRef.current;
+    if (!bridge?.stopTeamRelay) return;
+    setHostRelayBusy(true);
+    setHostRelayError(null);
+    const activeLocalUrl = normalizeTeamSyncServerUrl(hostRelayRef.current.localUrl);
+    try {
+      const status = await bridge.stopTeamRelay();
+      if (status && status.ok === false) {
+        setHostRelayError(status.error || 'Could not stop the built-in relay.');
+        return;
+      }
+      setHostRelay(EMPTY_HOST_RELAY);
+      hostRelayRef.current = EMPTY_HOST_RELAY;
+      const backup = loadTeamHostingBackup();
+      clearTeamHostingBackup();
+      const current = configRef.current;
+      const usingBuiltInUrl =
+        Boolean(activeLocalUrl) &&
+        normalizeTeamSyncServerUrl(current.serverUrl) === activeLocalUrl;
+      if (usingBuiltInUrl) {
+        const restored: TeamSyncConfig = {
+          ...current,
+          serverUrl: backup ? backup.serverUrl : '',
+          syncKey: backup ? backup.syncKey || '' : '',
+          enabled: false,
+        };
+        configRef.current = restored;
+        saveTeamSyncConfig(restored);
+        setSyncConfig(restored);
+        setCloudEnabled(false);
+        setCloudStatus('offline');
+        setCloudPeers({});
+        setCloudError(null);
+      }
+    } catch (error) {
+      setHostRelayError(
+        error instanceof Error ? error.message : 'Could not stop the built-in relay.'
+      );
+    } finally {
+      setHostRelayBusy(false);
+    }
   }, []);
 
   const peers = useMemo(() => {
@@ -609,6 +890,11 @@ export function useTeamWorkspace({
 
   const clearSyncNotice = useCallback(() => setSyncNotice(null), []);
 
+  const isUsingHostedRelay = useMemo(
+    () => isHostedTeamRelayUrl(syncConfig.serverUrl, hostedRelayUrl),
+    [syncConfig.serverUrl, hostedRelayUrl]
+  );
+
   // Initialize state/sync channels against the first loaded project hash.
   useEffect(() => {
     lastPushedHashRef.current = initialHashRef.current;
@@ -630,5 +916,14 @@ export function useTeamWorkspace({
     clearSyncNotice,
     pushNow: () => pushState(true),
     pullNow,
+    hostRelaySupported,
+    hostRelay,
+    hostRelayBusy,
+    hostRelayError,
+    startHostingRelay,
+    stopHostingRelay,
+    hostedRelayUrl,
+    isUsingHostedRelay,
+    useHostedRelay,
   };
 }

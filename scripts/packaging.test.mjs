@@ -38,11 +38,14 @@ test('package.json has valid Electron and Capacitor packaging metadata and scrip
   assert.ok(pkg.scripts?.['electron:build'], 'electron:build script missing');
   assert.ok(pkg.scripts?.['cap:sync'], 'cap:sync script missing');
   assert.ok(pkg.scripts?.['cap:prepare:android'], 'cap:prepare:android script missing');
+  assert.equal(pkg.scripts?.['team:sync'], 'node scripts/team-sync-server.mjs');
+  assert.ok(pkg.scripts?.['team:host'], 'hosted relay script missing');
 });
 
 test('Electron main and preload scripts pass syntax check and enforce security defaults', () => {
   execSync('node --check electron/main.cjs', { cwd: ROOT });
   execSync('node --check electron/preload.cjs', { cwd: ROOT });
+  execSync('node --check electron/team-sync-relay.cjs', { cwd: ROOT });
 
   const mainSrc = readText('electron/main.cjs');
   assert.match(mainSrc, /contextIsolation:\s*true/);
@@ -56,10 +59,19 @@ test('Electron main and preload scripts pass syntax check and enforce security d
   assert.match(mainSrc, /spec:consume-pending-capture/);
   assert.match(mainSrc, /require\('\.\/spec-capture-protocol\.cjs'\)/);
   assert.match(mainSrc, /pendingSpecCapture\.take\(\)/);
+  assert.match(mainSrc, /require\('\.\/team-sync-relay\.cjs'\)/);
+  assert.match(mainSrc, /ipcMain\.handle\('team-relay:status'/);
+  assert.match(mainSrc, /ipcMain\.handle\('team-relay:start'/);
+  assert.match(mainSrc, /ipcMain\.handle\('team-relay:stop'/);
+  assert.match(mainSrc, /startTeamSyncRelay\(/);
   const preloadSrc = readText('electron/preload.cjs');
   assert.match(preloadSrc, /draftFromSpec:\s*\(payload\)\s*=>\s*ipcRenderer\.invoke\('spec:draft-from-source'/);
   assert.match(preloadSrc, /onSpecCapture:/);
   assert.match(preloadSrc, /consumePendingSpecCapture:/);
+  assert.match(preloadSrc, /getTeamRelayStatus:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('team-relay:status'/);
+  assert.match(preloadSrc, /startTeamRelay:/);
+  assert.match(preloadSrc, /stopTeamRelay:/);
+  assert.ok(fs.existsSync(path.join(ROOT, 'electron', 'team-sync-relay.cjs')));
   assert.ok(fs.existsSync(path.join(ROOT, 'public', 'tessdata', 'eng.traineddata.gz')));
 });
 

@@ -6,13 +6,22 @@ import {
 } from './fieldTestPlan';
 import {
   TEAM_ROLES,
+  TEAM_SYNC_CONFIG_STORAGE_KEY,
   buildScopedTeamRoomId,
   canRoleEditProject,
   canRolePushState,
+  clearTeamHostingBackup,
+  getDefaultTeamSyncServerUrl,
   hashProjectState,
+  isHostedTeamRelayUrl,
   isRemoteTeamPayloadForProject,
+  loadTeamHostingBackup,
+  loadTeamSyncConfig,
   mergeTeamProjectState,
   normalizeTeamRole,
+  normalizeTeamSyncServerUrl,
+  saveTeamHostingBackup,
+  saveTeamSyncConfig,
   validateTeamProjectStatePayload,
 } from './teamWorkspace';
 
@@ -74,6 +83,94 @@ test('team role helpers enforce Viewer read-only and push restrictions', () => {
   assert.equal(normalizeTeamRole('viewer'), 'viewer');
   assert.equal(normalizeTeamRole('superadmin'), 'editor');
   assert.equal(normalizeTeamRole(undefined), 'editor');
+});
+
+test('hosted relay config prefers the runtime URL and normalizes trailing slashes', () => {
+  const target = globalThis as unknown as {
+    window?: { __SCHEMAV_RUNTIME_CONFIG__?: { teamSyncUrl?: string } };
+  };
+  const previousWindow = target.window;
+  try {
+    target.window = {
+      __SCHEMAV_RUNTIME_CONFIG__: { teamSyncUrl: 'https://sync.example.com///' },
+    };
+    assert.equal(getDefaultTeamSyncServerUrl(), 'https://sync.example.com');
+    assert.equal(normalizeTeamSyncServerUrl(' https://sync.example.com/ '), 'https://sync.example.com');
+    assert.equal(isHostedTeamRelayUrl('https://sync.example.com/', 'https://sync.example.com'), true);
+    assert.equal(isHostedTeamRelayUrl('http://localhost:8787', 'https://sync.example.com'), false);
+
+    target.window = {};
+    assert.equal(getDefaultTeamSyncServerUrl(), '');
+    assert.equal(isHostedTeamRelayUrl('http://localhost:8787', ''), false);
+  } finally {
+    if (previousWindow === undefined) delete target.window;
+    else target.window = previousWindow;
+  }
+});
+
+test('team sync config persists enabled state and keeps a separate hosted relay backup', () => {
+  type TestWindow = {
+    __SCHEMAV_RUNTIME_CONFIG__?: { teamSyncUrl?: string };
+    localStorage?: {
+      getItem: (key: string) => string | null;
+      setItem: (key: string, value: string) => void;
+      removeItem: (key: string) => void;
+    };
+  };
+  const target = globalThis as unknown as { window?: TestWindow };
+  const previousWindow = target.window;
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => (values.has(key) ? values.get(key)! : null),
+    setItem: (key: string, value: string) => {
+      values.set(key, String(value));
+    },
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
+  };
+  try {
+    target.window = { localStorage: storage };
+    saveTeamSyncConfig({
+      serverUrl: 'https://sync.example.com',
+      roomId: 'main',
+      autoSync: true,
+      syncKey: 'old-key',
+      enabled: false,
+    });
+    const saved = loadTeamSyncConfig();
+    assert.equal(saved.serverUrl, 'https://sync.example.com');
+    assert.equal(saved.syncKey, 'old-key');
+    assert.equal(saved.enabled, false);
+
+    // Legacy saved configs without an enabled flag reconnect when a URL exists.
+    values.set(
+      TEAM_SYNC_CONFIG_STORAGE_KEY,
+      JSON.stringify({ serverUrl: 'http://localhost:8787', roomId: 'main', autoSync: true })
+    );
+    assert.equal(loadTeamSyncConfig().enabled, true);
+
+    saveTeamHostingBackup({
+      serverUrl: 'https://sync.example.com/',
+      syncKey: 'hosted-key',
+      localUrl: 'http://localhost:8787/',
+    });
+    assert.deepEqual(loadTeamHostingBackup(), {
+      serverUrl: 'https://sync.example.com',
+      syncKey: 'hosted-key',
+      localUrl: 'http://localhost:8787',
+    });
+    saveTeamHostingBackup({ serverUrl: '', localUrl: 'http://localhost:8788' });
+    assert.deepEqual(loadTeamHostingBackup(), {
+      serverUrl: '',
+      localUrl: 'http://localhost:8788',
+    });
+    clearTeamHostingBackup();
+    assert.equal(loadTeamHostingBackup(), null);
+  } finally {
+    if (previousWindow === undefined) delete target.window;
+    else target.window = previousWindow;
+  }
 });
 
 test('hashProjectState is deterministic and changes with content', () => {
