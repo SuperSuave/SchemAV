@@ -9,6 +9,7 @@ import {
   resolveFieldQrInput,
 } from './fieldQr';
 import { encodeQr } from './qrCode';
+import { generateFieldQrLabelCsv } from './fieldQrPdf';
 
 function makeMetadata(): ProjectMetadata {
   return {
@@ -149,4 +150,31 @@ test('collectFieldQrItems gathers cable and device labels with evidence counts',
   const parsed = resolveFieldQrInput(cable!.link, items);
   assert.ok(parsed && 'sheetId' in parsed && parsed.sheetId === 'sheet-main');
   assert.equal(resolveFieldQrInput('NOPE', items), null);
+});
+
+test('generateFieldQrLabelCsv exports BOM CSV rows for DYMO and Brother label software', () => {
+  const items = collectFieldQrItems(makeSheets(), makeMetadata(), 'https://schemav.example.com/');
+  const csv = generateFieldQrLabelCsv(items);
+  assert.equal(csv.charCodeAt(0), 0xfeff);
+  const lines = csv.slice(1).split('\r\n');
+  assert.equal(lines[0], 'Label,Kind,Sheet,Details,QR Link');
+  assert.equal(lines.length, 1 + items.length);
+  assert.ok(lines[1].startsWith('DSP-01,device,AV-101,'));
+  assert.ok(lines[1].includes('https://schemav.example.com/?field=1'));
+  const cableLine = lines.find((line) => line.startsWith('AV-101-C01,'));
+  assert.ok(cableLine);
+  assert.ok(cableLine!.includes('DSP-01:'));
+
+  // Cells with commas and quotes are escaped so header columns stay aligned.
+  const tricky = [
+    {
+      ...items[0],
+      label: 'TAG, "A"',
+      subtitle: 'Line 1\nLine 2, "quoted"',
+    },
+  ];
+  const escaped = generateFieldQrLabelCsv(tricky);
+  const dataLine = escaped.slice(1).split('\r\n')[1];
+  assert.ok(dataLine.startsWith('"TAG, ""A""",device,AV-101,"Line 1\nLine 2, ""quoted""",'));
+  assert.equal(generateFieldQrLabelCsv([]).slice(1), 'Label,Kind,Sheet,Details,QR Link');
 });

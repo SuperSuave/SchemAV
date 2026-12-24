@@ -13,23 +13,38 @@ import {
   TeamSyncConfig,
   TeamRole,
   buildScopedTeamRoomId,
+  buildTeamInviteLink,
   canRolePushState,
   clearTeamHostingBackup,
+  decodeTeamInviteToken,
+  extractTeamInviteToken,
   getDefaultTeamSyncServerUrl,
   hashProjectState,
   isHostedTeamRelayUrl,
+  isTeamInviteExpired,
+  isValidTeamRole,
   loadTeamHostingBackup,
   loadTeamIdentity,
   loadTeamSyncConfig,
+  loadTeamSyncMarker,
   normalizeTeamRole,
   normalizeTeamSyncServerUrl,
+  resolveTeamInviteRelay,
   saveTeamHostingBackup,
   saveTeamIdentity,
   saveTeamSyncConfig,
+  saveTeamSyncMarker,
+  teamInviteMatchesProject,
   validateTeamProjectStatePayload,
 } from '../utils/teamWorkspace';
 
 export type TeamCloudStatus = 'offline' | 'connecting' | 'connected' | 'error';
+
+export type TeamInviteCreationResult =
+  | { ok: true; token: string; link: string; expiresAt: string }
+  | { ok: false; error: string };
+
+export type TeamInviteApplyResult = { ok: true } | { ok: false; error: string };
 
 interface UseTeamWorkspaceOptions {
   projectName: string;
@@ -82,6 +97,16 @@ export interface UseTeamWorkspaceResult {
   hostedRelayUrl: string;
   isUsingHostedRelay: boolean;
   useHostedRelay: () => void;
+  /** Creates a scoped, expiring invite for the current room and project. */
+  createInvite: (role: TeamRole, ttlMinutes: number) => Promise<TeamInviteCreationResult>;
+  /** Applies a raw invite code or an invite link. */
+  applyTeamInvite: (input: string) => TeamInviteApplyResult;
+  /** Leaves the current invite and disconnects the relay. */
+  clearInvite: () => void;
+  inviteActive: boolean;
+  /** True when local edits are saved on this device but not yet accepted by the relay. */
+  pendingSync: boolean;
+  pendingSince: string | null;
 }
 
 const EMPTY_HOST_RELAY: TeamHostRelayInfo = {
@@ -118,8 +143,55 @@ function buildRoomBase(serverUrl: string, roomId: string, projectId: string): st
   )}`;
 }
 
-function authHeaders(syncKey?: string): Record<string, string> {
+function authHeaders(syncKey?: string, inviteToken?: string): Record<string, string> {
+  if (inviteToken && inviteToken.trim()) return { 'X-Team-Invite': inviteToken.trim() };
   return syncKey && syncKey.trim() ? { 'X-Team-Key': syncKey.trim() } : {};
+}
+
+function activeInviteRole(
+  config: TeamSyncConfig | null | undefined,
+  projectId?: string
+): TeamRole | null {
+  if (!config || !config.inviteToken) return null;
+  if (isTeamInviteExpired(config)) return null;
+  if (projectId && !teamInviteMatchesProject(config, projectId)) return null;
+  return isValidTeamRole(config.inviteRole) ? config.inviteRole : null;
+}
+
+function relayAuthHeaders(config: TeamSyncConfig, projectId: string): Record<string, string> {
+  return authHeaders(
+    config.syncKey,
+    activeInviteRole(config, projectId) ? config.inviteToken : undefined
+  );
+}
+
+/** True when a stored invite cannot be used for the open project and no relay key is set. */
+function invitePausedForProject(config: TeamSyncConfig, projectId: string): boolean {
+  return Boolean(
+    config.inviteToken &&
+      !activeInviteRole(config, projectId) &&
+      !(config.syncKey && config.syncKey.trim())
+  );
+}
+
+function stripInviteFields(
+  config: TeamSyncConfig,
+  overrides: Partial<TeamSyncConfig> = {}
+): TeamSyncConfig {
+  const next: TeamSyncConfig = { ...config, ...overrides };
+  delete next.inviteToken;
+  delete next.inviteRole;
+  delete next.inviteExpiresAt;
+  return next;
+}
+
+function isLoopbackHttpUrl(value: string): boolean {
+  try {
+    const host = new URL(value).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  } catch {
+    return false;
+  }
 }
 
 function peerFromPresence(
@@ -149,7 +221,15 @@ export function useTeamWorkspace({
   library,
   onRemoteMerge,
 }: UseTeamWorkspaceOptions): UseTeamWorkspaceResult {
-  const initialConfig = useMemo(() => loadTeamSyncConfig(), []);
+  const rawInitialConfig = useMemo(() => loadTeamSyncConfig(), []);
+  const initialInviteExpired = isTeamInviteExpired(rawInitialConfig);
+  const initialConfig = useMemo(
+    () =>
+      initialInviteExpired
+        ? stripInviteFields(rawInitialConfig, { enabled: false })
+        : rawInitialConfig,
+    [initialInviteExpired, rawInitialConfig]
+  );
   const initialHostingBackup = useMemo(() => loadTeamHostingBackup(), []);
   const hostedRelayUrl = useMemo(() => getDefaultTeamSyncServerUrl(), []);
   const desktopBridge = useMemo(() => getDesktopBridge(), []);
@@ -173,14 +253,30 @@ export function useTeamWorkspace({
       initialConfig.enabled !== false &&
       !pendingHostReconnect
   );
-  const [identity, setIdentity] = useState<TeamIdentity>(() => loadTeamIdentity());
+  const [identity, setIdentity] = useState<TeamIdentity>(() => {
+    const loaded = loadTeamIdentity();
+    if (initialInviteExpired) {
+      const next: TeamIdentity = { ...loaded, role: 'viewer' };
+      saveTeamIdentity(next);
+      return next;
+    }
+    const inviteRole = activeInviteRole(initialConfig, metadata.id);
+    if (inviteRole && loaded.role !== inviteRole) {
+      const next: TeamIdentity = { ...loaded, role: inviteRole };
+      saveTeamIdentity(next);
+      return next;
+    }
+    return loaded;
+  });
   const [syncConfig, setSyncConfig] = useState<TeamSyncConfig>(initialConfig);
   const [cloudEnabled, setCloudEnabled] = useState<boolean>(autoConnectInitial);
   const [cloudSession, setCloudSession] = useState(0);
   const [cloudStatus, setCloudStatus] = useState<TeamCloudStatus>(autoConnectInitial
     ? 'connecting'
     : 'offline');
-  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(
+    initialInviteExpired ? 'Invite expired. Ask the host for a new invite.' : null
+  );
   const [hostRelay, setHostRelay] = useState<TeamHostRelayInfo>(EMPTY_HOST_RELAY);
   const hostRelayRef = useRef(hostRelay);
   hostRelayRef.current = hostRelay;
@@ -220,10 +316,23 @@ export function useTeamWorkspace({
   );
   const hashRef = useRef(currentHash);
   hashRef.current = currentHash;
-  const lastPushedHashRef = useRef(currentHash);
+  const initialSyncedHashRef = useRef<string | null>(null);
+  if (initialSyncedHashRef.current === null) {
+    // A saved marker that differs from the local hash means edits were made
+    // offline (or before a reload) and not yet accepted by the relay.
+    const marker = loadTeamSyncMarker({
+      serverUrl: initialConfig.serverUrl,
+      roomId: initialConfig.roomId,
+      projectId: metadata.id,
+    });
+    initialSyncedHashRef.current = marker?.hash || currentHash;
+  }
+  const lastPushedHashRef = useRef(initialSyncedHashRef.current);
+  const [syncedHash, setSyncedHash] = useState(initialSyncedHashRef.current);
+  const [pendingSince, setPendingSince] = useState<string | null>(null);
   const suppressHashRef = useRef<string | null>(null);
   const lastRemoteHashRef = useRef<string | null>(null);
-  const initialHashRef = useRef(currentHash);
+  const sseRetryDelayRef = useRef(2000);
 
   /**
    * Single gate for remote snapshots from BroadcastChannel, SSE, and manual pull.
@@ -238,6 +347,17 @@ export function useTeamWorkspace({
       const localHash = hashRef.current;
       if (payload.hash === localHash) {
         lastPushedHashRef.current = localHash;
+        setSyncedHash(localHash);
+        if (cloudEnabledRef.current) {
+          saveTeamSyncMarker(
+            {
+              serverUrl: configRef.current.serverUrl,
+              roomId: configRef.current.roomId,
+              projectId: projectIdRef.current,
+            },
+            { hash: localHash, at: new Date().toISOString() }
+          );
+        }
         return 'in-sync';
       }
       if (payload.hash === lastRemoteHashRef.current) return 'ignored';
@@ -257,10 +377,11 @@ export function useTeamWorkspace({
 
   const buildPresencePayload = useCallback((): TeamPresencePayload => {
     const current = identityRef.current;
+    const effectiveRole = activeInviteRole(configRef.current, projectIdRef.current) || current.role;
     return {
       clientId: current.clientId,
       name: current.name,
-      role: current.role,
+      role: effectiveRole,
       color: current.color,
       projectId: payloadRef.current.metadata.id,
       projectName: projectNameRef.current,
@@ -287,7 +408,7 @@ export function useTeamWorkspace({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...authHeaders(configRef.current.syncKey),
+          ...relayAuthHeaders(configRef.current, projectIdRef.current),
         },
         body: JSON.stringify(payload),
       }).catch(() => {});
@@ -353,12 +474,20 @@ export function useTeamWorkspace({
     };
   }, [applyRemotePayload, broadcastPresence]);
 
-  // Presence heartbeat reacts to name, role, project, and sheet changes.
+  // Presence heartbeat reacts to name, role, project, sheet, and invite changes.
   useEffect(() => {
     broadcastPresence();
     const timer = window.setInterval(() => broadcastPresence(), 4000);
     return () => window.clearInterval(timer);
-  }, [identity, projectId, projectName, activeSheetLabel, broadcastPresence]);
+  }, [
+    identity,
+    projectId,
+    projectName,
+    activeSheetLabel,
+    syncConfig.inviteToken,
+    syncConfig.inviteRole,
+    broadcastPresence,
+  ]);
 
   // Reconcile the built-in relay with the main process on mount and reload.
   useEffect(() => {
@@ -433,6 +562,13 @@ export function useTeamWorkspace({
       setCloudPeers({});
       return;
     }
+    if (invitePausedForProject(syncConfig, metadata.id)) {
+      // A stored invite for another project, or an expired invite, stays paused
+      // until its project opens.
+      setCloudStatus('offline');
+      setCloudPeers({});
+      return;
+    }
     if (typeof EventSource === 'undefined') {
       setCloudStatus('error');
       setCloudError('This browser does not support live server events.');
@@ -440,16 +576,19 @@ export function useTeamWorkspace({
     }
 
     const base = buildRoomBase(syncConfig.serverUrl, syncConfig.roomId, metadata.id);
+    const inviteRole = activeInviteRole(syncConfig, metadata.id);
     const params = new URLSearchParams({
       clientId: identity.clientId,
       name: identity.name,
-      role: identity.role,
+      role: inviteRole || identity.role,
       color: identity.color,
       projectId: metadata.id,
       projectName: projectNameRef.current,
       sheet: sheetLabelRef.current,
     });
-    if (syncConfig.syncKey && syncConfig.syncKey.trim()) {
+    if (inviteRole && syncConfig.inviteToken) {
+      params.set('invite', syncConfig.inviteToken);
+    } else if (syncConfig.syncKey && syncConfig.syncKey.trim()) {
       params.set('key', syncConfig.syncKey.trim());
     }
     setCloudStatus('connecting');
@@ -465,9 +604,48 @@ export function useTeamWorkspace({
     }
 
     let readyPushTimer: number | null = null;
+    let reconnectTimer: number | null = null;
     let isReady = false;
+    let stopped = false;
+
+    // EventSource retries by itself after a network error, but it stops for good
+    // after a non-200 response (for example a proxy 502 while the relay restarts).
+    // Open a fresh stream after a short, growing delay in that case. A small
+    // probe first separates a network failure from a rejected key or invite.
+    const scheduleReconnect = () => {
+      if (stopped || reconnectTimer !== null) return;
+      const delay = sseRetryDelayRef.current;
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        if (stopped || !cloudEnabledRef.current) return;
+        const active = configRef.current;
+        if (!active.serverUrl.trim() || !active.roomId.trim()) return;
+        const probeBase = buildRoomBase(active.serverUrl, active.roomId, projectIdRef.current);
+        fetch(`${probeBase}/state`, { headers: { ...relayAuthHeaders(active, projectIdRef.current) } })
+          .then((response) => {
+            if (stopped) return;
+            if (response.status === 401 || response.status === 403) {
+              setCloudStatus('error');
+              setCloudError(
+                activeInviteRole(active, projectIdRef.current)
+                  ? 'This invite is not valid for this room or project. Ask the host for a new invite.'
+                  : 'The relay rejected the relay key. Check the key and try again.'
+              );
+              return;
+            }
+            sseRetryDelayRef.current = Math.min(delay * 2, 15000);
+            setCloudSession((count) => count + 1);
+          })
+          .catch(() => {
+            if (stopped) return;
+            sseRetryDelayRef.current = Math.min(delay * 2, 15000);
+            setCloudSession((count) => count + 1);
+          });
+      }, delay);
+    };
 
     es.onopen = () => {
+      sseRetryDelayRef.current = 2000;
       setCloudStatus('connected');
       setCloudError(null);
     };
@@ -477,9 +655,15 @@ export function useTeamWorkspace({
     const handleReady = () => {
       if (isReady) return;
       isReady = true;
+      cloudStatusRef.current = 'connected';
       setCloudStatus('connected');
       setCloudError(null);
-      if (configRef.current.autoSync && canRolePushState(identityRef.current.role)) {
+      if (
+        configRef.current.autoSync &&
+        canRolePushState(
+          activeInviteRole(configRef.current, projectIdRef.current) || identityRef.current.role
+        )
+      ) {
         readyPushTimer = window.setTimeout(() => {
           void pushStateRef.current(true);
         }, 120);
@@ -494,6 +678,9 @@ export function useTeamWorkspace({
       }
       setCloudStatus('error');
       setCloudError('Cannot reach the team relay. Retrying automatically...');
+      if (es.readyState === EventSource.CLOSED) {
+        scheduleReconnect();
+      }
     };
 
     const handlePresence = (event: MessageEvent<string>) => {
@@ -533,7 +720,9 @@ export function useTeamWorkspace({
     es.addEventListener('ready', handleReady as EventListener);
 
     return () => {
+      stopped = true;
       if (readyPushTimer !== null) window.clearTimeout(readyPushTimer);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       es.removeEventListener('presence', handlePresence as EventListener);
       es.removeEventListener('state', handleState as EventListener);
       es.removeEventListener('ready', handleReady as EventListener);
@@ -544,6 +733,9 @@ export function useTeamWorkspace({
     syncConfig.serverUrl,
     syncConfig.roomId,
     syncConfig.syncKey,
+    syncConfig.inviteToken,
+    syncConfig.inviteRole,
+    syncConfig.inviteExpiresAt,
     identity.clientId,
     identity.name,
     identity.role,
@@ -555,14 +747,16 @@ export function useTeamWorkspace({
 
   const pushState = useCallback(async (force: boolean = false): Promise<boolean> => {
     const localIdentity = identityRef.current;
-    if (!canRolePushState(localIdentity.role)) return false;
+    const activeConfig = configRef.current;
+    const effectiveRole = activeInviteRole(activeConfig, projectIdRef.current) || localIdentity.role;
+    if (!canRolePushState(effectiveRole)) return false;
     const h = hashRef.current;
     if (!force && h === lastPushedHashRef.current) return false;
     const current = payloadRef.current;
     const payload: TeamProjectStatePayload = {
       clientId: localIdentity.clientId,
       fromName: localIdentity.name,
-      role: localIdentity.role,
+      role: effectiveRole,
       projectId: current.metadata.id,
       activeSheetId: current.activeSheetId,
       metadata: current.metadata,
@@ -572,56 +766,92 @@ export function useTeamWorkspace({
       sentAt: new Date().toISOString(),
     };
 
-    const previousPushed = lastPushedHashRef.current;
-    lastPushedHashRef.current = h;
-
     try {
       syncChannelRef.current?.postMessage({ type: 'state', payload });
     } catch {
       // Local tab sync is best-effort.
     }
 
-    if (
+    const cloudConnected = Boolean(
       cloudEnabledRef.current &&
-      cloudStatusRef.current === 'connected' &&
-      configRef.current.serverUrl.trim()
-    ) {
-      const base = buildRoomBase(
-        configRef.current.serverUrl,
-        configRef.current.roomId,
-        current.metadata.id
-      );
-      try {
-        const response = await fetch(`${base}/state`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...authHeaders(configRef.current.syncKey),
-          },
-          body: JSON.stringify(payload),
-        });
-        if (!response.ok) {
-          const text = await response.text().catch(() => '');
-          throw new Error(text || `Relay rejected the update (${response.status}).`);
-        }
-        setCloudError(null);
-      } catch (error) {
-        lastPushedHashRef.current = previousPushed;
-        setCloudError(
-          `Could not push changes to the team relay: ${
-            error instanceof Error ? error.message : 'network error'
-          }`
-        );
-        return false;
-      }
+        cloudStatusRef.current === 'connected' &&
+        configRef.current.serverUrl.trim() &&
+        configRef.current.roomId.trim()
+    );
+    if (!cloudConnected) {
+      // Local-only: the hash stays pending until the relay accepts it.
+      setLastSyncedAt(new Date().toISOString());
+      return true;
     }
 
-    setLastSyncedAt(new Date().toISOString());
-    return true;
+    const previousPushed = lastPushedHashRef.current;
+    lastPushedHashRef.current = h;
+    const base = buildRoomBase(
+      configRef.current.serverUrl,
+      configRef.current.roomId,
+      current.metadata.id
+    );
+    try {
+      const response = await fetch(`${base}/state`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...relayAuthHeaders(configRef.current, projectIdRef.current),
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        throw new Error(text || `Relay rejected the update (${response.status}).`);
+      }
+      setCloudError(null);
+      saveTeamSyncMarker(
+        {
+          serverUrl: configRef.current.serverUrl,
+          roomId: configRef.current.roomId,
+          projectId: current.metadata.id,
+        },
+        { hash: h, at: new Date().toISOString() }
+      );
+      setSyncedHash(h);
+      setLastSyncedAt(new Date().toISOString());
+      return true;
+    } catch (error) {
+      lastPushedHashRef.current = previousPushed;
+      // If the assumed baseline was never accepted, show the edits as pending.
+      setSyncedHash((prev) => (prev === h ? '' : prev));
+      setCloudError(
+        `Could not push changes to the team relay: ${
+          error instanceof Error ? error.message : 'network error'
+        }`
+      );
+      return false;
+    }
   }, []);
 
   const pushStateRef = useRef(pushState);
   pushStateRef.current = pushState;
+
+  // Reconnect as soon as the browser or computer regains network access, then
+  // flush pending local edits once the relay is reachable again.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const handleOnline = () => {
+      if (!cloudEnabledRef.current) return;
+      const config = configRef.current;
+      if (!config.serverUrl.trim() || !config.roomId.trim()) return;
+      if (config.inviteToken && isTeamInviteExpired(config)) return;
+      if (cloudStatusRef.current !== 'connected') {
+        setCloudError(null);
+        setCloudStatus('connecting');
+        setCloudSession((count) => count + 1);
+      } else {
+        void pushStateRef.current(false);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, []);
 
   // Debounced push of local edits when auto-sync is enabled.
   useEffect(() => {
@@ -632,6 +862,17 @@ export function useTeamWorkspace({
       suppressHashRef.current = null;
       if (currentHash === incomingHash) {
         lastPushedHashRef.current = currentHash;
+        setSyncedHash(currentHash);
+        if (cloudEnabledRef.current) {
+          saveTeamSyncMarker(
+            {
+              serverUrl: configRef.current.serverUrl,
+              roomId: configRef.current.roomId,
+              projectId: projectIdRef.current,
+            },
+            { hash: currentHash, at: new Date().toISOString() }
+          );
+        }
         return;
       }
     }
@@ -646,7 +887,7 @@ export function useTeamWorkspace({
     const base = buildRoomBase(syncConfig.serverUrl, syncConfig.roomId, projectIdRef.current);
     try {
       const response = await fetch(`${base}/state`, {
-        headers: { ...authHeaders(syncConfig.syncKey) },
+        headers: { ...relayAuthHeaders(configRef.current, projectIdRef.current) },
       });
       if (!response.ok) throw new Error(`Relay returned ${response.status}.`);
       const data = (await response.json()) as { state?: unknown };
@@ -676,17 +917,29 @@ export function useTeamWorkspace({
       );
       return false;
     }
-  }, [syncConfig.serverUrl, syncConfig.roomId, syncConfig.syncKey, applyRemotePayload]);
+  }, [
+    syncConfig.serverUrl,
+    syncConfig.roomId,
+    syncConfig.syncKey,
+    syncConfig.inviteToken,
+    syncConfig.inviteRole,
+    syncConfig.inviteExpiresAt,
+    applyRemotePayload,
+  ]);
 
   const updateIdentity = useCallback(
     (patch: Partial<Pick<TeamIdentity, 'name' | 'role' | 'color'>>) => {
       setIdentity((prev) => {
+        const inviteLocked = Boolean(activeInviteRole(configRef.current, projectIdRef.current));
         const next: TeamIdentity = {
           ...prev,
           ...(patch.name !== undefined ? { name: patch.name.slice(0, 40) || prev.name } : {}),
-          ...(patch.role !== undefined ? { role: normalizeTeamRole(patch.role) } : {}),
+          ...(patch.role !== undefined && !inviteLocked
+            ? { role: normalizeTeamRole(patch.role) }
+            : {}),
           ...(patch.color !== undefined ? { color: patch.color } : {}),
         };
+        identityRef.current = next;
         saveTeamIdentity(next);
         return next;
       });
@@ -696,19 +949,26 @@ export function useTeamWorkspace({
 
   const updateSyncConfig = useCallback((patch: Partial<TeamSyncConfig>) => {
     const prev = configRef.current;
+    const allowEndpointChanges = !activeInviteRole(prev, projectIdRef.current);
     const nextServerUrl =
-      patch.serverUrl !== undefined
+      allowEndpointChanges && patch.serverUrl !== undefined
         ? normalizeTeamSyncServerUrl(patch.serverUrl)
         : prev.serverUrl;
     const next: TeamSyncConfig = {
       ...prev,
-      ...(patch.serverUrl !== undefined ? { serverUrl: nextServerUrl } : {}),
-      ...(patch.roomId !== undefined ? { roomId: patch.roomId.slice(0, 60) } : {}),
+      ...(allowEndpointChanges && patch.serverUrl !== undefined
+        ? { serverUrl: nextServerUrl }
+        : {}),
+      ...(allowEndpointChanges && patch.roomId !== undefined
+        ? { roomId: patch.roomId.slice(0, 60) }
+        : {}),
       ...(patch.autoSync !== undefined ? { autoSync: patch.autoSync } : {}),
-      ...(patch.syncKey !== undefined ? { syncKey: patch.syncKey } : {}),
+      ...(allowEndpointChanges && patch.syncKey !== undefined
+        ? { syncKey: patch.syncKey }
+        : {}),
       ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
     };
-    if (patch.serverUrl !== undefined) {
+    if (allowEndpointChanges && patch.serverUrl !== undefined) {
       const backup = loadTeamHostingBackup();
       if (backup) {
         const wasBuiltIn = normalizeTeamSyncServerUrl(prev.serverUrl) === backup.localUrl;
@@ -722,6 +982,24 @@ export function useTeamWorkspace({
   }, []);
 
   const connectCloud = useCallback(() => {
+    if (
+      configRef.current.inviteToken &&
+      isTeamInviteExpired(configRef.current) &&
+      !configRef.current.syncKey?.trim()
+    ) {
+      setCloudEnabled(false);
+      setCloudStatus('offline');
+      setCloudError('Invite expired. Ask the host for a new invite.');
+      return;
+    }
+    if (invitePausedForProject(configRef.current, projectIdRef.current)) {
+      setCloudEnabled(false);
+      setCloudStatus('offline');
+      setCloudError(
+        'This invite is for a different project. Open that project to sync, or apply an invite for this project.'
+      );
+      return;
+    }
     if (!configRef.current.serverUrl.trim()) {
       updateSyncConfig({ enabled: false });
       setCloudEnabled(false);
@@ -748,6 +1026,7 @@ export function useTeamWorkspace({
 
   const useHostedRelay = useCallback(() => {
     if (!hostedRelayUrl) return;
+    if (activeInviteRole(configRef.current, projectIdRef.current)) return;
     updateSyncConfig({ serverUrl: hostedRelayUrl, enabled: true });
     setCloudEnabled(true);
     setCloudStatus('connecting');
@@ -755,10 +1034,253 @@ export function useTeamWorkspace({
     setCloudSession((count) => count + 1);
   }, [hostedRelayUrl, updateSyncConfig]);
 
+  const createInvite = useCallback(
+    async (role: TeamRole, ttlMinutes: number): Promise<TeamInviteCreationResult> => {
+      const config = configRef.current;
+      if (!config.serverUrl.trim() || !config.roomId.trim()) {
+        return { ok: false, error: 'Enter a relay URL and Room ID first.' };
+      }
+      const inviteRole = isValidTeamRole(role) ? role : 'editor';
+      const ttl = Math.max(5, Math.min(43200, Math.round(Number(ttlMinutes) || 480)));
+      const base = buildRoomBase(config.serverUrl, config.roomId, projectIdRef.current);
+      try {
+        const response = await fetch(`${base}/invites`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders(config.syncKey),
+          },
+          body: JSON.stringify({
+            roomId: config.roomId,
+            projectId: projectIdRef.current,
+            role: inviteRole,
+            ttlMinutes: ttl,
+          }),
+        });
+        const text = await response.text().catch(() => '');
+        let data: unknown = null;
+        try {
+          data = text ? JSON.parse(text) : null;
+        } catch {
+          data = null;
+        }
+        const body = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+        if (!response.ok) {
+          const message =
+            typeof body.error === 'string' && body.error
+              ? body.error
+              : text || `Relay rejected the invite (${response.status}).`;
+          return { ok: false, error: message };
+        }
+        const token = typeof body.token === 'string' ? body.token.trim() : '';
+        if (!token) return { ok: false, error: 'The relay did not return an invite code.' };
+        const decoded = decodeTeamInviteToken(token);
+        const expiresAt = decoded
+          ? new Date(decoded.expiresAt).toISOString()
+          : typeof body.expiresAt === 'string'
+            ? body.expiresAt
+            : new Date(Date.now() + ttl * 60000).toISOString();
+        const pageOrigin =
+          typeof window !== 'undefined' &&
+          window.location &&
+          /^https?:$/.test(window.location.protocol)
+            ? normalizeTeamSyncServerUrl(window.location.origin)
+            : '';
+        const relayBase = normalizeTeamSyncServerUrl(config.serverUrl);
+        let appBase = '';
+        if (hostedRelayUrl) {
+          // Hosted builds: open the app origin the user is on. If the page runs
+          // on loopback (local dev) while the hosted relay is remote, use the
+          // relay origin, which serves the hosted app.
+          appBase =
+            pageOrigin && !(isLoopbackHttpUrl(pageOrigin) && !isLoopbackHttpUrl(hostedRelayUrl))
+              ? pageOrigin
+              : hostedRelayUrl;
+        } else if (pageOrigin && relayBase === pageOrigin) {
+          // A relay that serves the built app on the same origin.
+          appBase = pageOrigin;
+        }
+        const link = appBase ? buildTeamInviteLink(appBase, token, relayBase) : '';
+        return { ok: true, token, link, expiresAt };
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error
+              ? `Could not create invite: ${error.message}`
+              : 'Could not create invite.',
+        };
+      }
+    },
+    [hostedRelayUrl]
+  );
+
+  const applyTeamInvite = useCallback(
+    (input: string): TeamInviteApplyResult => {
+      const token = extractTeamInviteToken(input);
+      if (!token) return { ok: false, error: 'Enter a valid invite code or invite link.' };
+      const invite = decodeTeamInviteToken(token);
+      if (!invite) return { ok: false, error: 'This invite code is not valid.' };
+      if (invite.expiresAt <= Date.now()) {
+        return { ok: false, error: 'This invite has expired. Ask the host for a new invite.' };
+      }
+      if (invite.projectId !== projectIdRef.current) {
+        return {
+          ok: false,
+          error: 'This invite is for a different project. Open that project first.',
+        };
+      }
+      const current = configRef.current;
+      const relay = resolveTeamInviteRelay(input, hostedRelayUrl, current.serverUrl);
+      if (relay.untrustedRelay) {
+        return {
+          ok: false,
+          error: `This invite is for a different relay (${relay.untrustedRelay}). Enter that relay URL in Team Workspace first, then paste the invite again.`,
+        };
+      }
+      const serverUrl = relay.serverUrl;
+      if (!serverUrl) {
+        return {
+          ok: false,
+          error: 'Enter the relay URL first, or open the invite link from the hosted app.',
+        };
+      }
+      const next: TeamSyncConfig = {
+        ...current,
+        serverUrl,
+        roomId: invite.roomId,
+        autoSync: current.autoSync,
+        enabled: true,
+        inviteToken: invite.token,
+        inviteRole: invite.role,
+        inviteExpiresAt: invite.expiresAt,
+      };
+      delete next.syncKey;
+      if (current.serverUrl !== serverUrl) {
+        const backup = loadTeamHostingBackup();
+        if (backup) {
+          const wasBuiltIn = normalizeTeamSyncServerUrl(current.serverUrl) === backup.localUrl;
+          const isBuiltIn = serverUrl === backup.localUrl;
+          if (wasBuiltIn && !isBuiltIn) clearTeamHostingBackup();
+        }
+      }
+      configRef.current = next;
+      saveTeamSyncConfig(next);
+      setSyncConfig(next);
+      const nextIdentity: TeamIdentity = { ...identityRef.current, role: invite.role };
+      identityRef.current = nextIdentity;
+      saveTeamIdentity(nextIdentity);
+      setIdentity(nextIdentity);
+      setCloudEnabled(true);
+      setCloudStatus('connecting');
+      setCloudError(null);
+      setSyncNotice(null);
+      setCloudSession((count) => count + 1);
+      return { ok: true };
+    },
+    [hostedRelayUrl]
+  );
+
+  const deactivateInvite = useCallback((message: string | null, lockToViewer: boolean) => {
+    const next = stripInviteFields(configRef.current, { enabled: false });
+    delete next.syncKey;
+    configRef.current = next;
+    saveTeamSyncConfig(next);
+    setSyncConfig(next);
+    setCloudEnabled(false);
+    setCloudStatus('offline');
+    setCloudPeers({});
+    setCloudError(message);
+    if (!lockToViewer) return;
+    const nextIdentity: TeamIdentity = { ...identityRef.current, role: 'viewer' };
+    identityRef.current = nextIdentity;
+    saveTeamIdentity(nextIdentity);
+    setIdentity(nextIdentity);
+  }, []);
+
+  const clearInvite = useCallback(() => {
+    const current = configRef.current;
+    if (!current.inviteToken && !current.inviteRole && current.inviteExpiresAt === undefined) return;
+    deactivateInvite(null, false);
+  }, [deactivateInvite]);
+
+  // Persist the cleared state when an invite expired before this load.
+  useEffect(() => {
+    if (!initialInviteExpired) return;
+    deactivateInvite('Invite expired. Ask the host for a new invite.', false);
+  }, [initialInviteExpired, deactivateInvite]);
+
+  // Drop the invite and lock to Viewer mode as soon as it expires.
+  useEffect(() => {
+    if (!syncConfig.inviteToken) return;
+    if (!teamInviteMatchesProject(syncConfig, metadata.id)) return;
+    const expiresAt = Number(syncConfig.inviteExpiresAt);
+    if (!Number.isFinite(expiresAt) || expiresAt <= 0) return;
+    let cancelled = false;
+    const expire = () => {
+      if (cancelled) return;
+      if (!configRef.current.inviteToken) return;
+      deactivateInvite('Invite expired. Ask the host for a new invite.', true);
+    };
+    let timer = 0;
+    // Long invites (up to 30 days) can exceed the setTimeout ceiling, so reschedule
+    // until the real expiry time is reached.
+    const schedule = () => {
+      if (cancelled) return;
+      const remaining = expiresAt - Date.now();
+      if (remaining <= 0) {
+        expire();
+        return;
+      }
+      timer = window.setTimeout(schedule, Math.min(remaining + 25, 2147483647));
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [syncConfig.inviteToken, syncConfig.inviteExpiresAt, metadata.id, deactivateInvite]);
+
+  const applyTeamInviteRef = useRef(applyTeamInvite);
+  applyTeamInviteRef.current = applyTeamInvite;
+
+  // Invite links carry the token in the URL hash: <app>/#team-invite=<token>.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const consumeInviteHash = () => {
+      const hash = window.location?.hash || '';
+      if (!/team-invite=/i.test(hash)) return;
+      const result = applyTeamInviteRef.current(hash);
+      if (!result.ok) {
+        // Keep the link in the URL so it applies when the right project opens
+        // or after the user enters the relay it names.
+        setCloudError(result.error);
+        setSyncNotice(result.error);
+        return;
+      }
+      try {
+        window.history?.replaceState(
+          null,
+          '',
+          `${window.location.pathname}${window.location.search}`
+        );
+      } catch {
+        // Ignore history errors in restricted environments.
+      }
+    };
+    consumeInviteHash();
+    window.addEventListener('hashchange', consumeInviteHash);
+    return () => window.removeEventListener('hashchange', consumeInviteHash);
+  }, [metadata.id, syncConfig.serverUrl]);
+
   const startHostingRelay = useCallback(async (key: string = ''): Promise<boolean> => {
     const bridge = desktopBridgeRef.current;
     if (!bridge?.startTeamRelay) {
       setHostRelayError('Built-in hosting is available in the desktop app.');
+      return false;
+    }
+    if (activeInviteRole(configRef.current, projectIdRef.current)) {
+      setHostRelayError('Leave the active invite before hosting a built-in relay.');
       return false;
     }
     const cleanKey = typeof key === 'string' ? key.trim().slice(0, 128) : '';
@@ -792,12 +1314,11 @@ export function useTeamWorkspace({
         saveTeamHostingBackup({ serverUrl: '', localUrl: info.localUrl });
       }
       const effectiveKey = cleanKey || (info.keyRequired ? current.syncKey || '' : '');
-      const nextConfig: TeamSyncConfig = {
-        ...current,
+      const nextConfig: TeamSyncConfig = stripInviteFields(current, {
         serverUrl: info.localUrl,
         syncKey: effectiveKey,
         enabled: true,
-      };
+      });
       configRef.current = nextConfig;
       saveTeamSyncConfig(nextConfig);
       setSyncConfig(nextConfig);
@@ -837,12 +1358,11 @@ export function useTeamWorkspace({
         Boolean(activeLocalUrl) &&
         normalizeTeamSyncServerUrl(current.serverUrl) === activeLocalUrl;
       if (usingBuiltInUrl) {
-        const restored: TeamSyncConfig = {
-          ...current,
+        const restored: TeamSyncConfig = stripInviteFields(current, {
           serverUrl: backup ? backup.serverUrl : '',
           syncKey: backup ? backup.syncKey || '' : '',
           enabled: false,
-        };
+        });
         configRef.current = restored;
         saveTeamSyncConfig(restored);
         setSyncConfig(restored);
@@ -895,10 +1415,26 @@ export function useTeamWorkspace({
     [syncConfig.serverUrl, hostedRelayUrl]
   );
 
-  // Initialize state/sync channels against the first loaded project hash.
+  const inviteActive = Boolean(activeInviteRole(syncConfig, projectId));
+  const effectiveRoleForUi = activeInviteRole(syncConfig, projectId) || identity.role;
+  const pendingSync = Boolean(
+    syncConfig.autoSync &&
+      canRolePushState(effectiveRoleForUi) &&
+      cloudEnabled &&
+      syncConfig.serverUrl.trim() &&
+      syncConfig.roomId.trim() &&
+      !isTeamInviteExpired(syncConfig) &&
+      !invitePausedForProject(syncConfig, projectId) &&
+      currentHash !== syncedHash
+  );
+
   useEffect(() => {
-    lastPushedHashRef.current = initialHashRef.current;
-  }, []);
+    if (pendingSync) {
+      setPendingSince((prev) => prev ?? new Date().toISOString());
+    } else {
+      setPendingSince(null);
+    }
+  }, [pendingSync]);
 
   return {
     identity,
@@ -925,5 +1461,11 @@ export function useTeamWorkspace({
     hostedRelayUrl,
     isUsingHostedRelay,
     useHostedRelay,
+    createInvite,
+    applyTeamInvite,
+    clearInvite,
+    inviteActive,
+    pendingSync,
+    pendingSince,
   };
 }

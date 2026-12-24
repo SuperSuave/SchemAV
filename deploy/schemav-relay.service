@@ -4,10 +4,13 @@ Description=SchemAV hosted team sync relay
 [Service]
 Type=simple
 # DynamicUser gives a temporary user, a read-only file system, and a private /tmp.
+# StateDirectory makes /var/lib/schemav-relay writable for room snapshots.
 DynamicUser=yes
+StateDirectory=schemav-relay
 WorkingDirectory=/opt/schemav
 Environment=TEAM_SYNC_HOST=127.0.0.1
 Environment=TEAM_SYNC_PORT=8787
+Environment=TEAM_SYNC_DATA_DIR=/var/lib/schemav-relay
 EnvironmentFile=-/etc/schemav/relay.env
 ExecStart=/usr/bin/node scripts/team-sync-server.mjs --static
 Restart=on-failure

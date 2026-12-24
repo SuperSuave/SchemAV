@@ -3,6 +3,7 @@ import {
   Camera,
   Check,
   Copy,
+  Download,
   ExternalLink,
   FileDown,
   Loader2,
@@ -26,6 +27,7 @@ import { encodeQr, qrToSvgString } from '../utils/qrCode';
 import {
   buildFieldQrLabelPdf,
   buildFieldQrPrintHtml,
+  generateFieldQrLabelCsv,
 } from '../utils/fieldQrPdf';
 import { triggerBlobDownload } from '../utils/handoverPackage';
 
@@ -74,7 +76,7 @@ export const QrFieldLabelsModal: React.FC<QrFieldLabelsModalProps> = ({
   const [scanError, setScanError] = useState<string | null>(null);
   const [scanActive, setScanActive] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [exportBusy, setExportBusy] = useState<'pdf' | 'print' | null>(null);
+  const [exportBusy, setExportBusy] = useState<'pdf' | 'print' | 'csv' | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const scanRef = useRef<ActiveScanState | null>(null);
@@ -288,6 +290,21 @@ export const QrFieldLabelsModal: React.FC<QrFieldLabelsModalProps> = ({
     }
   };
 
+  const handleDownloadCsv = () => {
+    if (selectedItems.length === 0) return;
+    setActionError(null);
+    try {
+      const csv = generateFieldQrLabelCsv(selectedItems);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const safeName = metadata.name.replace(/[^a-z0-9-_]+/gi, '_').slice(0, 40) || 'Project';
+      triggerBlobDownload(blob, `SchemAV_Field_QR_Data_${safeName}.csv`);
+    } catch (error) {
+      setActionError(
+        error instanceof Error ? `Could not build QR label CSV: ${error.message}` : 'Could not build QR label CSV.'
+      );
+    }
+  };
+
   const handlePrintLabels = async () => {
     if (selectedItems.length === 0) return;
     setExportBusy('print');
@@ -330,6 +347,17 @@ export const QrFieldLabelsModal: React.FC<QrFieldLabelsModalProps> = ({
           <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
             <Button size="sm" variant="secondary" onPress={handleClose}>
               Close
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              isDisabled={selectedItems.length === 0 || exportBusy !== null}
+              onPress={handleDownloadCsv}
+              className="gap-1.5"
+              aria-label="Export QR label data CSV for DYMO or Brother label software"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export Label CSV</span>
             </Button>
             <Button
               size="sm"
@@ -630,7 +658,9 @@ export const QrFieldLabelsModal: React.FC<QrFieldLabelsModalProps> = ({
         <p className="text-[10px] text-muted leading-relaxed">
           Labels encode a deep link with the project, sheet, and item ids. Phone cameras open the link
           directly in SchemAV, while the in-app scanner also accepts compact offline URIs. No internet
-          connection is needed to print or scan labels.
+          connection is needed to print or scan labels. The label CSV includes each tag, sheet,
+          details, and QR link for DYMO Connect, Brother P-Touch Editor, or other label software that
+          imports CSV data.
         </p>
       </div>
     </AppModal>

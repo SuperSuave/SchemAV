@@ -160,6 +160,9 @@ import {
   CommissioningEntityTab,
 } from './components/CommissioningSidebar';
 import { CommissioningInspectorDrawer } from './components/CommissioningInspectorDrawer';
+import { CommissioningImportModal } from './components/CommissioningImportModal';
+import { applyCommissioningImport } from './utils/commissioningImport';
+import type { CommissioningImportResult } from './utils/commissioningImport';
 import { WireLabelStudioModal } from './components/WireLabelStudioModal';
 import { AsBuiltReportModal } from './components/AsBuiltReportModal';
 import {
@@ -802,6 +805,7 @@ export default function App() {
   const [wireLabelFocusCableId, setWireLabelFocusCableId] = useState<string | null>(null);
   const [isAsBuiltReportOpen, setIsAsBuiltReportOpen] = useState(false);
   const [isFieldTestPlanOpen, setIsFieldTestPlanOpen] = useState(false);
+  const [isCommissioningImportOpen, setIsCommissioningImportOpen] = useState(false);
   const [isTerminationLibraryOpen, setIsTerminationLibraryOpen] = useState(false);
   const [isLocationMapOpen, setIsLocationMapOpen] = useState(false);
   const [isPreflightRulesOpen, setIsPreflightRulesOpen] = useState(false);
@@ -2096,6 +2100,31 @@ export default function App() {
       );
     },
     []
+  );
+
+  // Apply spreadsheet-imported commissioning records across project sheets
+  const handleApplyCommissioningImport = useCallback(
+    (result: CommissioningImportResult) => {
+      const applied = applyCommissioningImport(sheets, result);
+      if (applied.updatedCables + applied.updatedDevices === 0) {
+        setZoneNotice({
+          message: 'No matching commissioning items were found for the spreadsheet updates.',
+        });
+        return;
+      }
+      setSheets(() => applied.sheets);
+      const parts: string[] = [];
+      if (applied.updatedCables > 0) {
+        parts.push(`${applied.updatedCables} cable${applied.updatedCables === 1 ? '' : 's'}`);
+      }
+      if (applied.updatedDevices > 0) {
+        parts.push(`${applied.updatedDevices} device${applied.updatedDevices === 1 ? '' : 's'}`);
+      }
+      setZoneNotice({
+        message: `Imported commissioning updates for ${parts.join(' and ')} from spreadsheet.`,
+      });
+    },
+    [sheets, setSheets]
   );
 
   // Compute visible canvas dimensions (excluding sidebars and chrome)
@@ -3830,6 +3859,10 @@ export default function App() {
               onOpenWireLabelStudio={handleOpenWireLabelStudio}
               onOpenAsBuiltReport={() => setIsAsBuiltReportOpen(true)}
               onOpenFieldTestPlan={() => setIsFieldTestPlanOpen(true)}
+              onOpenCommissioningImport={() => {
+                if (!guardEdit()) return;
+                setIsCommissioningImportOpen(true);
+              }}
               fieldTestIssueCount={fieldTestPlanSummary.blockers}
               onCollapse={() => setIsCommissionSidebarOpen(false)}
             />
@@ -4424,6 +4457,15 @@ export default function App() {
         selectedCableId={selectedCableId}
         onChangePlan={handleUpdateFieldTestPlan}
         onNavigateToTarget={handleNavigateFieldTarget}
+      />
+
+      {/* Commissioning Spreadsheet Import Modal */}
+      <CommissioningImportModal
+        isOpen={isCommissioningImportOpen}
+        onClose={() => setIsCommissioningImportOpen(false)}
+        sheets={sheets}
+        metadata={metadata}
+        onApply={handleApplyCommissioningImport}
       />
 
       {/* Connector Termination Standards Library (C-01 / C-02 Details 101–132) */}

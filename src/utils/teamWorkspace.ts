@@ -23,6 +23,33 @@ export interface TeamSyncConfig {
   syncKey?: string;
   /** Persisted intent to reconnect to the saved relay on launch. */
   enabled?: boolean;
+  /** Signed, scoped invite token. When set, the relay fixes the user's role. */
+  inviteToken?: string;
+  /** Role locked by the active invite. */
+  inviteRole?: TeamRole;
+  /** Invite expiry as a millisecond epoch timestamp. */
+  inviteExpiresAt?: number;
+}
+
+export interface DecodedTeamInvite {
+  token: string;
+  room: string;
+  roomId: string;
+  projectId: string;
+  role: TeamRole;
+  issuedAt: number;
+  expiresAt: number;
+}
+
+export interface TeamSyncMarker {
+  hash: string;
+  at: string;
+}
+
+export interface TeamSyncMarkerScope {
+  serverUrl: string;
+  roomId: string;
+  projectId: string;
 }
 
 export interface TeamHostingBackup {
@@ -91,6 +118,8 @@ export interface RemoteMergeResult {
 export const TEAM_IDENTITY_STORAGE_KEY = 'schemav_team_identity_v1';
 export const TEAM_SYNC_CONFIG_STORAGE_KEY = 'schemav_team_sync_config_v1';
 export const TEAM_HOSTING_BACKUP_STORAGE_KEY = 'schemav_team_hosting_backup_v1';
+export const TEAM_SYNC_MARKERS_STORAGE_KEY = 'schemav_team_sync_markers_v1';
+export const MAX_TEAM_SYNC_MARKERS = 50;
 export const TEAM_PRESENCE_CHANNEL = 'schemav_team_presence_v1';
 export const TEAM_SYNC_CHANNEL = 'schemav_team_sync_v1';
 export const TEAM_COLORS = ['#38bdf8', '#34d399', '#f59e0b', '#a78bfa', '#fb7185', '#22d3ee'];
@@ -122,8 +151,12 @@ export const TEAM_ROLES: Record<
   },
 };
 
+export function isValidTeamRole(value: unknown): value is TeamRole {
+  return value === 'owner' || value === 'editor' || value === 'viewer';
+}
+
 export function normalizeTeamRole(value: unknown): TeamRole {
-  return value === 'owner' || value === 'editor' || value === 'viewer' ? value : 'editor';
+  return isValidTeamRole(value) ? value : 'editor';
 }
 
 export function canRoleEditProject(role: TeamRole): boolean {
@@ -275,18 +308,277 @@ export function loadTeamSyncConfig(): TeamSyncConfig {
         ? { syncKey: parsed.syncKey.trim() }
         : {}),
       enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : Boolean(serverUrl),
+      ...(hasValidStoredInvite(parsed)
+        ? {
+            inviteToken: (parsed.inviteToken as string).trim(),
+            inviteRole: parsed.inviteRole as TeamRole,
+            inviteExpiresAt: Number(parsed.inviteExpiresAt),
+          }
+        : {}),
     };
   } catch {
     return defaults;
   }
 }
 
+function hasValidStoredInvite(parsed: Partial<TeamSyncConfig>): boolean {
+  if (typeof parsed.inviteToken !== 'string' || !parsed.inviteToken.trim()) return false;
+  if (!isValidTeamRole(parsed.inviteRole)) return false;
+  const expiresAt = Number(parsed.inviteExpiresAt);
+  return Number.isFinite(expiresAt) && expiresAt > 0;
+}
+
 export function saveTeamSyncConfig(config: TeamSyncConfig): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    window.localStorage.setItem(TEAM_SYNC_CONFIG_STORAGE_KEY, JSON.stringify(config));
+    const payload: TeamSyncConfig = { ...config };
+    const inviteToken = typeof config.inviteToken === 'string' ? config.inviteToken.trim() : '';
+    const inviteRole = isValidTeamRole(config.inviteRole) ? config.inviteRole : undefined;
+    const inviteExpiresAt = Number(config.inviteExpiresAt);
+    delete payload.inviteToken;
+    delete payload.inviteRole;
+    delete payload.inviteExpiresAt;
+    if (inviteToken && inviteRole && Number.isFinite(inviteExpiresAt) && inviteExpiresAt > 0) {
+      payload.inviteToken = inviteToken;
+      payload.inviteRole = inviteRole;
+      payload.inviteExpiresAt = inviteExpiresAt;
+    }
+    window.localStorage.setItem(TEAM_SYNC_CONFIG_STORAGE_KEY, JSON.stringify(payload));
   } catch {
     // Ignore quota errors for lightweight sync settings.
+  }
+}
+
+function decodeBase64UrlJson(segment: string): unknown {
+  if (!/^[A-Za-z0-9_-]+$/.test(segment)) return null;
+  try {
+    const base64 = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Decodes the payload of a scoped relay invite token. The relay verifies the
+ * signature; this only reads the public room, project, role, and expiry claims.
+ */
+export function decodeTeamInviteToken(rawToken: unknown): DecodedTeamInvite | null {
+  const token = typeof rawToken === 'string' ? rawToken.trim() : '';
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  const parsed = decodeBase64UrlJson(parts[0]);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const data = parsed as Record<string, unknown>;
+  if (data.v !== 1) return null;
+  if (!isValidTeamRole(data.role)) return null;
+  if (typeof data.room !== 'string' || !data.room.trim()) return null;
+  if (typeof data.roomId !== 'string' || !data.roomId.trim()) return null;
+  if (typeof data.projectId !== 'string') return null;
+  if (typeof data.iat !== 'number' || !Number.isFinite(data.iat) || data.iat <= 0) return null;
+  if (typeof data.exp !== 'number' || !Number.isFinite(data.exp) || data.exp <= 0) return null;
+  return {
+    token,
+    room: data.room.trim(),
+    roomId: data.roomId.trim(),
+    projectId: data.projectId.trim(),
+    role: data.role,
+    issuedAt: data.iat,
+    expiresAt: data.exp,
+  };
+}
+
+/** Accepts a raw invite token or a URL/hash that contains team-invite=<token>. */
+export function extractTeamInviteToken(input: unknown): string {
+  const raw = typeof input === 'string' ? input.trim() : '';
+  if (!raw) return '';
+  const match = raw.match(/(?:^|[#?&])team-invite=([^&\s#]+)/i);
+  if (match) {
+    let value = match[1];
+    try {
+      value = decodeURIComponent(value);
+    } catch {
+      // Keep the raw value when percent-decoding fails.
+    }
+    const token = value.trim();
+    if (token) return token;
+  }
+  if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(raw)) return raw;
+  return '';
+}
+
+/** Returns the origin of an absolute invite link, or an empty string for codes and relative hashes. */
+export function getTeamInviteLinkOrigin(input: unknown): string {
+  const raw = typeof input === 'string' ? input.trim() : '';
+  if (!raw || !/^https?:\/\//i.test(raw) || !/team-invite=/i.test(raw)) return '';
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Returns the relay URL carried by an invite link (`&relay=...`). Links for an
+ * app and relay on different origins include it so the app knows where to connect.
+ */
+export function extractTeamInviteRelay(input: unknown): string {
+  const raw = typeof input === 'string' ? input.trim() : '';
+  if (!raw || !/team-invite=/i.test(raw)) return '';
+  const match = raw.match(/(?:^|[#?&])relay=([^&\s#]+)/i);
+  if (!match) return '';
+  let value = match[1];
+  try {
+    value = decodeURIComponent(value);
+  } catch {
+    // Keep the raw value when percent-decoding fails.
+  }
+  const relay = normalizeTeamSyncServerUrl(value);
+  return /^https?:\/\//i.test(relay) ? relay : '';
+}
+
+export function buildTeamInviteLink(appBaseUrl: string, token: string, relayUrl?: string): string {
+  const base = normalizeTeamSyncServerUrl(appBaseUrl);
+  const cleanToken = typeof token === 'string' ? token.trim() : '';
+  if (!base || !cleanToken) return '';
+  const relayCandidate = normalizeTeamSyncServerUrl(relayUrl);
+  const relay = /^https?:\/\//i.test(relayCandidate) ? relayCandidate : '';
+  const relayParam = relay && relay !== base ? `&relay=${encodeURIComponent(relay)}` : '';
+  return `${base}/#team-invite=${encodeURIComponent(cleanToken)}${relayParam}`;
+}
+
+/** True when the saved invite token is scoped to the given project. */
+export function teamInviteMatchesProject(
+  config: Pick<TeamSyncConfig, 'inviteToken'> | null | undefined,
+  projectId: string
+): boolean {
+  const pid = typeof projectId === 'string' ? projectId.trim() : '';
+  const token = config && typeof config.inviteToken === 'string' ? config.inviteToken.trim() : '';
+  if (!pid || !token) return false;
+  return decodeTeamInviteToken(token)?.projectId === pid;
+}
+
+export interface TeamInviteRelayChoice {
+  /** Relay URL to use when the invite does not name a different relay. */
+  serverUrl: string;
+  /** Relay named by the link that is not this app's hosted or saved relay. */
+  untrustedRelay: string;
+}
+
+/**
+ * Chooses the relay URL for an invite code or link. A URL carried by the invite
+ * is trusted only when it matches the hosted relay or the saved relay URL, so a
+ * crafted link cannot switch the app to another relay.
+ */
+export function resolveTeamInviteRelay(
+  input: unknown,
+  hostedRelayUrl: unknown,
+  configuredServerUrl: unknown
+): TeamInviteRelayChoice {
+  const hosted = normalizeTeamSyncServerUrl(hostedRelayUrl);
+  const configured = normalizeTeamSyncServerUrl(configuredServerUrl);
+  const namedRelay = extractTeamInviteRelay(input) || getTeamInviteLinkOrigin(input);
+  if (!namedRelay) return { serverUrl: hosted || configured, untrustedRelay: '' };
+  if (namedRelay === hosted || namedRelay === configured) {
+    return { serverUrl: namedRelay, untrustedRelay: '' };
+  }
+  return { serverUrl: '', untrustedRelay: namedRelay };
+}
+
+/** True when an invite token exists but its expiry is missing or in the past. */
+export function isTeamInviteExpired(
+  config: Pick<TeamSyncConfig, 'inviteToken' | 'inviteExpiresAt'> | null | undefined,
+  now: number = Date.now()
+): boolean {
+  if (!config || !config.inviteToken) return false;
+  const expiresAt = Number(config.inviteExpiresAt);
+  return !Number.isFinite(expiresAt) || expiresAt <= now;
+}
+
+function markerStorageAvailable(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.localStorage);
+}
+
+export function buildTeamSyncMarkerKey(scope: TeamSyncMarkerScope): string {
+  const serverUrl = normalizeTeamSyncServerUrl(scope?.serverUrl);
+  const roomId = typeof scope?.roomId === 'string' ? scope.roomId.trim() : '';
+  const projectId = typeof scope?.projectId === 'string' ? scope.projectId.trim() : '';
+  if (!serverUrl || !roomId || !projectId) return '';
+  return `${serverUrl}|${roomId}|${projectId}`;
+}
+
+function readTeamSyncMarkers(): Record<string, TeamSyncMarker> {
+  if (!markerStorageAvailable()) return {};
+  try {
+    const raw = window.localStorage.getItem(TEAM_SYNC_MARKERS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const markers: Record<string, TeamSyncMarker> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue;
+      const entry = value as Partial<TeamSyncMarker>;
+      if (typeof entry.hash !== 'string' || !entry.hash) continue;
+      markers[key] = {
+        hash: entry.hash,
+        at: typeof entry.at === 'string' && entry.at ? entry.at : '',
+      };
+    }
+    return markers;
+  } catch {
+    return {};
+  }
+}
+
+/** Last project hash accepted by the relay for this relay URL + room + project. */
+export function loadTeamSyncMarker(scope: TeamSyncMarkerScope): TeamSyncMarker | null {
+  const key = buildTeamSyncMarkerKey(scope);
+  if (!markerStorageAvailable() || !key) return null;
+  return readTeamSyncMarkers()[key] || null;
+}
+
+export function saveTeamSyncMarker(scope: TeamSyncMarkerScope, marker: TeamSyncMarker): void {
+  if (!markerStorageAvailable()) return;
+  const key = buildTeamSyncMarkerKey(scope);
+  if (!key || !marker || typeof marker.hash !== 'string' || !marker.hash) return;
+  try {
+    const markers = readTeamSyncMarkers();
+    markers[key] = { hash: marker.hash, at: marker.at || new Date().toISOString() };
+    const keys = Object.keys(markers);
+    if (keys.length > MAX_TEAM_SYNC_MARKERS) {
+      keys.sort((a, b) => (Date.parse(markers[a].at) || 0) - (Date.parse(markers[b].at) || 0));
+      for (const oldKey of keys.slice(0, keys.length - MAX_TEAM_SYNC_MARKERS)) {
+        delete markers[oldKey];
+      }
+    }
+    window.localStorage.setItem(TEAM_SYNC_MARKERS_STORAGE_KEY, JSON.stringify(markers));
+  } catch {
+    // Ignore quota and storage errors for sync markers.
+  }
+}
+
+export function clearTeamSyncMarker(scope: TeamSyncMarkerScope): void {
+  if (!markerStorageAvailable()) return;
+  const key = buildTeamSyncMarkerKey(scope);
+  if (!key) return;
+  try {
+    const markers = readTeamSyncMarkers();
+    if (!(key in markers)) return;
+    delete markers[key];
+    if (Object.keys(markers).length === 0) {
+      window.localStorage.removeItem(TEAM_SYNC_MARKERS_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(TEAM_SYNC_MARKERS_STORAGE_KEY, JSON.stringify(markers));
+    }
+  } catch {
+    // Ignore storage errors.
   }
 }
 

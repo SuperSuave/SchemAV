@@ -189,6 +189,8 @@ async function startTeamRelay(payload) {
         key,
         allowedOrigin: '*',
         portAttempts: 10,
+        // Keep room snapshots on this computer so rooms survive app restarts.
+        dataDir: path.join(app.getPath('userData'), 'team-relay-data'),
       });
       teamRelay = relay;
       return getTeamRelayStatus();

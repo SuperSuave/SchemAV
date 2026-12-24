@@ -9,8 +9,11 @@ import {
   createWireLabelSheetPdf,
   generateBradyCsv,
   generateBrotherPTouchCsv,
+  generateDymoCsv,
   generatePanduitLs8eqCsv,
+  generatePrinterCsvForConfig,
   getPresetById,
+  getPresetsForProfile,
   resolveEffectiveRepeatLines,
 } from './wireLabels';
 import { createAsBuiltReportPdf } from './asBuiltPdfExport';
@@ -126,6 +129,48 @@ test('generates strict Cable-ID-only CSV exports (single-line auto-repeat by def
   });
   assert.equal(brotherCsv.charCodeAt(0), 0xfeff);
   assert.equal(brotherCsv.split('\r\n').length, 5);
+});
+
+test('exports DYMO CSV with BOM, auto single-label rows, and explicit stacked lines', () => {
+  const dymoPresets = getPresetsForProfile('dymo');
+  assert.equal(dymoPresets.length, 1);
+  assert.equal(dymoPresets[0].id, 'dymo-rhino-19mm');
+  assert.equal(getPresetById('dymo-rhino-19mm').profile, 'dymo');
+
+  const entries = getUniqueProjectCables(PROJECT_TEMPLATES[0].sheets).slice(0, 2);
+  const firstId = entries[0].cable.cableIdTag.trim();
+
+  const autoConfig = {
+    ...DEFAULT_WIRE_LABEL_CONFIG,
+    printerProfile: 'dymo' as const,
+    presetId: 'dymo-rhino-19mm',
+    fontSizePt: 8 as const,
+    repeatLines: 'auto' as const,
+    copiesPerCable: 2 as const,
+  };
+  const autoCsv = generateDymoCsv(entries, autoConfig);
+  assert.equal(autoCsv.charCodeAt(0), 0xfeff);
+  const autoLines = autoCsv.slice(1).split('\r\n');
+  assert.equal(autoLines[0], 'Cable ID,Label');
+  assert.equal(autoLines.length, 1 + entries.length * 2);
+  assert.equal(autoLines[1], `${firstId},${firstId}`);
+  assert.equal(autoLines[2], `${firstId},${firstId}`);
+
+  const manualCsv = generateDymoCsv(entries, {
+    ...autoConfig,
+    repeatLines: 3,
+    copiesPerCable: 1,
+  });
+  assert.equal(manualCsv.charCodeAt(0), 0xfeff);
+  const manualLines = manualCsv.slice(1).split('\r\n');
+  assert.equal(manualLines[0], 'Cable ID,Line 1,Line 2,Line 3');
+  assert.equal(manualLines.length, 1 + entries.length);
+  assert.equal(manualLines[1], `${firstId},${firstId},${firstId},${firstId}`);
+
+  const bundled = generatePrinterCsvForConfig(entries, autoConfig);
+  assert.equal(bundled.filename, 'SchemAV_Dymo_dymo-rhino-19mm_8pt.csv');
+  assert.equal(bundled.mimeType, 'text/csv;charset=utf-8');
+  assert.equal(bundled.content, autoCsv);
 });
 
 test('generates vector PDF wire-label sheets, LS8EQ reference PDF, and As-Built Commissioning Report PDF', () => {

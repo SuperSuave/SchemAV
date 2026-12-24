@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { encodeQr, qrToSvgString } from './qrCode';
 import { FieldQrItem } from './fieldQr';
+import { escapeCsvCell } from './wireLabels';
 
 export function escapeHtml(value: string): string {
   return value
@@ -38,6 +39,25 @@ export function renderQrLinkToPngDataUrl(link: string, targetPixels = 320): stri
     }
   }
   return canvas.toDataURL('image/png');
+}
+
+/**
+ * Builds a UTF-8 BOM CSV of field QR labels for label-printer software such as
+ * DYMO Connect or Brother P-Touch Editor (mail-merge / database import).
+ */
+export function generateFieldQrLabelCsv(items: FieldQrItem[]): string {
+  const headers = ['Label', 'Kind', 'Sheet', 'Details', 'QR Link'];
+  const rows = items.map((item) => [
+    item.label,
+    item.kind,
+    item.sheetNumber,
+    item.subtitle,
+    item.link,
+  ]);
+  const body = [headers, ...rows]
+    .map((row) => row.map((cell) => escapeCsvCell(String(cell ?? ''))).join(','))
+    .join('\r\n');
+  return `\uFEFF${body}`;
 }
 
 function truncateText(value: string, maxLength: number): string {

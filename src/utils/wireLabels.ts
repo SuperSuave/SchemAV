@@ -11,7 +11,8 @@ export type WireLabelPrinterProfile =
   | 'pdf-sheet'
   | 'panduit-ls8eq'
   | 'brady'
-  | 'brother-ptouch';
+  | 'brother-ptouch'
+  | 'dymo';
 
 export type WireLabelFontSizePt = 6 | 7 | 8 | 9 | 10 | 12;
 export type WireLabelRepeatLines = 'auto' | 1 | 2 | 3 | 5;
@@ -209,6 +210,20 @@ export const WIRE_LABEL_PRESETS: WireLabelPreset[] = [
     dpi: 180,
     recommendedRepeats: 3,
   },
+
+  // 5. DYMO Rhino / LabelWriter (CSV import for DYMO Connect / DYMO ID)
+  {
+    id: 'dymo-rhino-19mm',
+    profile: 'dymo',
+    partNumber: '18488 (19mm)',
+    name: 'DYMO Rhino 19mm Vinyl',
+    description: '0.75" (19mm) flexible vinyl tape for wrap-around cable labels',
+    widthIn: 0.75,
+    totalHeightIn: 1.5,
+    printZoneHeightIn: 0.5,
+    dpi: 180,
+    recommendedRepeats: 3,
+  },
 ];
 
 export const WIRE_LABEL_FONT_SIZES: WireLabelFontSizePt[] = [6, 7, 8, 9, 10, 12];
@@ -391,7 +406,7 @@ export function auditWireLabels(
   };
 }
 
-function escapeCsvCell(value: string): string {
+export function escapeCsvCell(value: string): string {
   if (/[",\n\r]/.test(value)) {
     return `"${value.replace(/"/g, '""')}"`;
   }
@@ -520,6 +535,44 @@ export function generateBrotherPTouchCsv(
   return '\uFEFF' + [headers, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
 }
 
+/**
+ * Generates DYMO Connect / DYMO ID import CSV with UTF-8 BOM for Rhino and LabelWriter label tape.
+ * Auto mode outputs one Label column per copy; explicit mode outputs Line 1..Line N columns.
+ */
+export function generateDymoCsv(
+  entries: ProjectCableEntry[],
+  config: WireLabelConfig
+): string {
+  const preset = getPresetById(config.presetId);
+  const effectiveLines = resolveEffectiveRepeatLines(preset, config.fontSizePt, config.repeatLines);
+
+  if (config.repeatLines === 'auto') {
+    const headers = ['Cable ID', 'Label'];
+    const rows: string[][] = [];
+    for (const entry of entries) {
+      const id = entry.cable.cableIdTag.trim();
+      for (let c = 0; c < config.copiesPerCable; c++) {
+        rows.push([id, id]);
+      }
+    }
+    return '\uFEFF' + [headers, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
+  }
+
+  const lineHeaders = Array.from({ length: effectiveLines }, (_, idx) => `Line ${idx + 1}`);
+  const headers = ['Cable ID', ...lineHeaders];
+  const rows: string[][] = [];
+
+  for (const entry of entries) {
+    const id = entry.cable.cableIdTag.trim();
+    const repeatedCols = Array.from({ length: effectiveLines }, () => id);
+    for (let c = 0; c < config.copiesPerCable; c++) {
+      rows.push([id, ...repeatedCols]);
+    }
+  }
+
+  return '\uFEFF' + [headers, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
+}
+
 export function generatePrinterCsvForConfig(
   entries: ProjectCableEntry[],
   config: WireLabelConfig
@@ -538,6 +591,13 @@ export function generatePrinterCsvForConfig(
     return {
       content: generateBrotherPTouchCsv(entries, config),
       filename: `SchemAV_BrotherPTouch_${slug}_${config.fontSizePt}pt.csv`,
+      mimeType: 'text/csv;charset=utf-8',
+    };
+  }
+  if (config.printerProfile === 'dymo') {
+    return {
+      content: generateDymoCsv(entries, config),
+      filename: `SchemAV_Dymo_${slug}_${config.fontSizePt}pt.csv`,
       mimeType: 'text/csv;charset=utf-8',
     };
   }

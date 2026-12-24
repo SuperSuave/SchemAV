@@ -5,6 +5,7 @@ import {
   ClipboardCheck,
   ClipboardList,
   FileDown,
+  FileUp,
   Lock,
   RotateCcw,
   Tag,
@@ -48,6 +49,7 @@ interface CommissioningSidebarProps {
   onOpenWireLabelStudio: (preselectedCableId?: string) => void;
   onOpenAsBuiltReport: () => void;
   onOpenFieldTestPlan: () => void;
+  onOpenCommissioningImport: () => void;
   fieldTestIssueCount?: number;
   onCollapse?: () => void;
 }
@@ -66,6 +68,7 @@ export const CommissioningSidebar: React.FC<CommissioningSidebarProps> = ({
   onOpenWireLabelStudio,
   onOpenAsBuiltReport,
   onOpenFieldTestPlan,
+  onOpenCommissioningImport,
   fieldTestIssueCount = 0,
   onCollapse,
 }) => {
@@ -488,6 +491,17 @@ export const CommissioningSidebar: React.FC<CommissioningSidebarProps> = ({
               {fieldTestIssueCount}
             </span>
           )}
+        </Button>
+
+        <Button
+          size="sm"
+          variant="secondary"
+          onPress={onOpenCommissioningImport}
+          aria-label="Import commissioning test data from a spreadsheet"
+          className="w-full h-8 px-2 text-[11px] font-medium rounded-lg border border-border whitespace-nowrap gap-1.5"
+        >
+          <FileUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span>Import Test Data</span>
         </Button>
 
         <div className="grid grid-cols-2 gap-1.5">

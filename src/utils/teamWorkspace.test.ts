@@ -5,23 +5,38 @@ import {
   createFieldTestCase,
 } from './fieldTestPlan';
 import {
+  MAX_TEAM_SYNC_MARKERS,
   TEAM_ROLES,
   TEAM_SYNC_CONFIG_STORAGE_KEY,
+  TEAM_SYNC_MARKERS_STORAGE_KEY,
   buildScopedTeamRoomId,
+  buildTeamInviteLink,
+  buildTeamSyncMarkerKey,
   canRoleEditProject,
   canRolePushState,
   clearTeamHostingBackup,
+  clearTeamSyncMarker,
+  decodeTeamInviteToken,
+  extractTeamInviteRelay,
+  extractTeamInviteToken,
   getDefaultTeamSyncServerUrl,
+  getTeamInviteLinkOrigin,
   hashProjectState,
   isHostedTeamRelayUrl,
   isRemoteTeamPayloadForProject,
+  isTeamInviteExpired,
+  isValidTeamRole,
   loadTeamHostingBackup,
   loadTeamSyncConfig,
+  loadTeamSyncMarker,
   mergeTeamProjectState,
   normalizeTeamRole,
   normalizeTeamSyncServerUrl,
+  resolveTeamInviteRelay,
   saveTeamHostingBackup,
   saveTeamSyncConfig,
+  saveTeamSyncMarker,
+  teamInviteMatchesProject,
   validateTeamProjectStatePayload,
 } from './teamWorkspace';
 
@@ -482,6 +497,263 @@ test('validateTeamProjectStatePayload accepts library snapshots and rejects tamp
   });
   assert.ok(legacy);
   assert.equal(legacy?.library, undefined);
+});
+
+function makeInviteToken(overrides: Record<string, unknown> = {}): string {
+  const issuedAt = 1_800_000_000_000;
+  const payload = {
+    v: 1,
+    room: 'main::proj-1',
+    roomId: 'main',
+    projectId: 'proj-1',
+    role: 'viewer',
+    iat: issuedAt,
+    exp: issuedAt + 3_600_000,
+    ...overrides,
+  };
+  return `${Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')}.c2lnbmF0dXJl`;
+}
+
+function makeLocalStorageMock() {
+  const values = new Map<string, string>();
+  return {
+    values,
+    storage: {
+      getItem: (key: string) => (values.has(key) ? values.get(key)! : null),
+      setItem: (key: string, value: string) => {
+        values.set(key, String(value));
+      },
+      removeItem: (key: string) => {
+        values.delete(key);
+      },
+    },
+  };
+}
+
+test('team invite tokens decode claims and reject malformed, expired, or bad-role payloads', () => {
+  const token = makeInviteToken();
+  const decoded = decodeTeamInviteToken(token);
+  assert.ok(decoded);
+  assert.equal(decoded?.room, 'main::proj-1');
+  assert.equal(decoded?.roomId, 'main');
+  assert.equal(decoded?.projectId, 'proj-1');
+  assert.equal(decoded?.role, 'viewer');
+  assert.equal(decoded?.issuedAt, 1_800_000_000_000);
+  assert.equal(decoded?.expiresAt, 1_800_003_600_000);
+
+  const active = { inviteToken: token, inviteExpiresAt: 1_800_003_600_000 };
+  assert.equal(isTeamInviteExpired(active, 1_800_003_000_000), false);
+  assert.equal(isTeamInviteExpired(active, 1_800_003_600_000), true);
+  assert.equal(isTeamInviteExpired({}, 1_800_003_600_000), false);
+  assert.equal(isTeamInviteExpired({ inviteToken: token }, Date.now()), true);
+
+  assert.equal(decodeTeamInviteToken('not-a-token'), null);
+  assert.equal(decodeTeamInviteToken(''), null);
+  assert.equal(decodeTeamInviteToken(`${Buffer.from('{"v":1}').toString('base64url')}.sig`), null);
+  assert.equal(decodeTeamInviteToken(makeInviteToken({ role: 'superadmin' })), null);
+  assert.equal(decodeTeamInviteToken(makeInviteToken({ v: 2 })), null);
+  assert.equal(decodeTeamInviteToken(makeInviteToken({ roomId: '' })), null);
+  assert.equal(decodeTeamInviteToken(makeInviteToken({ exp: 'soon' })), null);
+  assert.equal(isValidTeamRole('owner'), true);
+  assert.equal(isValidTeamRole('admin'), false);
+});
+
+test('team invite extraction accepts codes, hashes, and links, and link building normalizes the app URL', () => {
+  const token = makeInviteToken();
+  const link = buildTeamInviteLink('https://sync.example.com/', token);
+  assert.equal(link, `https://sync.example.com/#team-invite=${encodeURIComponent(token)}`);
+  assert.equal(buildTeamInviteLink('', token), '');
+  assert.equal(buildTeamInviteLink('https://sync.example.com', '   '), '');
+
+  assert.equal(extractTeamInviteToken(token), token);
+  assert.equal(extractTeamInviteToken(`  ${token}  `), token);
+  assert.equal(extractTeamInviteToken(link), token);
+  assert.equal(extractTeamInviteToken(`#team-invite=${encodeURIComponent(token)}`), token);
+  assert.equal(
+    extractTeamInviteToken(`https://sync.example.com/?team-invite=${encodeURIComponent(token)}`),
+    token
+  );
+  assert.equal(extractTeamInviteToken('https://sync.example.com/'), '');
+  assert.equal(extractTeamInviteToken('hello world'), '');
+  assert.equal(extractTeamInviteToken(''), '');
+
+  assert.equal(getTeamInviteLinkOrigin(link), 'https://sync.example.com');
+  assert.equal(getTeamInviteLinkOrigin(`#team-invite=${token}`), '');
+  assert.equal(getTeamInviteLinkOrigin(token), '');
+  assert.equal(getTeamInviteLinkOrigin('https://sync.example.com/'), '');
+
+  // Links for an app and relay on different origins carry the relay URL.
+  const crossLink = buildTeamInviteLink('https://app.example.com', token, 'https://relay.example.com/');
+  assert.equal(
+    crossLink,
+    `https://app.example.com/#team-invite=${encodeURIComponent(token)}&relay=${encodeURIComponent('https://relay.example.com')}`
+  );
+  assert.equal(
+    buildTeamInviteLink('https://sync.example.com', token, 'https://sync.example.com/'),
+    link
+  );
+  assert.equal(buildTeamInviteLink('https://app.example.com/', token, 'not-a-url'), `https://app.example.com/#team-invite=${encodeURIComponent(token)}`);
+  assert.equal(extractTeamInviteToken(crossLink), token);
+  assert.equal(getTeamInviteLinkOrigin(crossLink), 'https://app.example.com');
+  assert.equal(extractTeamInviteRelay(crossLink), 'https://relay.example.com');
+  assert.equal(
+    extractTeamInviteRelay(`#team-invite=${token}&relay=${encodeURIComponent('https://relay.example.com/')}`),
+    'https://relay.example.com'
+  );
+  assert.equal(extractTeamInviteRelay(link), '');
+  assert.equal(extractTeamInviteRelay(`#team-invite=${token}&relay=javascript%3Aalert(1)`), '');
+
+  // Only the hosted or saved relay is trusted from an invite; another relay is refused.
+  assert.deepEqual(resolveTeamInviteRelay(crossLink, 'https://relay.example.com', ''), {
+    serverUrl: 'https://relay.example.com',
+    untrustedRelay: '',
+  });
+  assert.deepEqual(
+    resolveTeamInviteRelay(crossLink, 'https://sync.example.com', 'https://relay.example.com/'),
+    { serverUrl: 'https://relay.example.com', untrustedRelay: '' }
+  );
+  assert.deepEqual(resolveTeamInviteRelay(crossLink, 'https://sync.example.com', ''), {
+    serverUrl: '',
+    untrustedRelay: 'https://relay.example.com',
+  });
+  assert.deepEqual(resolveTeamInviteRelay(crossLink, '', 'https://sync.example.com'), {
+    serverUrl: '',
+    untrustedRelay: 'https://relay.example.com',
+  });
+  assert.deepEqual(resolveTeamInviteRelay(link, '', 'https://sync.example.com/'), {
+    serverUrl: 'https://sync.example.com',
+    untrustedRelay: '',
+  });
+  assert.deepEqual(
+    resolveTeamInviteRelay(token, 'https://hosted.example.com', 'https://sync.example.com'),
+    { serverUrl: 'https://hosted.example.com', untrustedRelay: '' }
+  );
+  assert.equal(teamInviteMatchesProject({ inviteToken: token }, 'proj-1'), true);
+  assert.equal(teamInviteMatchesProject({ inviteToken: token }, 'proj-2'), false);
+  assert.equal(teamInviteMatchesProject({}, 'proj-1'), false);
+  assert.equal(teamInviteMatchesProject({ inviteToken: 'forged' }, 'proj-1'), false);
+});
+
+test('team sync config persists valid invite fields and drops invalid invites', () => {
+  type TestWindow = {
+    __SCHEMAV_RUNTIME_CONFIG__?: { teamSyncUrl?: string };
+    localStorage?: {
+      getItem: (key: string) => string | null;
+      setItem: (key: string, value: string) => void;
+      removeItem: (key: string) => void;
+    };
+  };
+  const target = globalThis as unknown as { window?: TestWindow };
+  const previousWindow = target.window;
+  const { values, storage } = makeLocalStorageMock();
+  const token = makeInviteToken();
+  try {
+    target.window = { localStorage: storage };
+    saveTeamSyncConfig({
+      serverUrl: 'https://sync.example.com',
+      roomId: 'main',
+      autoSync: true,
+      enabled: true,
+      inviteToken: ` ${token} `,
+      inviteRole: 'viewer',
+      inviteExpiresAt: 1_800_003_600_000,
+    });
+    const saved = loadTeamSyncConfig();
+    assert.equal(saved.inviteToken, token);
+    assert.equal(saved.inviteRole, 'viewer');
+    assert.equal(saved.inviteExpiresAt, 1_800_003_600_000);
+    assert.equal(saved.enabled, true);
+
+    saveTeamSyncConfig({
+      serverUrl: 'https://sync.example.com',
+      roomId: 'main',
+      autoSync: true,
+      inviteToken: token,
+      inviteRole: 'superadmin' as never,
+      inviteExpiresAt: 1_800_003_600_000,
+    });
+    const invalid = loadTeamSyncConfig();
+    assert.equal(invalid.inviteToken, undefined);
+    assert.equal(invalid.inviteRole, undefined);
+    assert.equal(invalid.inviteExpiresAt, undefined);
+
+    values.set(
+      TEAM_SYNC_CONFIG_STORAGE_KEY,
+      JSON.stringify({
+        serverUrl: 'https://sync.example.com',
+        roomId: 'main',
+        autoSync: true,
+        inviteToken: token,
+        inviteRole: 'viewer',
+        inviteExpiresAt: 'soon',
+      })
+    );
+    assert.equal(loadTeamSyncConfig().inviteToken, undefined);
+  } finally {
+    if (previousWindow === undefined) delete target.window;
+    else target.window = previousWindow;
+  }
+});
+
+test('team sync markers track the last relay-accepted hash per room, project, and relay URL', () => {
+  type TestWindow = {
+    localStorage?: {
+      getItem: (key: string) => string | null;
+      setItem: (key: string, value: string) => void;
+      removeItem: (key: string) => void;
+    };
+  };
+  const target = globalThis as unknown as { window?: TestWindow };
+  const previousWindow = target.window;
+  const { values, storage } = makeLocalStorageMock();
+  const scope = {
+    serverUrl: 'https://sync.example.com/',
+    roomId: 'main',
+    projectId: 'proj-1',
+  };
+  try {
+    target.window = { localStorage: storage };
+    assert.equal(buildTeamSyncMarkerKey(scope), 'https://sync.example.com|main|proj-1');
+    assert.equal(buildTeamSyncMarkerKey({ ...scope, serverUrl: '' }), '');
+    assert.equal(loadTeamSyncMarker(scope), null);
+
+    saveTeamSyncMarker(scope, { hash: 'hash-1', at: '2026-12-23T10:00:00.000Z' });
+    assert.deepEqual(loadTeamSyncMarker({ ...scope, serverUrl: 'https://sync.example.com' }), {
+      hash: 'hash-1',
+      at: '2026-12-23T10:00:00.000Z',
+    });
+    assert.equal(loadTeamSyncMarker({ ...scope, projectId: 'proj-2' }), null);
+    assert.equal(loadTeamSyncMarker({ ...scope, roomId: 'other' }), null);
+
+    clearTeamSyncMarker(scope);
+    assert.equal(loadTeamSyncMarker(scope), null);
+    assert.equal(values.has(TEAM_SYNC_MARKERS_STORAGE_KEY), false);
+
+    // More entries than the cap evicts the oldest timestamps first.
+    for (let index = 0; index < MAX_TEAM_SYNC_MARKERS + 5; index += 1) {
+      saveTeamSyncMarker(
+        { ...scope, projectId: `proj-${index}` },
+        { hash: `hash-${index}`, at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString() }
+      );
+    }
+    const stored = JSON.parse(values.get(TEAM_SYNC_MARKERS_STORAGE_KEY) || '{}') as Record<
+      string,
+      { hash: string; at: string }
+    >;
+    assert.equal(Object.keys(stored).length, MAX_TEAM_SYNC_MARKERS);
+    assert.equal(stored[buildTeamSyncMarkerKey({ ...scope, projectId: 'proj-0' })], undefined);
+    assert.equal(
+      stored[buildTeamSyncMarkerKey({ ...scope, projectId: `proj-${MAX_TEAM_SYNC_MARKERS + 4}` })]
+        .hash,
+      `hash-${MAX_TEAM_SYNC_MARKERS + 4}`
+    );
+
+    values.set(TEAM_SYNC_MARKERS_STORAGE_KEY, 'not json');
+    assert.equal(loadTeamSyncMarker(scope), null);
+  } finally {
+    if (previousWindow === undefined) delete target.window;
+    else target.window = previousWindow;
+  }
 });
 
 test('team sync validates gear template changes in the library snapshot', () => {

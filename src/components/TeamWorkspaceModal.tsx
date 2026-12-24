@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Clock,
   Cloud,
   CloudOff,
   Copy,
   Database,
   DownloadCloud,
+  ExternalLink,
   Globe,
   HardDrive,
+  Link2,
   RefreshCw,
   Server,
   ShieldCheck,
@@ -57,6 +60,18 @@ function formatClock(iso: string | null): string {
   });
 }
 
+function formatInviteExpiry(timestamp?: number | null): string {
+  if (!timestamp || !Number.isFinite(timestamp)) return 'soon';
+  const parsed = new Date(timestamp);
+  if (Number.isNaN(parsed.getTime())) return 'soon';
+  return parsed.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
 function peerSourceLabel(peer: TeamPeer): string {
   if (peer.isSelf) return 'You';
   return peer.source === 'cloud' ? 'Cloud relay' : 'This browser';
@@ -67,6 +82,26 @@ const roleOptions = (Object.keys(TEAM_ROLES) as TeamRole[]).map((role) => ({
   label: TEAM_ROLES[role].label,
   description: TEAM_ROLES[role].description,
 }));
+
+const inviteRoleOptions = (['editor', 'viewer', 'owner'] as TeamRole[]).map((role) => ({
+  value: role,
+  label: TEAM_ROLES[role].label,
+  description: TEAM_ROLES[role].description,
+}));
+
+const INVITE_TTL_OPTIONS = [
+  { value: '60', label: '1 hour' },
+  { value: '480', label: '8 hours' },
+  { value: '1440', label: '24 hours' },
+  { value: '10080', label: '7 days' },
+];
+
+interface CreatedInvite {
+  token: string;
+  link: string;
+  expiresAt: string;
+  role: TeamRole;
+}
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
@@ -130,11 +165,24 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
     hostedRelayUrl,
     isUsingHostedRelay,
     useHostedRelay,
+    createInvite,
+    applyTeamInvite,
+    clearInvite,
+    inviteActive,
+    pendingSync,
+    pendingSince,
   } = team;
 
   const [hostKey, setHostKey] = useState('');
   const [copiedMarker, setCopiedMarker] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const [inviteRole, setInviteRole] = useState<TeamRole>('editor');
+  const [inviteTtl, setInviteTtl] = useState('480');
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [createdInvite, setCreatedInvite] = useState<CreatedInvite | null>(null);
+  const [inviteInput, setInviteInput] = useState('');
+  const [inviteApplyError, setInviteApplyError] = useState<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -177,7 +225,40 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
     </>
   );
 
+  const handleCreateInvite = async () => {
+    setInviteBusy(true);
+    setInviteError(null);
+    setCreatedInvite(null);
+    const result = await createInvite(inviteRole, Number(inviteTtl));
+    setInviteBusy(false);
+    if (!result.ok) {
+      setInviteError(result.error);
+      return;
+    }
+    setCreatedInvite({ token: result.token, link: result.link, expiresAt: result.expiresAt, role: inviteRole });
+  };
+
+  const handleApplyInvite = () => {
+    setInviteApplyError(null);
+    const result = applyTeamInvite(inviteInput);
+    if (!result.ok) {
+      setInviteApplyError(result.error);
+      return;
+    }
+    setInviteInput('');
+    setCreatedInvite(null);
+  };
+
+  const handleClearInvite = () => {
+    setInviteApplyError(null);
+    setInviteError(null);
+    setCreatedInvite(null);
+    clearInvite();
+  };
+
   const roleMeta = TEAM_ROLES[identity.role];
+  const statusBaseUrl = syncConfig.serverUrl.trim().replace(/\/+$/, '');
+  const statusPageUrl = /^https?:\/\//i.test(statusBaseUrl) ? `${statusBaseUrl}/status` : '';
   const cloudStatusLabel =
     cloudStatus === 'connected'
       ? 'Cloud relay connected'
@@ -305,10 +386,20 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
                 onChange={(value) => updateIdentity({ role: value as TeamRole })}
                 options={roleOptions}
                 size="sm"
+                isDisabled={inviteActive}
               />
             </div>
           </div>
           <p className="text-[11px] text-muted leading-relaxed">{roleMeta.description}</p>
+          {inviteActive && (
+            <p
+              role="status"
+              className="text-[11px] text-amber-300 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10"
+            >
+              Your role is locked to {roleMeta.label} by an invite until{' '}
+              {formatInviteExpiry(syncConfig.inviteExpiresAt)}.
+            </p>
+          )}
           <div className="flex items-center gap-2">
             <span className="text-[11px] text-muted">Presence Color</span>
             {TEAM_COLORS.map((color) => (
@@ -332,13 +423,15 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
               role="status"
               className="text-[11px] text-amber-300 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10"
             >
-              Viewer mode is read-only. Editing, deleting, undo, and pushing changes are locked.
-              Switch to Editor or Owner to make changes.
+              {inviteActive
+                ? 'This invite gives you Viewer access. Editing, deleting, undo, and pushing changes are locked.'
+                : 'Viewer mode is read-only. Editing, deleting, undo, and pushing changes are locked. Switch to Editor or Owner to make changes.'}
             </p>
           )}
           <p className="text-[10px] text-muted leading-relaxed">
-            Roles are self-assigned in this local-first workspace. Viewers cannot push edits to the
-            team relay, and their app is locked for viewing only.
+            {inviteActive
+              ? 'The relay enforces the role fixed by your invite link. Leave the invite to choose a role again.'
+              : 'Roles are self-assigned in this local-first workspace. Viewers cannot push edits to the team relay, and their app is locked for viewing only.'}
           </p>
         </section>
 
@@ -639,7 +732,8 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
                 value={syncConfig.serverUrl}
                 onChange={(e) => updateSyncConfig({ serverUrl: e.target.value })}
                 placeholder={hostedRelayUrl || 'http://192.168.1.20:8787'}
-                className="w-full font-mono"
+                disabled={inviteActive}
+                className={`w-full font-mono ${inviteActive ? 'opacity-60' : ''}`}
               />
             </div>
             <div className="space-y-1.5">
@@ -650,7 +744,8 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
                 onChange={(e) => updateSyncConfig({ roomId: e.target.value })}
                 placeholder="main"
                 maxLength={60}
-                className="w-full font-mono"
+                disabled={inviteActive}
+                className={`w-full font-mono ${inviteActive ? 'opacity-60' : ''}`}
               />
             </div>
             <div className="space-y-1.5 sm:col-span-2">
@@ -662,8 +757,9 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
                 type="password"
                 value={syncConfig.syncKey || ''}
                 onChange={(e) => updateSyncConfig({ syncKey: e.target.value })}
-                placeholder="Shared relay key"
-                className="w-full font-mono"
+                placeholder={inviteActive ? 'Managed by invite' : 'Shared relay key'}
+                disabled={inviteActive}
+                className={`w-full font-mono ${inviteActive ? 'opacity-60' : ''}`}
               />
             </div>
           </div>
@@ -673,6 +769,173 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
             label="Automatically share project edits with the team"
             description="Pushes project and shared device library changes after a short pause, then merges incoming teammate edits."
           />
+          {pendingSync && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-300 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10"
+            >
+              <span>
+                You have edits saved on this device. They sync automatically when the relay is back.
+              </span>
+              {pendingSince && (
+                <span className="text-[10px] font-mono opacity-80">
+                  Pending since {formatClock(pendingSince)}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Scoped invite links */}
+          <div className="rounded-lg border border-border bg-surface-secondary/40 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-[11px] font-semibold text-foreground flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5 text-sky-400" />
+                <span>Invite Links</span>
+              </h4>
+              <span className="text-[10px] text-muted font-mono">
+                Fixed role · expires automatically
+              </span>
+            </div>
+            {inviteActive ? (
+              <>
+                <p
+                  role="status"
+                  className="text-[11px] text-amber-300 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10"
+                >
+                  Invite active: your role is locked to {getTeamRoleLabel(identity.role)} until{' '}
+                  {formatInviteExpiry(syncConfig.inviteExpiresAt)}. The relay URL, Room ID, and Relay
+                  Key are managed by the invite.
+                </p>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={handleClearInvite}
+                  className="gap-1.5"
+                >
+                  <CloudOff className="w-3.5 h-3.5" />
+                  <span>Leave Invite</span>
+                </Button>
+              </>
+            ) : (
+              <>
+                <p className="text-[10px] text-muted leading-relaxed">
+                  Create a code or link for a teammate. It fixes their role for this room and
+                  project and expires after the set time. When the relay has a key, share invites
+                  instead of the key so teammates cannot change their role.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 items-end">
+                  <div className="space-y-1.5">
+                    <Label className="text-[11px] text-muted">Invite Role</Label>
+                    <AppSelect
+                      ariaLabel="Invite role"
+                      value={inviteRole}
+                      onChange={(value) => setInviteRole(value as TeamRole)}
+                      options={inviteRoleOptions}
+                      size="sm"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-[11px] text-muted">Expires After</Label>
+                    <AppSelect
+                      ariaLabel="Invite expiry"
+                      value={inviteTtl}
+                      onChange={setInviteTtl}
+                      options={INVITE_TTL_OPTIONS}
+                      size="sm"
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => void handleCreateInvite()}
+                    isDisabled={
+                      inviteBusy || !syncConfig.serverUrl.trim() || !syncConfig.roomId.trim()
+                    }
+                    className="gap-1.5 h-8"
+                  >
+                    {inviteBusy ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Link2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{inviteBusy ? 'Creating...' : 'Create Invite'}</span>
+                  </Button>
+                </div>
+                {inviteError && (
+                  <p role="alert" className="text-[11px] text-amber-300">
+                    {inviteError}
+                  </p>
+                )}
+                {createdInvite && (
+                  <div className="rounded-lg border border-border bg-background/60 p-2.5 space-y-2">
+                    <div className="text-[10px] text-muted flex items-center gap-1.5">
+                      <Clock className="w-3 h-3" />
+                      <span>
+                        Invite for {getTeamRoleLabel(createdInvite.role)} · expires{' '}
+                        {formatInviteExpiry(Date.parse(createdInvite.expiresAt))}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {createdInvite.link && (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onPress={() => void handleCopy(createdInvite.link, 'invite-link')}
+                          className="gap-1.5"
+                        >
+                          {copyButtonContent('invite-link', 'Copy Link', 'Link Copied')}
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onPress={() => void handleCopy(createdInvite.token, 'invite-code')}
+                        className="gap-1.5"
+                      >
+                        {copyButtonContent('invite-code', 'Copy Code', 'Code Copied')}
+                      </Button>
+                    </div>
+                    <div className="text-[10px] text-muted font-mono break-all">
+                      {createdInvite.link || createdInvite.token}
+                    </div>
+                    {!createdInvite.link && (
+                      <p className="text-[10px] text-muted leading-relaxed">
+                        Share the code. A link is available when the relay also serves the SchemAV
+                        app.
+                      </p>
+                    )}
+                  </div>
+                )}
+                <div className="space-y-1.5 border-t border-border/60 pt-2.5">
+                  <Label className="text-[11px] text-muted">Invite Code or Link</Label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      aria-label="Invite code or link"
+                      value={inviteInput}
+                      onChange={(e) => setInviteInput(e.target.value)}
+                      placeholder="Paste an invite code or link"
+                      className="flex-1 min-w-[200px] font-mono"
+                    />
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={handleApplyInvite}
+                      isDisabled={!inviteInput.trim()}
+                      className="gap-1.5"
+                    >
+                      <span>Apply Invite</span>
+                    </Button>
+                  </div>
+                  {inviteApplyError && (
+                    <p role="alert" className="text-[11px] text-amber-300">
+                      {inviteApplyError}
+                    </p>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+
           {cloudError && (
             <p role="alert" className="text-[11px] text-amber-300">
               {cloudError}
@@ -690,7 +953,7 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
                 <span>Connect Relay</span>
               </Button>
             )}
-            {hostedRelayUrl && !isUsingHostedRelay && (
+            {hostedRelayUrl && !isUsingHostedRelay && !inviteActive && (
               <Button size="sm" variant="secondary" onPress={useHostedRelay} className="gap-1.5">
                 <Globe className="w-3.5 h-3.5" />
                 <span>Use Hosted Relay</span>
@@ -726,11 +989,27 @@ export const TeamWorkspaceModal: React.FC<TeamWorkspaceModalProps> = ({
               Last sync: {formatClock(lastSyncedAt)}
             </span>
           </div>
+          {statusPageUrl && (
+            <div className="flex items-center gap-1.5">
+              <a
+                href={statusPageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[10px] text-sky-300 hover:text-sky-200 inline-flex items-center gap-1"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>Open relay status page</span>
+              </a>
+            </div>
+          )}
           <p className="text-[10px] text-muted leading-relaxed">
-            Relay state is held in memory while the relay runs. Built-in hosting stops when the app
-            closes or when you click Stop Hosting. Push and pull use the same project merge as JSON
-            collaboration; offline JSON export/merge in Collaboration remains the fallback when no
-            relay is available.
+            Relay state stays in memory while the relay runs. When the relay runs with{' '}
+            <code className="text-foreground/90">TEAM_SYNC_DATA_DIR</code> set, rooms are saved
+            to disk and survive a relay restart. Built-in hosting stops when the app closes or when
+            you click Stop Hosting. Push and pull use the same project merge as JSON collaboration;
+            offline edits stay saved on this device, show as pending, and sync when the relay is
+            back. Offline JSON export/merge in Collaboration remains the fallback when no relay is
+            available.
           </p>
         </section>
       </div>

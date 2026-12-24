@@ -117,6 +117,15 @@ const PROFILE_META: Record<
         ? `Load ${part} tape in Cable Wrap mode. Connect the UTF-8 BOM CSV and bind the single CableID column at ${pt} pt — Cable Wrap auto-repeats it across ${effectiveLines} lines.`
         : `Load ${part} tape and switch to Cable Wrap mode. Choose File → Database → Connect (UTF-8 BOM CSV pre-encoded), map Line1–Line${effectiveLines} at ${pt} pt bold monospace.`,
   },
+  dymo: {
+    label: 'DYMO Rhino / LabelWriter',
+    shortLabel: 'DYMO Rhino',
+    setupTitle: 'DYMO Connect / DYMO ID · Rhino Tape CSV',
+    setupSteps: (part, pt, repeatMode, effectiveLines) =>
+      repeatMode === 'auto'
+        ? `Load ${part} tape. In DYMO Connect or DYMO ID, import the UTF-8 BOM CSV as label data, map the Label column to the label text at ${pt} pt bold, and print one label per row (${effectiveLines}× repeat fits the print window).`
+        : `Load ${part} tape. Import the UTF-8 BOM CSV as label data, map Line 1–Line ${effectiveLines} to stacked text lines at ${pt} pt bold, and print one label per row.`,
+  },
 };
 
 export const WireLabelStudioModal: React.FC<WireLabelStudioModalProps> = ({
@@ -300,7 +309,7 @@ export const WireLabelStudioModal: React.FC<WireLabelStudioModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title="Printable Wire-Label Studio (AVIXA F501.01 / ANSI/TIA-606-C)"
-      subtitle="Strict Cable-ID-only wrap-around markers · Panduit PanTher LS8EQ, Vector PDF Sheets, Brady & Brother P-Touch"
+      subtitle="Strict Cable-ID-only wrap-around markers · Panduit PanTher LS8EQ, Vector PDF Sheets, Brady, Brother P-Touch & DYMO"
       icon={<Tag className="w-4 h-4 text-sky-400" />}
       maxWidthClass="max-w-6xl"
       bodyClassName="p-0 flex flex-col overflow-hidden"
@@ -357,6 +366,8 @@ export const WireLabelStudioModal: React.FC<WireLabelStudioModalProps> = ({
                     ? 'Export Easy-Mark Plus™ CSV'
                     : config.printerProfile === 'brady'
                     ? 'Export Brady CSV'
+                    : config.printerProfile === 'dymo'
+                    ? 'Export DYMO CSV'
                     : 'Export P-Touch CSV'}
                 </span>
               </Button>
@@ -397,7 +408,7 @@ export const WireLabelStudioModal: React.FC<WireLabelStudioModalProps> = ({
               </div>
 
               <div className="grid grid-cols-2 gap-1.5" role="radiogroup" aria-label="Wire Label Printer Profile">
-                {(['panduit-ls8eq', 'pdf-sheet', 'brady', 'brother-ptouch'] as WireLabelPrinterProfile[]).map(
+                {(['panduit-ls8eq', 'pdf-sheet', 'brady', 'brother-ptouch', 'dymo'] as WireLabelPrinterProfile[]).map(
                   (prof) => {
                     const isSelected = config.printerProfile === prof;
                     return (
@@ -580,7 +591,11 @@ export const WireLabelStudioModal: React.FC<WireLabelStudioModalProps> = ({
 
               {config.repeatLines === 'auto' && (
                 <p className="text-[10.5px] text-muted leading-snug">
-                  Enter one line only — PanTher LS8EQ auto-repeats the Cable ID until the print window is full ({effectiveRepeatLines} lines at {config.fontSizePt} pt).
+                  {config.printerProfile === 'panduit-ls8eq'
+                    ? `Enter one line only — PanTher LS8EQ auto-repeats the Cable ID until the print window is full (${effectiveRepeatLines} lines at ${config.fontSizePt} pt).`
+                    : config.printerProfile === 'dymo'
+                      ? `Auto prints one Cable ID line per copy. Pick 1×–5× to print stacked Line 1–Line ${effectiveRepeatLines} text at ${config.fontSizePt} pt.`
+                      : `Enter one line only — the Cable ID is repeated ${effectiveRepeatLines}× per copy to fill the print window at ${config.fontSizePt} pt.`}
                 </p>
               )}
 

@@ -18,6 +18,9 @@
  *   TEAM_SYNC_PUBLIC_URL       Optional public base URL for the runtime config.
  *   TEAM_SYNC_ALLOWED_ORIGIN   CORS origin or comma list (default *).
  *   TEAM_SYNC_ROOM_TTL_HOURS   Idle room lifetime in hours (default 24).
+ *   TEAM_SYNC_MAX_ROOMS        Maximum in-memory rooms (default 1000).
+ *   TEAM_SYNC_DATA_DIR         Optional folder for room snapshots (restart recovery).
+ *   TEAM_SYNC_WEBHOOK_URL      Optional webhook URL for review comment alerts.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -33,13 +36,16 @@ function printHelp() {
 
 Usage:
   node scripts/team-sync-server.mjs [--static] [--port <port>] [--host <host>]
+         [--data-dir <dir>] [--webhook-url <url>]
 
 Options:
-  --static       Also serve the built web app from dist/ and set the relay URL
-                 automatically for clients that open the hosted app.
-  --port <port>  Listen port (default: TEAM_SYNC_PORT, PORT, or ${DEFAULT_RELAY_PORT}).
-  --host <host>  Bind address (default: TEAM_SYNC_HOST or 0.0.0.0).
-  -h, --help     Show this help.
+  --static             Also serve the built web app from dist/ and set the relay
+                       URL automatically for clients that open the hosted app.
+  --port <port>        Listen port (default: TEAM_SYNC_PORT, PORT, or ${DEFAULT_RELAY_PORT}).
+  --host <host>        Bind address (default: TEAM_SYNC_HOST or 0.0.0.0).
+  --data-dir <dir>     Save room snapshots in this folder so rooms survive restarts.
+  --webhook-url <url>  POST JSON alerts here when review comments or sign-offs change.
+  -h, --help           Show this help.
 
 Environment:
   TEAM_SYNC_KEY              Optional shared key required by clients.
@@ -47,7 +53,11 @@ Environment:
   TEAM_SYNC_PUBLIC_URL       Public URL of the relay, for reverse proxies.
   TEAM_SYNC_ALLOWED_ORIGIN   CORS origin or comma-separated list (default: *).
   TEAM_SYNC_ROOM_TTL_HOURS   Idle room lifetime in hours (default: 24).
-  TEAM_SYNC_MAX_ROOMS        Maximum in-memory rooms (default: 1000).`);
+  TEAM_SYNC_MAX_ROOMS        Maximum in-memory rooms (default: 1000).
+  TEAM_SYNC_DATA_DIR         Optional folder for room snapshots (restart recovery).
+  TEAM_SYNC_WEBHOOK_URL      Optional webhook URL (comma list, up to 3) for review alerts.
+
+Status page: http://<host>:<port>/status (asks for the relay key when one is set).`);
 }
 
 function parseArgs(argv) {
@@ -60,6 +70,10 @@ function parseArgs(argv) {
     else if (arg.startsWith('--port=')) parsed.port = arg.slice('--port='.length);
     else if (arg === '--host') parsed.host = argv[++index];
     else if (arg.startsWith('--host=')) parsed.host = arg.slice('--host='.length);
+    else if (arg === '--data-dir') parsed.dataDir = argv[++index];
+    else if (arg.startsWith('--data-dir=')) parsed.dataDir = arg.slice('--data-dir='.length);
+    else if (arg === '--webhook-url') parsed.webhookUrl = argv[++index];
+    else if (arg.startsWith('--webhook-url=')) parsed.webhookUrl = arg.slice('--webhook-url='.length);
   }
   return parsed;
 }
@@ -82,6 +96,9 @@ if (isDirectRun) {
   const key = (process.env.TEAM_SYNC_KEY || '').trim();
   const allowedOrigin = process.env.TEAM_SYNC_ALLOWED_ORIGIN || '*';
   const publicUrl = (process.env.TEAM_SYNC_PUBLIC_URL || '').trim();
+  const dataDirSetting = String(args.dataDir || process.env.TEAM_SYNC_DATA_DIR || '').trim();
+  const dataDir = dataDirSetting ? path.resolve(dataDirSetting) : '';
+  const webhookUrl = String(args.webhookUrl || process.env.TEAM_SYNC_WEBHOOK_URL || '').trim();
 
   const ttlHours = Number(process.env.TEAM_SYNC_ROOM_TTL_HOURS);
   const roomTtlMs =
@@ -114,6 +131,8 @@ if (isDirectRun) {
       staticDir: staticDir || undefined,
       ...(roomTtlMs ? { roomTtlMs } : {}),
       ...(maxRooms ? { maxRooms } : {}),
+      ...(dataDir ? { dataDir } : {}),
+      ...(webhookUrl ? { webhookUrl } : {}),
     });
 
     const portNote = relay.usedFallbackPort
@@ -136,8 +155,16 @@ if (isDirectRun) {
     for (const url of relay.shareUrls) {
       if (url !== relay.localUrl) console.log(`LAN URL: ${url}`);
     }
+    console.log(`Status page: ${relay.statusUrl}`);
     if (relay.keyRequired) {
       console.log('Shared relay key: required (TEAM_SYNC_KEY is set).');
+      console.log('Status page asks for the relay key.');
+    }
+    if (relay.persistence) {
+      console.log(`Room snapshots: saved in ${dataDir}`);
+    }
+    if (relay.webhookEnabled) {
+      console.log('Review alerts: webhook enabled.');
     }
     console.log('Press Ctrl+C to stop.');
 
